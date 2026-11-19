@@ -27,9 +27,9 @@ session.on('message_create', receive)
 
 `receive` sans parenthèses désigne **la fonction elle-même**. Imagine un bouton Java auquel tu attaches un écouteur. Ici, l’événement est l’arrivée d’un message et WhatsApp appellera `receive(message)` quand il en aura un. Pendant l’attente, Node.js peut continuer à gérer les autres événements.
 
-Dans `linksFromMessage`, le code vérifie le groupe, l’heure du message et l’éventuelle expression attendue. Il renvoie une liste de liens. Une liste vide signifie que le bot peut ignorer le message. `receive` conserve aussi les identifiants déjà vus dans un `Set`, l’équivalent d’un `set` Python ou d’un `HashSet` Java. Cela évite de traiter deux fois un message reçu en direct puis retrouvé dans l’historique.
+Dans `linksFromMessage`, le code vérifie le groupe, l’heure du message et les liens Google Forms. Il renvoie une liste de liens. Une liste vide signifie que le bot peut ignorer le message. `receive` conserve aussi les identifiants déjà vus dans un `Set`, l’équivalent d’un `set` Python ou d’un `HashSet` Java. Cela évite de traiter deux fois un message reçu en direct puis retrouvé dans l’historique.
 
-Deux liens peuvent arriver presque ensemble. `queue = queue.then(...)` place le prochain traitement après le précédent. C’est important car les deux traitements utilisent le même onglet. Sans cet ordre, le second lien pourrait remplacer la page pendant que le bot remplit la première.
+Après avoir mémorisé le message, le bot lance l’alerte Telegram si une discussion privée est liée. Deux liens peuvent arriver presque ensemble. `queue = queue.then(...)` place le prochain traitement après le précédent. C’est important car les deux traitements utilisent le même onglet. Sans cet ordre, le second lien pourrait remplacer la page pendant que le bot remplit la première.
 
 ## 3. Lire la question dans Chrome
 

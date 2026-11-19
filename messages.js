@@ -1,5 +1,3 @@
-import { normalize } from './profile.js'
-
 const respondentPath = /^\/forms\/(?:u\/\d+\/)?d\/((?:e\/)?[\w-]+)\/viewform\/?$/i
 const shortFormLink = /^https:\/\/forms\.gle\/[\w-]+(?:\?[^\s]*)?$/i
 
@@ -35,12 +33,5 @@ export function linksFromMessage(message, profile, startedAtMs) {
   if (groupId !== profile.groupId || message.timestamp < startedAtSeconds) {
     return []
   }
-  const body = message.body ?? ''
-  if (profile.messagePhrase) {
-    // Les espaces autour de l'expression évitent une correspondance au milieu d'un mot.
-    const words = ' ' + normalize(body) + ' '
-    const phrase = ' ' + normalize(profile.messagePhrase) + ' '
-    if (!words.includes(phrase)) return []
-  }
-  return formLinks(body)
+  return formLinks(message.body ?? '')
 }

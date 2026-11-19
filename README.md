@@ -4,11 +4,11 @@ Le bot écoute le groupe WhatsApp d’un étudiant. À l’arrivée d’un lien 
 
 Pour suivre une inscription dans le code, de la réception du message au choix du pays, consulte le [guide de lecture pour développeurs Python, Java ou C++](LIRE-LE-CODE.md).
 
-Pour voir les modules, les quatre modes de lancement et le parcours complet d’un formulaire, ouvre les [schémas Mermaid du projet](ARCHITECTURE.md).
+Pour voir les modules et le parcours complet d’un formulaire, ouvre les [schémas Mermaid du projet](ARCHITECTURE.md).
 
 ## Préparer la troisième manche
 
-Utiliser une copie du projet par étudiant, avec Node.js 20 ou plus récent et Google Chrome installé. Dans PowerShell, depuis ce dossier, exécuter une fois les commandes suivantes sur une nouvelle installation.
+Installer Node.js 20 ou plus récent et Google Chrome. Pour préparer le compte principal sur une nouvelle installation, exécuter ces commandes PowerShell depuis le dossier du projet.
 
 ```powershell
 npm.cmd ci
@@ -17,9 +17,27 @@ npm.cmd run groups
 ```
 
 1. Scanner le QR affiché dans la fenêtre WhatsApp Web depuis les appareils connectés du téléphone. Le terminal affiche les noms et identifiants des groupes.
-2. Dans `profile.json`, renseigner `groupId`, le nom du formulaire dans `formTitle` et les véritables données de l’étudiant. Si le titre est inconnu, remplacer `formTitle` par `"messagePhrase": "troisième manche"` avec une expression distinctive attendue dans **le même message que le lien**. Si les deux filtres sont présents, les deux doivent correspondre. Les accents, la casse et la ponctuation sont ignorés.
+2. Dans `profile.json`, renseigner `groupId` et les données de l’étudiant. Un lien Google Forms seul suffit à déclencher la détection dans ce groupe. Pour limiter le remplissage à un formulaire précis, renseigner son titre dans `formTitle`. Un titre vide autorise le remplissage de tout formulaire compatible du groupe.
 3. Renseigner les variantes de chaque question dans `labels`. Utiliser `value` pour une donnée fixe et `ranked` pour les choix par ordre de préférence. Si « Espagne » est en tête mais que seuls « Portugal » et « Italie » restent, la fiche d’exemple choisit « Portugal ».
 4. Si le formulaire exige un compte Google, lancer `npm.cmd start -- --google`, connecter le compte étudiant, puis fermer cette fenêtre. La session est conservée pour le jour de la manche.
+
+## Utiliser plusieurs comptes sur le même PC
+
+Le lancement habituel utilise la fiche et les sessions du compte principal. Pour ajouter une personne, choisir un identifiant local, par exemple `alice`, puis utiliser **le même identifiant pour toutes ses commandes**.
+
+1. Lancer `npm.cmd run groups -- --user alice`. Le programme crée `users/alice/profile.json` depuis le modèle. Scanner le QR avec le téléphone d’Alice, puis renseigner son groupe et ses réponses dans cette nouvelle fiche.
+2. Si une connexion Google est nécessaire, lancer `npm.cmd start -- --user alice --google` et connecter son compte dans cette fenêtre.
+3. Pour ses alertes Telegram, créer `users/alice/.env` avec son token et lancer `npm.cmd run telegram:lier -- --user alice`.
+4. Dans un terminal dédié, lancer `npm.cmd start -- --user alice` en simulation. Ajouter `--submit` pour l’envoi automatique. Répéter dans un autre terminal avec un autre identifiant pour faire fonctionner les deux comptes simultanément.
+
+Chaque personne a deux fenêtres Chrome identifiées dans le titre des onglets, une pour WhatsApp et une pour Google. Les cookies, la fiche, le destinataire Telegram et les traces d’envoi sont propres à son dossier. Fermer sa fenêtre Google arrête son instance. Ces dossiers organisent les sessions sur un même compte Windows. Toute personne ayant accès à ce compte Windows peut aussi accéder à leurs fichiers.
+
+## Activer les alertes privées Telegram
+
+1. Dans Telegram, créer un bot avec `/newbot` auprès de @BotFather.
+2. Dans le fichier local `.env`, compléter la ligne `TELEGRAM_BOT_TOKEN=` avec le token. Si le projet vient d’être cloné, créer ce fichier à la racine. Node.js 20.12 ou plus récent lit le fichier automatiquement. Sur une version 20 antérieure, définir la variable système du même nom.
+3. Lancer `npm.cmd run telegram:lier` depuis le dossier du projet. Ouvrir le lien affiché et appuyer sur **Démarrer**, ou envoyer la commande personnelle affichée en privé au bot depuis le téléphone. La liaison est enregistrée sous `.sessions`. Activer les notifications et le son de cette discussion sur le téléphone.
+4. Lancer le bot comme ci-dessous. En simulation comme en envoi automatique, chaque nouveau message WhatsApp admissible déclenche une seule alerte **Formulaire Google reçu ✅**, même s’il contient plusieurs liens ou revient dans l’historique. L’alerte part à la détection, avant la vérification du titre. Le traitement des formulaires continue si Telegram est indisponible.
 
 ## Faire un essai puis activer l’envoi
 

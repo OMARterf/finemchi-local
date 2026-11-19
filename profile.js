@@ -16,11 +16,12 @@ function isTextList(values) {
 }
 
 export function validate(profile) {
-  const filters = [profile.formTitle, profile.messagePhrase]
-  const invalidFilter = filters.some(value => value != null && typeof value !== 'string')
   const validGroup = /^\d+(?:-\d+)?@g\.us$/.test(profile.groupId)
-  if (!validGroup || invalidFilter || !filters.some(hasText)) {
-    throw Error('Configurer groupId et au moins un filtre (formTitle ou messagePhrase) dans profile.json.')
+  if (!validGroup) {
+    throw Error('groupId invalide dans profile.json. Copier uniquement l’identifiant affiché par npm.cmd run groups, jusqu’à @g.us inclus.')
+  }
+  if (profile.formTitle != null && typeof profile.formTitle !== 'string') {
+    throw Error('formTitle doit être un texte dans profile.json. Pour accepter tous les titres, utiliser "" ou supprimer ce champ.')
   }
 
   const invalidModel = profile.model !== undefined && typeof profile.model !== 'string'

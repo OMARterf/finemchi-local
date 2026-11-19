@@ -2,17 +2,17 @@ import { readFile, mkdir } from 'node:fs/promises'
 import { setTimeout as delay } from 'node:timers/promises'
 import puppeteer from 'puppeteer'
 import whatsapp from 'whatsapp-web.js'
+import { WhatsAppClient } from './whatsapp-client.js'
+import { launchOptions, prepareUserDirectory, tabScript } from './users.js'
 import { validate } from './profile.js'
 import { linksFromMessage } from './messages.js'
 import { processForm } from './forms.js'
+import { telegramToken, telegramChat, linkTelegram, notifyTelegram } from './telegram.js'
 
 const chrome = { channel: 'chrome', headless: false }
 const submissionDirectory = '.sessions/submissions'
-const args = process.argv.slice(2)
-const [mode = 'simulation'] = args
-if (args.length > 1 || (args.length === 1 && !['--groups', '--submit', '--google'].includes(mode))) {
-  throw Error('Options disponibles : --groups, --google ou --submit.')
-}
+const { user, mode } = launchOptions(process.argv.slice(2))
+const userLabel = user ?? 'Compte principal'
 
 async function loadProfile() {
   try {
@@ -53,7 +53,8 @@ async function listenToSession(session, browser, profile, receive) {
   process.once('SIGTERM', onStop)
   browser?.once('disconnected', onStop)
 
-  session.on('qr', () => console.log('Scannez le QR dans la fenêtre WhatsApp Web.'))
+  session.on('qr', () => console.log('Scannez le QR dans WhatsApp Web et gardez la fenêtre ouverte pendant la connexion.'))
+  session.on('authenticated', () => console.log('WhatsApp connecté. Synchronisation des discussions…'))
   session.on('disconnected', () => finish('déconnexion WhatsApp'))
   session.on('auth_failure', () => finish('échec de l’authentification'))
   session.on('message_create', receive)
@@ -78,7 +79,7 @@ async function listenToSession(session, browser, profile, receive) {
         console.error('Historique récent indisponible. Écoute directe active.')
       }
     } catch {
-      finish('groupe inaccessible')
+      finish(mode === '--groups' ? 'Lecture de la liste des groupes impossible.' : 'groupe inaccessible')
     }
   })
 
@@ -101,9 +102,19 @@ async function listenToSession(session, browser, profile, receive) {
 }
 
 async function main() {
+  if (user) {
+    // Chaque instance est un processus distinct. Tous ses chemins locaux partent de ce dossier.
+    process.chdir(await prepareUserDirectory(user))
+    console.log('Utilisateur %s · dossier %s', user, process.cwd())
+  }
+  if (mode === '--telegram') return linkTelegram(telegramToken())
   let profile
+  let token, chatId
   if (mode === 'simulation' || mode === '--submit') {
     profile = await loadProfile()
+    token = telegramToken()
+    if (token) chatId = await telegramChat(token)
+    if (!chatId) console.log('Alertes Telegram désactivées. Pour les activer : npm.cmd run telegram:lier.')
   }
 
   let browser
@@ -111,12 +122,11 @@ async function main() {
   if (mode !== '--groups') {
     browser = await puppeteer.launch({ ...chrome, userDataDir: '.sessions/google' })
   }
-  let session
   let stopping = false
   async function stop() {
     if (stopping) return
     stopping = true
-    await Promise.allSettled([session?.destroy(), browser?.close()])
+    await browser?.close().catch(() => {})
   }
 
   process.once('SIGINT', stop)
@@ -125,6 +135,7 @@ async function main() {
     if (browser) {
       const pages = await browser.pages()
       page = pages[0]
+      await page.evaluateOnNewDocument(tabScript(userLabel, 'Google'))
       if (mode === '--google') {
         await page.goto('https://accounts.google.com/')
         console.log('Connectez le compte étudiant puis fermez cette fenêtre Chrome.')
@@ -132,6 +143,7 @@ async function main() {
         return
       }
       await prepareFormPage(page)
+      await page.setContent('<title>[' + userLabel + ' · Google] En attente</title><main><h1>Google Forms · ' + userLabel + '</h1><p>Le formulaire s’ouvrira ici à la détection d’un lien dans le groupe WhatsApp.</p></main>')
     }
 
     const startedAtMs = Date.now()
@@ -146,6 +158,9 @@ async function main() {
       const messageId = message.id._serialized
       if (links.length === 0 || seenMessages.has(messageId)) return
       seenMessages.add(messageId)
+      if (chatId) {
+        notifyTelegram(token, chatId).catch(() => console.error('Échec de l’alerte Telegram. Vérifier la connexion et le bot.'))
+      }
 
       // Les liens partagent un onglet. Le suivant attend la fin du formulaire en cours.
       for (const url of links) {
@@ -158,14 +173,17 @@ async function main() {
     }
 
     while (!stopping) {
-      session = new whatsapp.Client({
+      const session = new WhatsAppClient({
+        evalOnNewDoc: tabScript(userLabel, 'WhatsApp'),
         authStrategy: new whatsapp.LocalAuth({ dataPath: '.sessions/whatsapp' }),
+        webVersionCache: { type: 'none' },
         puppeteer: chrome
       })
       const reason = await listenToSession(session, browser, profile, receive)
+      if (stopping || reason === 'arrêt') break
       const groupListingFailed = mode === '--groups' && reason !== 'groupes affichés'
       if (groupListingFailed || reason === 'groupe inaccessible') throw Error(reason)
-      if (mode === '--groups' || stopping || reason === 'arrêt') break
+      if (mode === '--groups') break
       console.error('%s. Reconnexion dans 5 s.', reason)
       await delay(5000)
     }

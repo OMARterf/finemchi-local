@@ -3,9 +3,19 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { EventEmitter } from 'node:events'
 import puppeteer from 'puppeteer'
 import { decide, formId, linksFromMessage, validate } from '../decisions.js'
 import { processForm } from '../forms.js'
+import { WhatsAppClient } from '../whatsapp-client.js'
+
+test('fermer la page WhatsApp avec le cache désactivé ne laisse aucune lecture HTML en attente', async () => {
+  const client = new WhatsAppClient({ webVersionCache: { type: 'none' } })
+  client.pupPage = new EventEmitter()
+  await client.initWebVersionCache()
+  assert.equal(client.pupPage.listenerCount('response'), 0)
+  await client.destroy()
+})
 
 const profile = validate({
   groupId: '123@g.us', formTitle: 'Stages été',
@@ -18,12 +28,17 @@ const profile = validate({
 })
 const url = 'https://docs.google.com/forms/d/e/test/viewform'
 const short = 'https://forms.gle/Exemple'
-const message = { from: profile.groupId, timestamp: 100, body: 'Troisième manche (' + short + ').' }
+const message = { from: profile.groupId, timestamp: 100, body: short }
 
-test('le listener filtre le groupe, l’ancienneté, le texte et les domaines', () => {
-  const filtered = { ...profile, messagePhrase: 'troisieme manche' }
+test('un lien seul suffit dans le bon groupe, même avec une ancienne fiche', () => {
+  const filtered = validate({ ...profile, formTitle: undefined, messagePhrase: 'troisieme manche' })
+  assert.equal(validate({ ...profile, formTitle: undefined }).groupId, profile.groupId)
+  assert.throws(() => validate({ ...profile, groupId: '123@g.usNom@g.us' }), /groupId invalide/)
+  assert.throws(() => validate({ ...profile, formTitle: false }), /formTitle doit être un texte/)
+  assert.equal(validate({ ...profile, formTitle: '' }).formTitle, '')
   assert.deepEqual(linksFromMessage(message, filtered, 100000), [short])
-  for (const change of [{ from: '456@g.us' }, { timestamp: 98 }, { body: short },
+  assert.deepEqual(linksFromMessage({ ...message, body: url }, filtered, 100000), [url])
+  for (const change of [{ from: '456@g.us' }, { timestamp: 98 }, { body: 'bonjour' },
     { body: 'Troisième manche https://forms.gle.evil.example/x' }]) {
     assert.deepEqual(linksFromMessage({ ...message, ...change }, filtered, 100000), [])
   }

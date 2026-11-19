@@ -2,6 +2,8 @@
 
 Le bot surveille un groupe, repère les liens de formulaire et remplit un onglet Chrome avec les réponses de la fiche étudiante. Le lancement ordinaire s’arrête après le remplissage. Seul le mode `--submit` peut cliquer sur **Envoyer**.
 
+Un processus correspond à un utilisateur. Avec `--user alice`, tous les chemins locaux du schéma partent de `users/alice/`. Sans cette option, ils partent du dossier du projet. Les deux profils Chrome de chaque processus séparent WhatsApp et Google, et leurs titres d’onglet indiquent l’utilisateur.
+
 ## 1. Où se trouve chaque responsabilité ?
 
 Les flèches indiquent ce que le composant de départ utilise. Les trois dossiers sous `.sessions` sont locaux.
@@ -16,13 +18,13 @@ flowchart LR
     Bot --> Chrome["Puppeteer<br/>onglet Google dans Chrome"]
     Chrome --> AuthG[(".sessions/google")]
     Bot --> Msg["messages.js<br/>filtrer les messages et identifier les liens"]
+    Bot --> TG["telegram.js<br/>avertir la discussion privée liée"]
     Bot --> Form["forms.js<br/>lire, remplir, vérifier et envoyer"]
     Form --> Chrome
     Form --> Marque[(".sessions/submissions")]
     Form --> Msg
     Form --> Dec["decisions.js<br/>choisir une réponse"]
     Form --> Profil
-    Msg --> Profil
     Dec --> Profil
     Dec -. si configuré .-> IA["Ollama local<br/>127.0.0.1:11434"]
 ```
@@ -34,6 +36,7 @@ flowchart TD
     Start["node bot.js"] --> Mode{"Argument reçu ?"}
     Mode -->|--groups| G["Ouvrir WhatsApp Web, afficher les noms et identifiants des groupes, puis quitter"]
     Mode -->|--google| A["Ouvrir le profil Chrome Google pour la connexion manuelle"]
+    Mode -->|--telegram| TG["Lier le bot à sa discussion Telegram privée puis quitter"]
     A --> Close["Fermeture de la fenêtre → fin"]
     Mode -->|aucun ou --submit| P["loadProfile → validate"]
     Mode -->|autre ou plusieurs| Err["Afficher une erreur et quitter"]
@@ -48,7 +51,7 @@ flowchart TD
     Listen -->|Ctrl+C ou fermeture du navigateur Google| Stop["Terminer l’écoute et fermer les sessions actives"]
 ```
 
-La fiche exige un identifiant de groupe, au moins un filtre renseigné (`messagePhrase` ou `formTitle`) et des champs dont les alias sont uniques après normalisation. Quand les deux filtres sont configurés, le premier s’applique au message et le second au titre dans Chrome. Si la lecture de l’historique échoue, le bot continue à écouter en direct.
+La fiche exige un identifiant de groupe et des champs dont les alias sont uniques après normalisation. Le titre facultatif limite le remplissage après détection du lien. Si la lecture de l’historique échoue, le bot continue à écouter en direct.
 
 ## 3. Comment un lien arrive-t-il dans Chrome ?
 
@@ -57,17 +60,21 @@ sequenceDiagram
     participant W as WhatsApp Web
     participant B as bot.js · receive
     participant M as messages.js
+    participant T as Telegram
     participant Q as File de promesses
     participant F as forms.js
     participant C as Onglet Chrome
     W->>B: message_create ou message relu dans l’historique
     B->>M: linksFromMessage(message, profil, démarrage)
-    M->>M: Vérifier groupe, horodatage et expression éventuelle
+    M->>M: Vérifier le groupe, l’horodatage et les URL
     M-->>B: Liens répondant viewform ou forms.gle, uniques dans le message
     alt Aucun lien accepté ou identifiant de message déjà vu
         B->>B: Ignorer le message
     else Nouveau message avec liens
         B->>B: Mémoriser son identifiant pour cette exécution
+        opt Discussion Telegram liée
+            B-)T: Formulaire Google reçu ✅
+        end
         loop Pour chaque lien, après le précédent
             B->>Q: Ajouter le traitement
             Q->>F: processForm
