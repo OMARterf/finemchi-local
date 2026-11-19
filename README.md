@@ -4,6 +4,8 @@ Le bot écoute le groupe WhatsApp d’un étudiant. À l’arrivée d’un lien 
 
 Pour suivre une inscription dans le code, de la réception du message au choix du pays, consulte le [guide de lecture pour développeurs Python, Java ou C++](LIRE-LE-CODE.md).
 
+Pour voir les modules, les quatre modes de lancement et le parcours complet d’un formulaire, ouvre les [schémas Mermaid du projet](ARCHITECTURE.md).
+
 ## Préparer la troisième manche
 
 Utiliser une copie du projet par étudiant, avec Node.js 20 ou plus récent et Google Chrome installé. Dans PowerShell, depuis ce dossier, exécuter une fois les commandes suivantes sur une nouvelle installation.
