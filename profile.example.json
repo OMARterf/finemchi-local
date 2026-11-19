@@ -1,0 +1,16 @@
+{
+  "groupId": "REMPLACER@g.us",
+  "formTitle": "Stages d’été – troisième manche",
+  "model": "",
+  "fields": [
+    { "labels": ["Nom", "Nom de famille", "Last name"], "value": "Exemple" },
+    { "labels": ["Prénom", "First name"], "value": "Camille" },
+    { "labels": ["Adresse e-mail", "Email"], "value": "camille@example.org" },
+    { "labels": ["Numéro étudiant", "Matricule"], "value": "EXEMPLE-123" },
+    {
+      "labels": ["Pays", "Destination souhaitée", "Choix du pays"],
+      "ranked": ["Espagne", "Portugal", "Italie"],
+      "ifUnavailable": "Choisis un autre pays de l’Union européenne uniquement. En cas de doute, abstiens-toi."
+    }
+  ]
+}

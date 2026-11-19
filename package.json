@@ -1,0 +1,16 @@
+{
+  "name": "whatsapp-google-forms-stages",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node bot.js",
+    "groups": "node bot.js --groups",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "puppeteer": "24.38.0",
+    "whatsapp-web.js": "1.34.8"
+  }
+}
