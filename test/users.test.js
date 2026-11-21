@@ -1,17 +1,156 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import puppeteer from 'puppeteer'
 import { launchOptions, prepareUserDirectory, tabScript } from '../users.js'
+import { chooseProfile } from '../profile-manager.js'
+
+test('la simulation locale répare un ancien groupId puis reprend le même groupe', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'stages-groupe-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const template = { groupId: '123@g.usREMPLACER@g.us', fields: [{ labels: ['Nom'], value: 'Test' }] }
+  await writeFile(join(directory, 'profile.example.json'), JSON.stringify(template))
+  // Le vrai point d’entrée lit stdin et écrit la fiche. Seuls Chrome et WhatsApp sont simulés.
+  const mockServices = `
+    import puppeteer from ${JSON.stringify(import.meta.resolve('puppeteer'))}
+    import { WhatsAppClient } from ${JSON.stringify(new URL('../whatsapp-client.js', import.meta.url).href)}
+    import { EventEmitter } from 'node:events'
+    const page = { setRequestInterception() {}, on() {}, evaluateOnNewDocument() {}, setContent() {} }
+    puppeteer.launch = async () => Object.assign(new EventEmitter(), { pages: () => [page], async close() {} })
+    const groups = ['Stages A', 'Stages B'].map((name, index) => ({
+      name, isGroup: true, id: { _serialized: (index + 1) + '@g.us' },
+      fetchMessages() { setImmediate(() => process.emit('SIGTERM')); return [] }
+    }))
+    Object.assign(WhatsAppClient.prototype, {
+      async initialize() {
+        if (!this.authStrategy.local) throw Error('La simulation doit proposer la liaison locale par numéro')
+        if (process.env.TEST_PAIRING === '1') {
+          try {
+            const number = await this.authStrategy.askNumber()
+            if (number !== '212600000000') throw Error('Réponse Telegram inattendue')
+            this.emit('code', 'ABCD1234')
+            setImmediate(() => process.emit('SIGTERM'))
+          } catch (error) { this.emit('pairing_error', error) }
+          return
+        }
+        this.emit('ready')
+      }, async destroy() {},
+      async getChatById(id) { return groups.find(group => group.id._serialized === id) },
+      async getChats() { return groups }
+    })
+  `
+  function simulate(input, extraMock = '', env = {}, expectedStatus = 0) {
+    const bot = fileURLToPath(new URL('../bot.js', import.meta.url))
+    const result = spawnSync(process.execPath, [
+      '--import', 'data:text/javascript,' + encodeURIComponent(mockServices + extraMock), bot, '--user', 'omar'
+    ], { cwd: directory, input, encoding: 'utf8', timeout: 20000, env: { ...process.env, TELEGRAM_BOT_TOKEN: '', ...env } })
+    assert.ifError(result.error)
+    assert.equal(result.status, expectedStatus, result.stderr)
+    return result.stdout + result.stderr
+  }
+  const first = simulate('99\n2\n')
+  assert.match(first, /Choisis un numéro entre 1 et 2/)
+  assert.match(first, /Écoute active dans « Stages B » \(simulation\)/)
+  const saved = JSON.parse(await readFile(join(directory, 'users', 'omar', 'profile.json'), 'utf8'))
+  assert.deepEqual(saved, { ...template, groupId: '2@g.us' })
+  const next = simulate('')
+  assert.doesNotMatch(next, /Numéro du groupe/)
+  assert.match(next, /Écoute active dans « Stages B »/)
+  assert.match(simulate('', '', { TEST_PAIRING: '1' }, 1), /discussion privée Telegram de omar/)
+  await writeFile(join(directory, 'users', 'omar', '.sessions', 'telegram-123.txt'), '333')
+  const telegramApi = `
+    let promptId = 0
+    const chat = { type: 'private', id: 333 }
+    globalThis.fetch = async (url, request) => {
+      const body = JSON.parse(request.body)
+      let result = true
+      if (url.endsWith('/sendMessage')) {
+        if (body.chat_id !== '333') throw Error('Mauvais destinataire')
+        if (promptId === 2 && !['ABCD1234', 'Android', 'iPhone', 'Appareils connectés', 'saisis le code'].every(part => body.text.includes(part))) {
+          throw Error('Le troisième message doit contenir le code et les instructions ensemble')
+        }
+        console.log(body.text)
+        result = { message_id: ++promptId }
+      } else if (url.endsWith('/getUpdates')) {
+        const message = { chat, message_id: promptId }
+        result = promptId === 1
+          ? [{ update_id: 1, callback_query: { id: 'click', data: 'connect-whatsapp', from: { id: 333 }, message } }]
+          : [{ update_id: 2, message: { chat, reply_to_message: message, text: '+212 600000000' } }]
+      }
+      return Response.json({ ok: true, result })
+    }
+  `
+  const pairing = simulate('', telegramApi, { TEST_PAIRING: '1', TELEGRAM_BOT_TOKEN: '123:test' })
+  assert.match(pairing, /Connexion WhatsApp · omar[\s\S]*Quel est le numéro de ton compte WhatsApp/)
+  assert.match(pairing, /Code de liaison WhatsApp pour « omar » : ABCD1234/)
+})
+
+test('le gestionnaire lance le compte choisi en une seule saisie', async () => {
+  const cwd = process.cwd()
+  const temp = await mkdtemp(join(tmpdir(), 'stages-menu-'))
+  const menu = async (...answers) => {
+    const messages = []
+    const account = await chooseProfile(async () => {
+      assert.ok(answers.length, 'Question supplémentaire dans le terminal')
+      return answers.shift()
+    }, line => messages.push(line))
+    return { account, messages: messages.join('\n') }
+  }
+  try {
+    process.chdir(temp)
+    await writeFile('profile.example.json', '{"modele":true}')
+    await writeFile('profile.json', '{"principal":true}')
+    const aliceFile = join(await prepareUserDirectory('alice'), 'profile.json')
+    await writeFile(aliceFile, '{"alice":true}')
+    assert.deepEqual((await menu('1')).account, { user: undefined })
+    const selected = await menu('9', '2')
+    assert.match(selected.messages, /Choisis un numéro de la liste/)
+    assert.deepEqual(selected.account, { user: 'alice' })
+    assert.equal((await menu('q')).account, undefined)
+    assert.equal((await menu(null)).account, undefined)
+    assert.equal(await readFile(aliceFile, 'utf8'), '{"alice":true}')
+    assert.equal(await readFile('profile.json', 'utf8'), '{"principal":true}')
+
+    const manager = fileURLToPath(new URL('../profile-manager.js', import.meta.url))
+    const fixture = JSON.stringify({ fields: [{ labels: ['Nom'], value: 'Test' }] })
+    for (const [choice, file, label] of [['1', 'profile.json', 'Compte principal'], ['2', aliceFile, 'alice']]) {
+      await writeFile(file, fixture)
+      const child = spawnSync(process.execPath, [manager], {
+        input: choice + '\n', encoding: 'utf8', timeout: 10000,
+        env: { ...process.env, TELEGRAM_BOT_TOKEN: choice === '2' ? '111:autre_profil' : '' }
+      })
+      assert.ifError(child.error)
+      assert.equal(child.status, 1)
+      assert.ok(child.stdout.includes('Lancement pour ' + label))
+      // Une entrée redirigée atteint la saisie masquée, qui exige un vrai terminal.
+      assert.match(child.stderr, /Ouvrir un terminal interactif/)
+    }
+  } finally {
+    process.chdir(cwd)
+    await rm(temp, { recursive: true, force: true })
+  }
+})
 
 test('options compatibles et identifiants utilisables comme dossiers Windows', () => {
-  assert.deepEqual(launchOptions([]), { user: undefined, mode: 'simulation' })
-  assert.deepEqual(launchOptions(['--groups']), { user: undefined, mode: '--groups' })
+  assert.deepEqual(launchOptions([]), { user: undefined, mode: 'simulation', manual: false, remote: false })
+  assert.deepEqual(launchOptions(['--groups']), { user: undefined, mode: '--groups', manual: false, remote: false })
+  assert.deepEqual(launchOptions(['--manual']), { user: undefined, mode: 'simulation', manual: true, remote: false })
+  assert.deepEqual(launchOptions(['--manual', '--user', 'alice', '--submit', '--remote']), { user: 'alice', mode: '--submit', manual: true, remote: true })
+  assert.throws(() => launchOptions(['--groups', '--manual']))
+  assert.throws(() => launchOptions(['--groups', '--remote']))
+  assert.deepEqual(launchOptions(['--onboard', 'alice']), {
+    user: 'alice', mode: 'simulation', manual: true, remote: true, onboard: true
+  })
+  assert.throws(() => launchOptions(['--onboard']))
+  assert.throws(() => launchOptions(['--onboard', '../alice']))
+  assert.throws(() => launchOptions(['--onboard', 'alice', '--submit']))
   for (const mode of ['--google', '--groups', '--submit', '--telegram']) {
     assert.deepEqual(launchOptions([mode, '--user', 'alice']), launchOptions(['--user', 'alice', mode]))
-    assert.deepEqual(launchOptions([mode, '--user', 'alice']), { user: 'alice', mode })
+    assert.deepEqual(launchOptions([mode, '--user', 'alice']), { user: 'alice', mode, manual: false, remote: false })
   }
   for (const args of [['--user'], ['--user', '../bob'], ['--user', 'con'], ['--user', 'alice', '--user', 'bob'], ['--groups', '--submit']]) {
     assert.throws(() => launchOptions(args))

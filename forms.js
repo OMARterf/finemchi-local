@@ -6,7 +6,7 @@ import { formId } from './messages.js'
 import { normalize } from './profile.js'
 
 const formSelector = 'form[action*="/formResponse"]'
-const textSelector = 'textarea, input:not([type]), input[type=text], input[type=email], input[type=number]'
+const textSelector = 'textarea, input:not([type]), input[type=text], input[type=email], input[type=number], input[type=tel]'
 
 // Puppeteer exécute cette fonction dans Chrome. Les sélecteurs de Node lui sont passés en arguments.
 function readForm(formSelector, textSelector) {
@@ -123,7 +123,7 @@ function answersMatch(before, after, answers) {
   return true
 }
 
-export async function fill(page, profile) {
+export async function fill(page, profile, ask, deepseek) {
   const id = formId(page.url())
   if (!id) throw Error('Le lien ne conduit pas à un formulaire répondant.')
   const action = await page.$eval(formSelector, form => form.action)
@@ -147,10 +147,25 @@ export async function fill(page, profile) {
   const submitButton = handle.asElement()
   if (!submitButton) throw Error('Bouton Envoyer absent (sections multiples ou langue non prise en charge).')
 
-  const answers = await Promise.all(before.questions.map(question => decide(question, profile)))
+  const decisionProfile = ask ? { ...profile, model: '' } : profile
+  const answers = await Promise.all(before.questions.map(question => decide(question, decisionProfile, undefined, deepseek)))
   const items = await page.$$(formSelector + ' [role=listitem]')
   for (const [index, question] of before.questions.entries()) {
-    await applyAnswer(items[index], question, answers[index])
+    const item = items[index]
+    if (!ask || answers[index] !== null || question.kind === 'unsupported') {
+      await applyAnswer(item, question, answers[index])
+      continue
+    }
+    let heading = before.title
+    do {
+      const answer = await ask(question, heading)
+      if (answer === null && answers[index] !== null && question.kind === 'text') {
+        await applyAnswer(item, question, '')
+      }
+      answers[index] = answer
+      await applyAnswer(item, question, answers[index])
+      heading = before.title + '\nGoogle Forms demande de corriger cette réponse.'
+    } while (answers[index] !== null && await item.$('[aria-invalid=true], input:invalid, textarea:invalid'))
   }
 
   const after = await page.evaluate(readForm, formSelector, textSelector)
@@ -170,7 +185,7 @@ function showsConfirmation(formSelector) {
   return document.querySelector('.vHW8K') !== null || recorded.test(document.body.innerText)
 }
 
-export async function processForm(page, url, profile, { submit, directory }, receivedAtMs) {
+export async function processForm(page, url, profile, { submit, directory, ask, deepseek }, receivedAtMs) {
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20000 })
   const id = formId(page.url())
   if (!id) throw Error('Formulaire fermé ou connexion nécessaire. Vérifier la fenêtre Google.')
@@ -183,7 +198,7 @@ export async function processForm(page, url, profile, { submit, directory }, rec
     if (error.code !== 'ENOENT') throw error
   }
 
-  const button = await fill(page, profile)
+  const button = await fill(page, profile, ask, deepseek)
   console.log('Formulaire rempli en %d ms depuis la réception locale.', Date.now() - receivedAtMs)
   if (!submit) return 'Simulation terminée, formulaire visible dans Chrome.'
 

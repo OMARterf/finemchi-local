@@ -6,7 +6,9 @@
   "engines": { "node": ">=20" },
   "scripts": {
     "start": "node bot.js",
+    "profils": "node profile-manager.js",
     "groups": "node bot.js --groups",
+    "user:add": "node bot.js --onboard",
     "telegram:lier": "node bot.js --telegram",
     "test": "node --test"
   },

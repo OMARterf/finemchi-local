@@ -1,0 +1,65 @@
+# Suivi du projet — Inscriptions aux stages d’été
+
+**Point au 19 novembre 2026.** Le parcours de détection, de remplissage et d’envoi est implémenté. Les treize tests automatisés ont réussi lors de la dernière vérification, dont un essai avec deux profils Chrome simultanés. Le prochain jalon est un parcours complet sur téléphone, de la liaison WhatsApp à la réponse à une question de formulaire.
+
+## But du projet
+
+Lorsqu’un lien d’inscription paraît dans son groupe WhatsApp, l’étudiant veut être averti et retrouver un Google Forms rempli avec ses coordonnées et ses préférences de stage. Par exemple, s’il classe Espagne, Portugal, Italie et que seules l’Italie et le Portugal restent disponibles, le bot choisit le Portugal. La simulation permet de vérifier le résultat dans Chrome. L’envoi automatique s’active explicitement avec `--submit`.
+
+À terme, l’objectif est de faire fonctionner **jusqu’à une dizaine d’utilisateurs sur le même PC Windows**. Chacun doit pouvoir utiliser ses comptes WhatsApp et Google, recevoir ses propres alertes et répondre au même formulaire indépendamment des autres.
+
+## Ce qui fonctionne aujourd’hui
+
+| Fonction | Comportement implémenté |
+| --- | --- |
+| Détection WhatsApp | Un lien Google Forms seul suffit dans le groupe configuré. Après une reconnexion, le bot relit jusqu’à 50 messages récents, écarte ceux qui précèdent son démarrage et reconnaît les identifiants déjà vus. |
+| Alerte Telegram | Une discussion privée liée reçoit « Formulaire Google reçu ✅ » dès la détection. Cette alerte indique que le lien est arrivé. La confirmation d’envoi du formulaire intervient plus tard, dans le terminal. |
+| Remplissage | Le bot utilise la fiche locale, les libellés connus et le classement des choix. Ollama est facultatif. Le titre du formulaire peut restreindre le remplissage. |
+| Envoi | En simulation, le formulaire reste rempli à l’écran. Avec `--submit`, le bot vérifie les champs, réserve l’envoi sur disque et attend la confirmation de Google. Un envoi incertain garde le statut « à vérifier ». |
+| Plusieurs utilisateurs | Chaque processus dispose de sa fiche, de ses sessions Chrome et de ses traces d’envoi. Les titres des onglets indiquent la personne et le service. Le compte principal conserve sa commande `npm.cmd start`. |
+
+Le remplissage actuel couvre les formulaires sur **une seule page** avec champs texte, choix simples, cases à sélection unique ou listes déroulantes. Les parcours à plusieurs sections, les grilles et les pièces jointes demandent une intervention.
+
+## Vérifications et prochaines étapes
+
+| État | Vérification | Résultat obtenu ou attendu |
+| --- | --- | --- |
+| Vérifié | Parcours dans Chrome avec réseau simulé | Le test compte zéro envoi après la simulation, un après l’envoi et toujours un après la seconde réception du lien. |
+| Vérifié | Liaison Telegram avec API simulée | Seule la discussion privée qui présente le code de liaison reçoit l’alerte dans le test. |
+| Vérifié | Deux profils Chrome simultanés | Chaque profil conserve ses propres cookies. Fermer le premier navigateur laisse le second actif. |
+| Vérifié | Cinq questions génériques | Pour chaque libellé du formulaire d’exemple, le bot reprend la valeur du profil ou laisse la réponse vide, sans consulter l’IA. |
+| Vérifié | Mode manuel | Les tests couvrent la succession de deux questions manquantes dans Chrome et, avec Telegram simulé, le rejet des réponses périmées, la correction d’un choix et le passage d’une question facultative. |
+| Vérifié en simulation | Liaison WhatsApp à distance | Le test vérifie la réutilisation d’une session et le parcours par numéro, du bouton dans la bonne discussion jusqu’au choix du groupe. |
+| À faire en premier | Un compte, un groupe de test, un lien seul, en simulation | Observer l’alerte sur le téléphone et les réponses de la bonne personne dans Chrome. |
+| À confirmer | Envoi réel sur un formulaire d’essai | Vérifier côté Google qu’une seule réponse est enregistrée pour cet utilisateur après une nouvelle publication du lien. |
+| À mesurer | Montée progressive jusqu’à dix utilisateurs sur le PC cible | Relever la mémoire utilisée, le délai entre détection et remplissage et les éventuelles déconnexions. |
+
+## À vérifier plus tard
+
+- [ ] **Compte Google affiché en haut du formulaire.** Sur deux formulaires d’essai, vérifier quel compte apparaît à côté de « Changer de compte » dans la fenêtre Chrome de chaque utilisateur. Contrôler ensuite, côté organisateur, si l’adresse accompagne la réponse dans chacun des deux cas : lorsque l’en-tête indique « Non partagé » et lorsque le formulaire collecte l’adresse e-mail vérifiée.
+- [ ] **Code de liaison WhatsApp sur téléphone.** L’essai autorisé a atteint l’écran de liaison par numéro sur la page officielle. Aucun code n’y est apparu pendant les 45 secondes d’observation. Le bot sélectionne l’indicatif dans le formulaire et signale cet état séparément d’un numéro refusé.
+
+## Journal d’avancement
+
+| Date | Étape livrée | Repère |
+| --- | --- | --- |
+| 18/11/2026 | Création du dépôt | `e1924a8` |
+| 19/11/2026 | Première version du bot d’inscription WhatsApp → Google Forms | `8c41c2b` |
+| 19/11/2026 | Documentation de l’architecture et du parcours d’un formulaire | `3fe193a` |
+| 19/11/2026 | Détection par lien seul, alertes Telegram et sessions séparées par utilisateur | `62836b2` |
+| 19/11/2026 | Ajout du nom complet, du téléphone, du statut de membre, de l’année et de l’université à renseigner dans la fiche | [Modèle de profil](profile.example.json) |
+| 19/11/2026 | Mode manuel Telegram pour compléter un formulaire avec les réponses de son utilisateur | [Mode d’emploi](README.md#répondre-aux-questions-manquantes-sur-telegram) |
+| 19/11/2026 | Préparation des cinq réponses du profil sur Telegram avant l’écoute | [Mode d’emploi](README.md#compléter-le-profil-avant-le-premier-formulaire) |
+| 19/11/2026 | Liaison WhatsApp à distance par code et sélection du groupe depuis Telegram | [Mode d’emploi](README.md#connecter-whatsapp-à-distance-depuis-le-téléphone) |
+| 19/11/2026 | Création guidée d’un utilisateur avec la commande `user:add` | [Mode d’emploi](README.md#connecter-whatsapp-à-distance-depuis-le-téléphone) |
+| 19/11/2026 | WhatsApp Web tourne en arrière-plan et démarre directement la liaison par numéro en mode distant | [Mode d’emploi](README.md#connecter-whatsapp-à-distance-depuis-le-téléphone) |
+| 19/11/2026 | Correction de la liaison sur la page WhatsApp Web `/login/`, vérifiée dans Chrome avec un code simulé | [Mode d’emploi](README.md#connecter-whatsapp-à-distance-depuis-le-téléphone) |
+
+À chaque étape terminée, ajouter une ligne datée au journal et reporter le résultat observé dans le tableau des vérifications. Pour une mesure de charge, préciser le nombre d’utilisateurs actifs et le PC utilisé afin que le résultat puisse être comparé au prochain essai.
+
+## Pour reprendre le travail
+
+- Installer le projet, lier les comptes ou lancer une simulation : [mode d’emploi](README.md).
+- Retrouver les modules et suivre leurs échanges : [schémas Mermaid](ARCHITECTURE.md).
+- Comprendre les fonctions JavaScript à partir d’un exemple : [guide de lecture Python, Java et C++](LIRE-LE-CODE.md).
+- Relancer les vérifications locales : `npm.cmd test`. Les scénarios se trouvent dans le [dossier de tests](test/).
