@@ -58,6 +58,22 @@ Quand un profil du tableau de bord s’arrête ou se termine sur erreur, le bot 
 
 `npm.cmd run admin` et `npm.cmd run profils` ouvrent aussi ce tableau de bord. Les fiches, les sessions et l’historique des envois sont propres à chaque profil.
 
+## Récupérer le projet sur un autre PC
+
+Le dépôt contient une sauvegarde chiffrée, `migration-state.tar.gz.gpg`. Elle contient les fiches, les fichiers de configuration locaux, les liaisons Telegram, les profils Chrome utilisés par le projet et les marqueurs d’envoi. Garde une copie de la clé de restauration `.migration-key` dans un endroit privé que tu pourras ouvrir sur le nouveau PC.
+
+Sur le nouveau PC Windows, installe Git pour Windows, Node.js et Chrome. Ferme le tableau de bord sur l’ancien PC. Clone le dépôt et ouvre PowerShell dans le dossier du projet avant de démarrer le bot.
+
+```powershell
+.\migration.ps1 -Action Restore -KeyFile 'C:\chemin\vers\.migration-key'
+npm.cmd ci
+npm.cmd start
+```
+
+Si Chrome redemande une connexion Google ou WhatsApp, reconnecte le compte dans sa fenêtre habituelle. Chrome peut lier certains identifiants à l’installation Windows d’origine. Les fiches et les liaisons Telegram se restaurent depuis la sauvegarde.
+
+Pour actualiser la sauvegarde avant le départ, arrête les comptes puis lance `.\migration.ps1 -Action Backup` et `.\migration.ps1 -Action Verify`. Enregistre et pousse la nouvelle version de l’archive chiffrée. La commande `Backup` réutilise la clé existante.
+
 ## Activer les alertes privées Telegram
 
 1. Dans Telegram, crée un seul bot auprès de @BotFather ou choisis un bot que tu possèdes déjà.
@@ -99,6 +115,6 @@ Pour associer une question à un champ inconnu en mode automatique, DeepSeek re�
 ## Périmètre et vérification
 
 - Cette version traite les formulaires sur une page avec bouton **Envoyer** ou **Submit**, champs texte, choix unique, liste déroulante et sélection d’une seule case par question. Les grilles, pièces jointes, sélections multiples obligatoires et parcours en plusieurs sections nécessitent une intervention.
-- Les sessions, la fiche et les traces d’envoi restent sur cette machine et sont exclues de Git. Un marqueur dans `.sessions/submissions` empêche de soumettre deux fois le même formulaire, même via un autre lien ou après redémarrage. En cas d’envoi incertain, vérifier la réponse auprès de Google ou des organisateurs avant toute reprise manuelle.
+- Les sessions, la fiche et les traces d’envoi sont stockées localement et incluses dans la sauvegarde chiffrée. Un marqueur dans `.sessions/submissions` empêche de soumettre deux fois le même formulaire, même via un autre lien ou après redémarrage. En cas d’envoi incertain, vérifier la réponse auprès de Google ou des organisateurs avant toute reprise manuelle.
 - L’écoute repose sur la bibliothèque communautaire whatsapp-web.js et l’interface Web de WhatsApp. Leur évolution peut interrompre la détection. Tester avec le groupe et un formulaire représentatif avant la manche. [Projet whatsapp-web.js](https://wwebjs.dev/)
 - `npm.cmd test` vérifie les filtres, les décisions et le parcours dans Chrome avec des réponses réseau simulées. Le délai réel inclut aussi l’acheminement du message, le chargement de Google Forms et la confirmation du serveur.

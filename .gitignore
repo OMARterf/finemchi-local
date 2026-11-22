@@ -6,3 +6,4 @@ profile.json.*.tmp
 .sessions/
 users/
 .wwebjs_cache/
+.migration-key
