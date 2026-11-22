@@ -73,6 +73,33 @@ test('le worker personnel remet le code au chat propriétaire puis actualise le 
   }
 })
 
+test('une iframe fermée pendant l’enregistrement des événements ne bloque pas l’écoute si la page principale est prête', async t => {
+  t.mock.method(whatsapp.Client.prototype, 'attachEventListeners', async function () {
+    await this.pupPage.exposeFunction('onReaction', () => {})
+    await this.pupPage.exposeFunction('onAddMessageEvent', () => {})
+  })
+  const client = new WhatsAppClient()
+  const registered = []
+  const failures = []
+  const closedFrame = Error('Protocol error (Runtime.addBinding): Target closed')
+  let available = true
+  const expose = async name => {
+    registered.push(name)
+    if (name === 'onReaction') throw closedFrame
+  }
+  client.pupPage = { exposeFunction: expose, evaluate: async () => available }
+  client.on('startup_error', error => failures.push(error))
+  await client.attachEventListeners()
+  assert.deepEqual(registered, ['onReaction', 'onAddMessageEvent'])
+  assert.deepEqual(failures, [])
+  assert.equal(client.pupPage.exposeFunction, expose)
+
+  available = false
+  await assert.rejects(client.attachEventListeners(), closedFrame)
+  assert.deepEqual(failures, [closedFrame])
+  assert.equal(client.pupPage.exposeFunction, expose)
+})
+
 test('liaison visible du dashboard depuis le QR, le code, la saisie ou une session connectée', async t => {
   const browser = await puppeteer.launch({ channel:'chrome', headless:process.platform !== 'win32' })
   t.after(() => browser.close())

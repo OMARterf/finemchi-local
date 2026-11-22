@@ -16,6 +16,11 @@ const chrome = { channel: 'chrome', headless: false }
 const submissionDirectory = '.sessions/submissions'
 const profileFile = 'profile.json'
 
+function whatsappStartupError(cause) {
+  return Object.assign(Error('WhatsApp Web n’a pas terminé l’initialisation de l’écoute.', { cause }),
+    { whatsAppState: 'startupIncomplete' })
+}
+
 async function loadProfile(profileOptions) {
   try {
     const json = await readFile(profileFile, 'utf8')
@@ -55,14 +60,19 @@ async function listenToSession(options, profile, receive, prepareProfileForChat,
   const ended = new Promise(resolve => { finish = resolve })
   const lifecycle = new AbortController()
   const pairingAbort = new AbortController()
-  let pairing = false, pairingTimeout
-  let active = false
+  let pairing = false, pairingTimeout, startupTimeout
+  let active = false, clientReady = false
   let alternateId
   const authOptions = { dataPath: '.sessions/whatsapp' }
   const phoneLogin = Boolean(telegram)
   const diagnostic = message => report('diagnostic', message)
+  const watchStartup = () => {
+    clearTimeout(startupTimeout)
+    startupTimeout = setTimeout(() => finish(whatsappStartupError()), 60000)
+  }
   const headless = remote && !showWhatsApp
   const askNumber = async () => {
+    clearTimeout(startupTimeout)
     pairing = true
     report('pairing')
     pairingTimeout = setTimeout(() => finish(Error('Délai de liaison WhatsApp dépassé. Relancer le bot pour réessayer.')), 300000)
@@ -105,11 +115,18 @@ async function listenToSession(options, profile, receive, prepareProfileForChat,
   } else {
     session.on('qr', () => console.log('Scannez le QR dans WhatsApp Web et gardez la fenêtre ouverte pendant la connexion.'))
   }
-  session.on('authenticated', () => diagnostic('WhatsApp a accepté la liaison. Synchronisation des discussions.'))
+  session.on('authenticated', () => {
+    if (clientReady || lifecycle.signal.aborted) return
+    watchStartup()
+    diagnostic('WhatsApp a accepté la liaison. Synchronisation des discussions.')
+  })
+  session.on('startup_error', error => finish(whatsappStartupError(error)))
   session.on('disconnected', () => finish('déconnexion WhatsApp'))
   session.on('auth_failure', error => finish(telegram && error instanceof Error ? error : 'échec de l’authentification'))
   session.on('message_create', message => { if (active) receive(message, alternateId) })
   session.once('ready', async () => {
+    clientReady = true
+    clearTimeout(startupTimeout)
     try {
       if (mode === '--groups') {
         for (const chat of await session.getChats()) {
@@ -152,6 +169,7 @@ async function listenToSession(options, profile, receive, prepareProfileForChat,
   })
 
   diagnostic(headless ? 'Ouverture de WhatsApp Web en arrière-plan.' : 'Ouverture de la fenêtre Chrome WhatsApp Web.')
+  watchStartup()
   session.initialize().then(() => {
     if (lifecycle.signal.aborted) return session.destroy().catch(() => {})
     const whatsappBrowser = session.pupBrowser
@@ -165,6 +183,7 @@ async function listenToSession(options, profile, receive, prepareProfileForChat,
     return await ended
   } finally {
     active = false
+    clearTimeout(startupTimeout)
     clearTimeout(pairingTimeout)
     lifecycle.abort()
     pairingAbort.abort()
@@ -334,19 +353,25 @@ async function runAccount(options, directory, { report, showTelegramLink, signal
       }
     }
 
+    let retryingStartup = false
     while (!stopping) {
       const reason = await listenToSession({ ...options, manual, chooseChat }, profile, receive, prepareProfileForChat, telegram, report, shutdown.signal)
       if (stopping || reason === 'arrêt') break
       if (reason instanceof Error) {
-        if (telegram) await notify('Connexion WhatsApp interrompue. ' + reason.message)
-          .then(() => report('sessionEndNotified'))
-          .catch(() => {})
-        throw reason
+        if (reason.whatsAppState !== 'startupIncomplete' || retryingStartup) {
+          if (telegram) await notify('Connexion WhatsApp interrompue. ' + reason.message)
+            .then(() => report('sessionEndNotified'))
+            .catch(() => {})
+          throw reason
+        }
+        retryingStartup = true
+      } else retryingStartup = false
+      if (mode === '--groups' && !(reason instanceof Error)) {
+        if (reason !== 'groupes affichés') throw Error(reason)
+        break
       }
-      if (mode === '--groups' && reason !== 'groupes affichés') throw Error(reason)
-      if (mode === '--groups') break
       report('reconnecting')
-      console.error('%s. Reconnexion dans 5 s.', reason)
+      console.error('%s. Reconnexion dans 5 s.', reason instanceof Error ? reason.message : reason)
       await delay(5000, undefined, { signal:shutdown.signal }).catch(error => {
         if (!shutdown.signal.aborted) throw error
       })

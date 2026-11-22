@@ -32,7 +32,8 @@ const whatsAppFailures = new Map([
   ['unavailable', 'WhatsApp signale un problème de connexion ou de liaison.'],
   ['noCode', 'Aucun code confirmé sur l’écran de liaison après 45 secondes.'],
   ['stillOnNumber', 'WhatsApp Web est resté sur la saisie du numéro.'],
-  ['unknown', 'Écran WhatsApp Web non reconnu après 45 secondes.']
+  ['unknown', 'Écran WhatsApp Web non reconnu après 45 secondes.'],
+  ['startupIncomplete', 'WhatsApp Web n’a pas terminé l’initialisation de l’écoute après un nouvel essai.']
 ])
 
 function record(run, event, value) {

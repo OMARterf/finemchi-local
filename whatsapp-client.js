@@ -78,6 +78,29 @@ export class WhatsAppClient extends whatsapp.Client {
     if (this.options.webVersionCache.type !== 'none') return super.initWebVersionCache()
   }
 
+  async attachEventListeners() {
+    const page = this.pupPage
+    const expose = page.exposeFunction
+    page.exposeFunction = async (name, handler) => {
+      try {
+        await expose.call(page, name, handler)
+      } catch (error) {
+        // Une iframe peut disparaître après l’installation de la fonction dans la page principale.
+        if (!/target closed|session closed|detached frame|execution context was destroyed/i.test(error.message)) throw error
+        const available = await page.evaluate(name => typeof window[name] === 'function', name).catch(() => false)
+        if (!available) throw error
+      }
+    }
+    try {
+      await super.attachEventListeners()
+    } catch (error) {
+      this.emit('startup_error', error)
+      throw error
+    } finally {
+      page.exposeFunction = expose
+    }
+  }
+
   async inject() {
     if (this.#injected || !(this.authStrategy instanceof PhoneNumberAuth)) return super.inject()
     // Une navigation pendant la liaison ne doit ni redemander le numéro ni renvoyer le code.
