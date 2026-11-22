@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { readFile, rename, unlink, writeFile } from 'node:fs/promises'
 
 import { normalize } from './text.js'
-import { continents, countryCode, countryDirectory, countryName, isDestinationLabel, parseContinents, validateDestination } from './destinations.js'
+import { continents, countryCode, countryName, findContinent, parseContinents, validateDestination } from './destinations.js'
 export { normalize }
 
 function hasText(value) {
@@ -61,6 +61,15 @@ const setupQuestions = [
   { labels: ['Université', 'Université d’origine'], label: 'Université (par exemple FMPR, UM6SS, UIR ou UIASS)' }
 ]
 
+const countryRanks = [
+  'premier', 'deuxième', 'troisième', 'quatrième', 'cinquième',
+  'sixième', 'septième', 'huitième', 'neuvième', 'dixième'
+]
+const countryInstructions = 'Plus de pays ? Tape « continent » pour afficher les zones, saisis directement un nom de zone (ex. « Asie ») ou tape « passer » pour terminer.'
+
+function rankingLine(label, values) {
+  return label + ' · ' + (values.join(' > ') || 'aucun choix')
+}
 
 export async function saveProfile(filename, profile) {
   const temp = filename + '.' + randomUUID() + '.tmp'
@@ -72,7 +81,7 @@ export async function saveProfile(filename, profile) {
   }
 }
 
-export async function completeProfile(profile, filename, ask, validationOptions) {
+export async function completeProfile(profile, filename, ask, { notify, ...validationOptions } = {}) {
   for (const { labels, label = labels[0], options = [] } of setupQuestions) {
     const aliases = labels.map(normalize)
     const matches = field => field.labels.some(alias => aliases.includes(normalize(alias)))
@@ -105,79 +114,113 @@ export async function completeProfile(profile, filename, ask, validationOptions)
     profile = latest
   }
   const prompt = (label, title, buttons) => ask({
-    label, options: [], selected: [], required: Boolean(buttons), buttons
+    label, options: [], selected: [], required: Boolean(buttons), buttons, showSkipHint: false
   }, title)
 
+  const destinationNeedsSetup = !profile.destination?.confirmed ||
+    !profile.destination.continents || profile.destination.continents.includes('Europe')
+  let continentNotice
   if (!profile.destination?.confirmed) {
     let draft = [...(profile.destination?.draft ?? profile.destination?.countries ?? [])]
-    let review = Boolean(profile.destination?.countries && !profile.destination.draft)
-    let title = countryDirectory()
-    const old = profile.fields.find(field => field.labels.some(isDestinationLabel))
-    if (old?.ranked && !draft.length) title += '\n\nAncien classement : ' + old.ranked.join(' > ')
-    while (true) {
-      if (review) {
-        const list = draft.map((code, i) => (i + 1) + '. ' + countryName(code)).join('\n') || 'Aucun pays prioritaire'
-        const action = await prompt('Confirme ton classement des pays :\n' + list, title,
-          ['Confirmer', 'Ajouter un pays', 'Recommencer'])
-        if (action === 'Confirmer') {
-          const destination = { ...profile.destination, countries: draft, confirmed: true }
-          delete destination.draft
-          await saveDestination(destination)
-          break
-        }
-        if (action === 'Recommencer') {
-          draft = []
-          await saveDestination({ ...profile.destination, draft })
-        }
-        review = false
-        title = 'Classement des pays'
-      } else if (draft.length >= 5) {
-        const action = await prompt('As-tu un autre pays à ajouter ?', title, ['OK · Ajouter un pays', 'Terminer'])
-        if (action === 'Terminer') {
-          review = true
-          title = 'Classement des pays'
-          continue
-        }
+    async function confirmCountries(action, firstContinent) {
+      const destination = { ...profile.destination, countries: draft, confirmed: true }
+      delete destination.draft
+      if (action === 'passer') {
+        destination.continents = []
+        delete destination.continentDraft
       }
-      let code
-      while (!code) {
-        const rank = draft.length + 1
-        const answer = await prompt('Pays n° ' + rank + ' : écris le nom du pays que tu vises à ce rang, puis envoie ton message. Utilise /passer pour terminer la liste.', title)
-        if (answer === null) {
-          review = true
-          break
-        }
-        code = countryCode(answer)
-        if (!code || draft.includes(code)) {
-          title = code ? 'Ce pays figure déjà dans ton classement.' : 'Pays non reconnu. Écris un seul nom de pays.'
-          code = undefined
-        }
+      if (action === 'continent') {
+        if (!destination.continents?.includes('Europe')) delete destination.continents
+        if (firstContinent) destination.continentDraft = [...new Set([...(destination.continentDraft ?? []), firstContinent])]
       }
-      if (code) {
-        draft = [...draft, code]
+      await saveDestination(destination)
+    }
+    const title = 'Classement des pays'
+    if (profile.destination?.countries && !profile.destination.draft) {
+      const action = await prompt('Ton classement enregistré\n' + rankingLine('Pays', draft.map(countryName)),
+        title, ['Confirmer', 'Ajouter un pays', 'Recommencer'])
+      if (action === 'Confirmer') await confirmCountries()
+      else {
+        if (action === 'Recommencer') draft = []
         await saveDestination({ ...profile.destination, draft })
-        title = 'Choix ' + draft.length + ' enregistré : ' + countryName(code) + '.'
-      } else title = 'Classement des pays'
+      }
+    }
+    let notice
+    while (!profile.destination?.confirmed) {
+      const rank = countryRanks[draft.length] ?? (draft.length + 1) + 'ᵉ'
+      const answer = await prompt([
+        'Quel est ton ' + rank + ' choix de pays ?',
+        rankingLine('Pays', draft.map(countryName)),
+        notice,
+        countryInstructions
+      ].filter(Boolean).join('\n'), title)
+      const action = answer === null ? 'passer' : normalize(answer)
+      if (action === 'passer') {
+        await confirmCountries(action)
+        break
+      }
+      const firstContinent = findContinent(action)
+      if (firstContinent || ['continent', 'continents', 'continenet', 'europe'].includes(action)) {
+        if (action === 'europe') continentNotice = 'Pour l’Europe, choisis « Europe de l’Est » ou « Europe de l’Ouest ».'
+        await confirmCountries('continent', firstContinent)
+        break
+      }
+      const code = countryCode(answer)
+      if (!code || draft.includes(code)) {
+        notice = code ? countryName(code) + ' figure déjà dans ton classement.' : 'Pays non reconnu. Écris un seul nom de pays.'
+        continue
+      }
+      const confirmed = await prompt('Tu confirmes « ' + countryName(code) + ' » en position ' + (draft.length + 1) + ' ?',
+        title, ['Confirmer', 'Corriger'])
+      if (confirmed !== 'Confirmer') {
+        notice = undefined
+        continue
+      }
+      draft = [...draft, code]
+      await saveDestination({ ...profile.destination, draft })
+      notice = undefined
     }
   }
   const previous = profile.destination.continents
   if (!previous || previous.includes('Europe')) {
-    let title = 'Pays confirmés. Classe maintenant tes zones. L’Ouest inclut ici le nord et le sud de l’Europe.'
-    if (previous?.length) title += '\nAncien ordre : ' + previous.join(' > ')
-    const label = continents.map((c, i) => (i + 1) + '. ' + c).join('\n') +
-      '\nEnvoie les noms ou numéros dans ton ordre de préférence, par exemple 3 > 2 > 1. Tu peux classer une partie des zones.'
-    while (true) {
-      const answer = await prompt(label, title)
-      let ranking
+    const title = 'Classement des continents'
+    let draft = profile.destination.continentDraft ?? []
+    let notice = continentNotice
+    while (draft.length < continents.length) {
+      const available = continents.flatMap((continent, index) =>
+        draft.includes(continent) ? [] : [(index + 1) + '. ' + continent])
+      const answer = await prompt([
+        rankingLine('Pays', (profile.destination.countries ?? []).map(countryName)),
+        rankingLine('Continents', draft),
+        previous?.length && rankingLine('Ancien ordre', previous),
+        notice,
+        ...available,
+        'Envoie un nom ou un numéro. Tu peux aussi envoyer plusieurs choix dans l’ordre (3 > 2 > 1) ou taper « passer » pour terminer.'
+      ].filter(Boolean).join('\n'), title)
+      let choices
       try {
-        ranking = parseContinents(answer)
+        choices = parseContinents(answer)
+        const duplicate = choices.find(choice => draft.includes(choice))
+        if (duplicate) throw Error(duplicate + ' figure déjà dans ton classement.')
       } catch (error) {
-        title = error.message
+        notice = error.message
         continue
       }
-      await saveDestination({ ...profile.destination, continents: ranking })
-      break
+      if (!choices.length) break
+      draft = [...draft, ...choices]
+      if (draft.length < continents.length) await saveDestination({ ...profile.destination, continentDraft: draft })
+      notice = undefined
     }
+    const destination = { ...profile.destination, continents: draft }
+    delete destination.continentDraft
+    await saveDestination(destination)
+  }
+  if (destinationNeedsSetup && notify) {
+    await notify([
+      'Classement de destination enregistré',
+      rankingLine('Pays', (profile.destination.countries ?? []).map(countryName)),
+      rankingLine('Continents', profile.destination.continents)
+    ].join('\n'))
   }
   return profile
 }

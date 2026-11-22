@@ -26,16 +26,16 @@ Si un formulaire exige un compte Google, lance `npm.cmd start -- --google` pour 
 
 Ouvre le tableau de bord local. Il retrouve le compte principal et les profils du dossier `users`. Pour ajouter un profil, clique sur **Nouveau compte** et saisis son identifiant. Le bot te demandera quelle discussion écouter sur Telegram. [Tableau de bord local](http://127.0.0.1:4317)
 
-Avant de démarrer le compte, choisis ses deux réglages.
+Dans le tableau de bord, choisis le mode d’envoi. Le propriétaire du compte choisit le mode de remplissage dans sa discussion privée Telegram à chaque lancement.
 
 | Réglage | Options |
 | --- | --- |
 | Envoi | **Simulation** laisse le formulaire rempli dans Chrome. **Envoi réel** le soumet après vérification des réponses et attend la confirmation de Google. |
 | Remplissage | **Manuel** reprend les données connues et pose les questions restantes sur Telegram. **Automatique (IA)** utilise la fiche et les préférences du compte. Pour un libellé inconnu, le modèle Ollama de la fiche ou, à défaut, la clé DeepSeek configurée peut identifier le champ correspondant. Une réponse obligatoire introuvable interrompt le formulaire. |
 
-Clique sur **Démarrer** ou **Démarrer en réel**. À la première liaison, clique sur **Copier le lien** sur la ligne du compte et transmets-le à son propriétaire. L’étudiant ouvre le lien et appuie sur **Démarrer** dans Telegram. Il reçoit alors un message indiquant le compte démarré, le mode d’envoi et le mode de remplissage. Aux lancements suivants, il reçoit ce message directement dans la discussion déjà liée.
+Clique sur **Démarrer** ou **Démarrer en réel**. À la première liaison, clique sur **Copier le lien** sur la ligne du compte et transmets-le à son propriétaire. L’étudiant ouvre le lien et appuie sur **Démarrer** dans Telegram. Le bot lui propose **Manuel** et **Automatique (IA)**. Le tableau de bord affiche son choix. Aux lancements suivants, le bot pose la question directement dans la discussion déjà liée.
 
-WhatsApp Web tourne en arrière-plan sur le PC du dashboard. Si le compte doit être lié, le bot demande au propriétaire du profil d’appuyer sur **Connecter WhatsApp** dans Telegram, puis de répondre avec son numéro international. La discussion privée de ce profil reçoit le code d’association affiché par WhatsApp Web et les instructions pour le saisir dans WhatsApp sur le téléphone. Une session déjà connectée passe au choix de la discussion.
+Sur Windows, le tableau de bord ouvre une fenêtre Chrome WhatsApp Web pour le profil. Pour lancer WhatsApp Web en arrière-plan, définis `WHATSAPP_HEADLESS=1` avant de démarrer le tableau de bord. Si le compte doit être lié, appuie sur **Connecter WhatsApp** dans Telegram, puis réponds avec le numéro international. Le bot envoie le code d’association et les instructions dans la discussion privée du profil. Une session déjà connectée passe au choix de la discussion.
 
 Tous les profils utilisent le bot configuré dans `.secrets/telegram.env`. Chaque profil a son propre lien de première liaison, sa propre discussion privée Telegram et sa propre session WhatsApp. Dans Telegram, une discussion avec un bot est propre au compte Telegram utilisé. Ouvre donc chaque lien avec le compte Telegram destiné au profil.
 
@@ -43,7 +43,7 @@ Tous les profils utilisent le bot configuré dans `.secrets/telegram.env`. Chaqu
 
 1. Dans le tableau de bord, crée un profil par numéro WhatsApp.
 2. Au premier démarrage de chaque profil, clique sur **Copier le lien** et ouvre ce lien avec le compte Telegram correspondant, puis appuie sur **Démarrer**. Le démarrage en cours continue dans cette discussion. Tu peux aussi préparer la liaison avec `npm.cmd run telegram:lier -- --user alice` pour un profil nommé.
-3. Aux démarrages suivants, envoie `/connecter` dans la discussion du profil pendant que le dashboard tourne. Cette commande démarre ce seul profil en simulation manuelle. Si WhatsApp est déjà connecté, le bot reprend la session.
+3. Aux démarrages suivants, envoie `/connecter` dans la discussion du profil pendant que le dashboard tourne. Cette commande démarre ce seul profil en simulation et te demande le mode de remplissage. Si WhatsApp est déjà connecté, le bot reprend la session.
 4. Si une liaison est nécessaire, appuie sur **Connecter WhatsApp** et réponds avec ton numéro international. Le bot envoie le code d’association à huit caractères dans ta discussion. Sur le même téléphone, ouvre WhatsApp et va dans **Appareils connectés → Connecter un appareil → Connecter plutôt avec un numéro de téléphone**. Vérifie l’appareil, puis saisis le code dans WhatsApp. Le mot de passe, le PIN et les codes SMS restent personnels. [Aide WhatsApp](https://faq.whatsapp.com/1324084875126592/)
 
 5. Deux secondes après que WhatsApp est prêt, réponds dans Telegram avec le nom du groupe ou du contact. La recherche ignore les différences d’accents, de casse et de ponctuation. Appuie sur **Oui** ou réponds « oui » à la proposition pour écouter cette discussion. Avec **Non**, un nom ambigu ou un nom introuvable, tu reçois la liste numérotée des groupes et conversations privées de ce compte. Réponds avec le numéro de ton choix.
@@ -53,6 +53,8 @@ Utilise un profil distinct par numéro WhatsApp. Chaque profil conserve sa sessi
 **En écoute** apparaît quand la discussion est prête. La table affiche son ID WhatsApp. Clique sur le nom du compte pour suivre la liaison, l’attente sur Telegram et le résultat. **Arrêter** ferme uniquement ce compte. Un compte lancé depuis le terminal apparaît comme **Ouvert ailleurs** et se contrôle depuis son terminal.
 
 Fermer ou actualiser l’onglet laisse les comptes tourner. Ctrl+C dans le terminal du gestionnaire arrête les comptes qu’il pilote. Le journal conserve les 80 derniers événements de chaque compte pendant la vie du gestionnaire.
+
+Quand un profil du tableau de bord s’arrête ou se termine sur erreur, le bot prévient sa discussion privée Telegram.
 
 `npm.cmd run admin` et `npm.cmd run profils` ouvrent aussi ce tableau de bord. Les fiches, les sessions et l’historique des envois sont propres à chaque profil.
 
@@ -70,7 +72,7 @@ Le bot pose les questions de profil encore sans réponse avant d’activer l’�
 
 ### Répondre aux questions manquantes sur Telegram
 
-Dans le tableau de bord, démarre le profil en **Simulation** et en mode **Manuel**. Dès que le bot confirme **Écoute active** dans Telegram, publie le lien d’essai dans la discussion WhatsApp choisie.
+Dans le tableau de bord, démarre le profil en **Simulation**, puis choisis **Manuel** dans Telegram. Dès que le bot confirme **Écoute active** dans Telegram, publie le lien d’essai dans la discussion WhatsApp choisie.
 
 Le bot reprend les réponses disponibles dans ton profil. Pour chaque question compatible qui reste à remplir, il envoie son intitulé et les choix éventuels dans ta discussion Telegram. Utilise **Répondre** sur la question et envoie du texte ou le numéro du choix. Tu peux envoyer `/passer` quand le bot le propose pour un champ facultatif. Il attend ta réponse avant de passer à la question suivante et t’indique le résultat à la fin. Les réponses aux questions propres au formulaire, comme la disponibilité pour un créneau, valent pour cette inscription uniquement. Ce mode fonctionne sans Ollama.
 
@@ -78,17 +80,17 @@ Garde le programme et la fenêtre Google ouverts pendant l’échange. En simula
 
 ### Utiliser la fiche seule ou avec Ollama
 
-Choisis **Automatique (IA)** comme mode de remplissage. En simulation, Chrome affiche les réponses et tu peux les vérifier avant de cliquer sur **Envoyer**. Google peut enregistrer un brouillon pour un compte connecté. [Aide Google Forms](https://support.google.com/docs/answer/2839737)
+Choisis **Automatique (IA)** dans Telegram. En simulation, Chrome affiche les réponses et tu peux les vérifier avant de cliquer sur **Envoyer**. Google peut enregistrer un brouillon pour un compte connecté. [Aide Google Forms](https://support.google.com/docs/answer/2839737)
 
 Le bot tente une reconnexion si WhatsApp Web se déconnecte. À chaque connexion il relit les 50 derniers messages du groupe et traite uniquement ceux reçus depuis le démarrage du programme. Les liens directs et les liens courts `forms.gle` sont pris en charge. Le journal distingue le formulaire rempli de la réponse confirmée par Google. Les durées commencent à la détection locale du message. La confirmation porte sur l’enregistrement de la réponse. L’attribution du pays dépend des organisateurs.
 
 ## Décisions du modèle
 
-Avant l’écoute, Telegram affiche les pays par zone et demande un seul nom par message. Chaque réponse est enregistrée en brouillon. À partir du cinquième pays, **OK · Ajouter un pays** permet de continuer et **Terminer** affiche le récapitulatif numéroté. Pour terminer plus tôt, réponds `/passer`. Vérifie l’ordre, puis choisis **Confirmer**, **Ajouter un pays** ou **Recommencer**. Telegram demande ensuite ton classement des zones, par noms ou numéros séparés par `>`. Une ancienne liste de pays est proposée à la confirmation. Une ancienne préférence « Europe » entraîne une nouvelle question sur l’ordre des zones.
+Avant l’écoute, Telegram te demande tes pays dans l’ordre de préférence. Pour chaque pays reconnu, vérifie le nom affiché et appuie sur **Confirmer** ou **Corriger**. Le classement s’affiche à chaque étape et chaque pays confirmé est enregistré. Réponds `continent` pour passer aux zones ou `passer` pour garder les pays déjà saisis et terminer. Pour les continents, envoie un nom ou un numéro à la fois, ou plusieurs dans l’ordre, séparés par `>`. Le bot actualise et enregistre le classement après chaque réponse. Réponds `passer` pour terminer et recevoir le récapitulatif des deux listes.
 
-Le bot prend le premier pays classé disponible. Ensuite il parcourt les zones dans ton ordre de préférence et prend **le premier pays affiché dans le formulaire** appartenant à la première zone représentée. Si toutes les zones classées sont absentes, il prend le premier pays reconnu du formulaire. Pour le découpage en deux zones européennes, l’Est correspond au groupe Europe orientale de la nomenclature M49, et l’Ouest regroupe ici le reste de l’Europe, y compris le Nord et le Sud. Le répertoire affiché dans Telegram donne la composition exacte. [Régions M49 de l’ONU](https://unstats.un.org/unsd/methodology/m49/overview/)
+Le bot prend le premier pays classé disponible. Ensuite il parcourt les zones dans ton ordre de préférence et prend **le premier pays affiché dans le formulaire** appartenant à la première zone représentée. Si toutes les zones classées sont absentes, il prend le premier pays reconnu du formulaire. Pour le découpage en deux zones européennes, l’Est correspond au groupe Europe orientale de la nomenclature M49, et l’Ouest regroupe ici le reste de l’Europe, y compris le Nord et le Sud. [Régions M49 de l’ONU](https://unstats.un.org/unsd/methodology/m49/overview/)
 
-Pour activer les suggestions, crée une clé sur la plateforme DeepSeek et ajoute une ligne `DEEPSEEK_API_KEY=ta_clé` au fichier `.env` à la racine du projet. Cette clé sert à tous les comptes. Choisis **Automatique (IA)** avant de démarrer le compte dans le dashboard. Le modèle par défaut est `deepseek-flash`, avec le raisonnement désactivé. Tu peux choisir un autre modèle de l’API avec `DEEPSEEK_MODEL` dans le même fichier. [Accès à l’API DeepSeek](https://api-docs.deepseek.com/)
+Pour activer les suggestions, crée une clé sur la plateforme DeepSeek et ajoute une ligne `DEEPSEEK_API_KEY=ta_clé` au fichier `.env` à la racine du projet. Cette clé sert à tous les comptes. Choisis **Automatique (IA)** dans Telegram au démarrage. Le modèle par défaut est `deepseek-flash`, avec le raisonnement désactivé. Tu peux choisir un autre modèle de l’API avec `DEEPSEEK_MODEL` dans le même fichier. [Accès à l’API DeepSeek](https://api-docs.deepseek.com/)
 
 La fiche de destination est enregistrée dans le `profile.json` du compte. Si une option a un libellé inhabituel et que le premier pays préféré n’est pas déjà identifié, DeepSeek reçoit uniquement les deux classements et les options de cette question pour identifier les pays. Le bot applique ensuite la même règle de priorité aux options proposées. Les noms reconnus sont traités localement. Le délai d’attente de l’API est limité à une seconde. Sans réponse exploitable, le bot utilise les pays reconnus localement et sollicite Telegram si aucun choix n’est identifiable en mode guidé. [Tarifs DeepSeek](https://api-docs.deepseek.com/quick_start/pricing/)
 

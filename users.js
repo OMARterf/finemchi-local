@@ -10,10 +10,10 @@ export function validUserId(user) {
 export function launchOptions(args) {
   if (args[0] === '--onboard') {
     if (args.length !== 2) throw Error('Indiquer un utilisateur : npm.cmd run user:add -- alice')
-    return { ...launchOptions(['--user', args[1], '--remote', '--manual']), onboard: true }
+    return { ...launchOptions(['--user', args[1], '--remote', '--choose-filling']), onboard: true }
   }
   let user, mode
-  let manual = false, remote = false
+  let manual = false, remote = false, chooseFilling = false
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]
     if (arg === '--user' && !user) {
@@ -23,6 +23,8 @@ export function launchOptions(args) {
       }
     } else if (arg === '--manual' && !manual) {
       manual = true
+    } else if (arg === '--choose-filling' && !chooseFilling) {
+      chooseFilling = true
     } else if (arg === '--remote' && !remote) {
       remote = true
     } else if (!mode && ['--groups', '--submit', '--google', '--telegram'].includes(arg)) {
@@ -32,8 +34,11 @@ export function launchOptions(args) {
     }
   }
   if (manual && mode && mode !== '--submit') throw Error('--manual fonctionne en simulation ou avec --submit.')
+  if (chooseFilling && (manual || (mode && mode !== '--submit'))) {
+    throw Error('--choose-filling fonctionne en simulation ou avec --submit, sans --manual.')
+  }
   if (remote && mode && mode !== '--submit') throw Error('--remote fonctionne en simulation ou avec --submit.')
-  return { user, mode: mode ?? 'simulation', manual, remote }
+  return { user, mode: mode ?? 'simulation', manual, remote, ...(chooseFilling && { chooseFilling }) }
 }
 
 export async function listUsers() {

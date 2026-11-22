@@ -122,12 +122,42 @@ test('la page de connexion WhatsApp demande un numéro puis lit le code dans Chr
     const timer = t.mock.method(page, 'waitForFunction', (fn, options, ...args) =>
       wait(fn, { ...options, timeout: options.timeout === 45000 ? 150 : options.timeout }, ...args))
     try {
-      const auth = new PhoneNumberAuth({}, async () => '212600000000', AbortSignal.timeout(10000))
+      const diagnostics = []
+      const auth = new PhoneNumberAuth({}, async () => '212600000000', AbortSignal.timeout(10000), line => diagnostics.push(line))
       await assert.rejects(auth.linkInLoginPage(page), expected)
+      if (notice === 'Saisissez le code sur le téléphone') {
+        assert.match(diagnostics.at(-1), /noCode.*"écranCode":true.*"longueurAttribut":0/)
+        assert.doesNotMatch(diagnostics.join('\n'), /212600000000/)
+      }
     } finally {
       timer.mock.restore()
     }
   }
+
+  await page.goto(loginUrl)
+  await page.evaluate(() => {
+    document.querySelector('form > button:last-of-type').onclick = () => {
+      document.querySelector('[data-link-code]').textContent = 'Saisissez le code sur le téléphone'
+    }
+  })
+  const wait = page.waitForFunction.bind(page)
+  t.mock.method(page, 'waitForFunction', (fn, options, ...args) =>
+    wait(fn, { ...options, timeout: options.timeout === 45000 ? 150 : options.timeout }, ...args))
+  const diagnostics = []
+  let update
+  const auth = new PhoneNumberAuth({}, async () => '212600000000', AbortSignal.timeout(5000), message => {
+    diagnostics.push(message)
+    if (message.startsWith('Code non lu après 45 s')) {
+      update = page.evaluate(() => { document.querySelector('[data-link-code]').dataset.linkCode = 'ABCD1234' })
+    }
+  })
+  const visibleClient = new WhatsAppClient({ authStrategy:auth, puppeteer:{headless:false} })
+  let lateCode
+  visibleClient.on('code', code => { lateCode = code })
+  await auth.linkInLoginPage(page)
+  await update
+  assert.equal(lateCode, 'ABCD1234')
+  assert.ok(diagnostics.some(message => /Fenêtre laissée ouverte/.test(message)))
 })
 
 const profile = validate({
@@ -212,25 +242,36 @@ test('la préparation enregistre les réponses au fur et à mesure et reprend ap
   const saved = await load()
   assert.equal(saved.fields[1].value, '0600000000')
 
-  const prompts = []
-  const countries = ['Japon', 'Espagne', 'Portugal', 'France', 'Italie', 'Maroc', 'Chili']
-  const actions = ['OK · Ajouter un pays', 'OK · Ajouter un pays', 'Terminer']
-  const completed = await completeProfile(saved, filename, async ({ label, options, buttons }, title) => {
+  const prompts = [], summaries = []
+  const countries = ['Japon', 'Espagne', 'Portugal', 'France', 'Italie', 'Maroc', 'Chili', 'continent']
+  const continents = ['3', '3', 'Asie', 'passer']
+  const completed = await completeProfile(saved, filename, async ({ label, options, buttons, showSkipHint }, title) => {
     prompts.push(label)
-    if (label.startsWith('Pays n°')) {
-      if (label.startsWith('Pays n° 1 ')) assert.match(title, /Europe de l’Est — .*Pologne/)
+    if (label.startsWith('Quel est ton')) {
+      assert.equal(title, 'Classement des pays')
+      assert.equal(showSkipHint, false)
+      assert.match(label, /« continent ».*« passer »/)
       return countries.shift()
     }
-    if (buttons?.includes('Terminer')) return actions.shift()
-    if (buttons?.includes('Confirmer')) {
-      assert.match(label, /1\. Japon[\s\S]*7\. Chili/)
+    if (buttons) {
+      assert.match(label, /Tu confirmes « .+ » en position \d+ \?/)
+      assert.deepEqual(buttons, ['Confirmer', 'Corriger'])
       return 'Confirmer'
     }
-    if (label.includes('tes zones') || label.includes('Europe de l’Est')) return 'Europe de l’Ouest > Asie'
+    if (title === 'Classement des continents') return continents.shift()
     return options.at(-1) ?? 'FMPR'
-  })
+  }, { notify: text => summaries.push(text) })
   assert.deepEqual(prompts.slice(0, 3), ['Statut de membre', 'Année universitaire', 'Université (par exemple FMPR, UM6SS, UIR ou UIASS)'])
-  assert.equal(prompts.length, 15)
+  const countryPrompts = prompts.filter(label => label.startsWith('Quel est ton'))
+  assert.match(countryPrompts[0], /^Quel est ton premier choix de pays/)
+  assert.match(countryPrompts[1], /^Quel est ton deuxième choix de pays[^\n]*\nPays · Japon/)
+  assert.match(countryPrompts[6], /^Quel est ton septième choix de pays/)
+  assert.match(countryPrompts[7], /Pays · Japon > Espagne > Portugal > France > Italie > Maroc > Chili/)
+  assert.match(prompts.at(-3), /Continents · Europe de l’Ouest\n/)
+  assert.doesNotMatch(prompts.at(-3), /3\. Europe de l’Ouest/)
+  assert.match(prompts.at(-2), /Europe de l’Ouest figure déjà dans ton classement/)
+  assert.match(prompts.at(-1), /Continents · Europe de l’Ouest > Asie/)
+  assert.deepEqual(summaries, ['Classement de destination enregistré\nPays · Japon > Espagne > Portugal > France > Italie > Maroc > Chili\nContinents · Europe de l’Ouest > Asie'])
   assert.deepEqual(completed.destination, { confirmed: true, countries: ['JP', 'ES', 'PT', 'FR', 'IT', 'MA', 'CL'], continents: ['Europe de l’Ouest', 'Asie'] })
   assert.deepEqual(completed, await load())
   assert.equal(await decide({ label: 'Vous êtes', kind: 'choice', options: ['Ancien membre'] }, completed), 'Ancien membre')
@@ -238,18 +279,68 @@ test('la préparation enregistre les réponses au fur et à mesure et reprend ap
 
   const legacy = { ...completed, destination: { countries: ['JP'], continents: ['Europe', 'Asie'] } }
   await writeFile(filename, JSON.stringify(legacy))
-  const replies = ['Recommencer', 'Italie', 'Italie', '???', 'Maroc']
-  await assert.rejects(completeProfile(legacy, filename, async () => {
+  const replies = ['Recommencer', 'PT', 'Corriger', 'Italie', 'Confirmer', 'Italy', '???', 'Maroc', 'Confirmer']
+  await assert.rejects(completeProfile(legacy, filename, async ({ label }) => {
+    if (replies[0] === 'Corriger') assert.match(label, /« Portugal » en position 1/)
+    if (replies[0] === '???') assert.match(label, /Italie figure déjà/)
+    if (replies[0] === 'Maroc') assert.match(label, /Pays non reconnu/)
     if (!replies.length) throw interrupted
     return replies.shift()
   }), interrupted)
   assert.deepEqual((await load()).destination.draft, ['IT', 'MA'])
-  const resume = [null, 'Confirmer', '2 > 3']
-  const migrated = await completeProfile(await load(), filename, async () => {
-    assert.ok(resume.length)
+  const resume = ['continent', '2 > 3']
+  await assert.rejects(completeProfile(await load(), filename, async () => {
+    if (!resume.length) throw interrupted
     return resume.shift()
+  }), interrupted)
+  assert.deepEqual((await load()).destination.continentDraft, ['Europe de l’Est', 'Europe de l’Ouest'])
+  const migrated = await completeProfile(await load(), filename, async () => {
+    return 'passer'
   })
   assert.deepEqual(migrated.destination, { confirmed: true, countries: ['IT', 'MA'], continents: ['Europe de l’Est', 'Europe de l’Ouest'] })
+
+  for (const [answers, expected] of [
+    [['passer'], []],
+    [['Japon', 'Confirmer', 'PASSER'], ['JP']],
+    [['Espagne', 'Confirmer', 'continent', 'passer'], ['ES']],
+    [['Portugal', 'Confirmer', null], ['PT']]
+  ]) {
+    const fresh = { ...completed }
+    delete fresh.destination
+    await writeFile(filename, JSON.stringify(fresh))
+    const skipped = await completeProfile(fresh, filename, async () => {
+      assert.ok(answers.length, 'Questions supplémentaires après passer')
+      return answers.shift()
+    })
+    assert.deepEqual(skipped.destination, { countries:expected, confirmed:true, continents:[] })
+    assert.deepEqual(skipped, await load())
+    assert.equal(await completeProfile(skipped, filename, () => assert.fail('Fiche déjà complète')), skipped)
+  }
+
+  for (const [firstAnswer, expectedDraft] of [
+    ['continenet', []],
+    ['europe', []],
+    ["europe de l'este", ['Europe de l’Est']]
+  ]) {
+    const input = { ...completed, destination: { draft: ['MA', 'FR'] } }
+    await writeFile(filename, JSON.stringify(input))
+    let countryPrompt = true
+    await assert.rejects(completeProfile(input, filename, async ({ label }, title) => {
+      if (countryPrompt) {
+        countryPrompt = false
+        assert.equal(title, 'Classement des pays')
+        return firstAnswer
+      }
+      assert.equal(title, 'Classement des continents')
+      assert.match(label, /Pays · Maroc > France/)
+      assert.ok(label.includes('Continents · ' + (expectedDraft[0] ?? 'aucun choix')))
+      if (firstAnswer === 'europe') assert.match(label, /choisis « Europe de l’Est » ou « Europe de l’Ouest »/)
+      throw interrupted
+    }), interrupted)
+    const saved = await load()
+    assert.deepEqual(saved.destination.countries, ['MA', 'FR'])
+    assert.deepEqual(saved.destination.continentDraft ?? [], expectedDraft)
+  }
 })
 
 test('le remplissage automatique rapproche les libellés avec DeepSeek et reprend uniquement une valeur du profil', async t => {

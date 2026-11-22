@@ -29,12 +29,13 @@ test('le worker personnel remet le code au chat propriétaire puis actualise le 
     t.mock.method(puppeteer, 'launch', async () => browser)
     t.mock.method(WhatsAppClient.prototype, 'destroy', async () => {})
     t.mock.method(WhatsAppClient.prototype, 'initialize', async function () {
-      assert.equal(this.options.puppeteer.headless, true)
+      assert.equal(this.options.puppeteer.headless, false)
       assert.ok(this.authStrategy instanceof PhoneNumberAuth)
       assert.equal(await this.authStrategy.askNumber(), '212600000001')
       this.emit('code', 'ABCD1234')
     })
     const sent = [], events = []
+    let updateId = 0
     const chat = { id:333, type:'private' }
     t.mock.method(globalThis, 'fetch', async (url, {body}) => {
       let result = {}
@@ -46,19 +47,23 @@ test('le worker personnel remet le code au chat propriétaire puis actualise le 
       } else if (url.endsWith('/getUpdates')) {
         const id = sent.length
         const message = { chat, message_id:id }
-        result = [id === 2
-          ? { update_id:1, callback_query:{ from:{id:333}, message, data:'connect-whatsapp', id:'ok' } }
-          : { update_id:2, message:{chat, reply_to_message:message, text:'+212600000001'} }]
+        const button = id === 1 ? 'choice-0' : id === 3 ? 'connect-whatsapp' : undefined
+        result = [button
+          ? { update_id:++updateId, callback_query:{ from:{id:333}, message, data:button, id:'ok' } }
+          : { update_id:++updateId, message:{chat, reply_to_message:message, text:'+212600000001'} }]
       }
       return Response.json({ ok:true, result })
     })
-    await runBot(['--remote','--manual'], { signal:AbortSignal.any([stop.signal, AbortSignal.timeout(8000)]),
+    await runBot(['--remote','--choose-filling'], { showWhatsApp:true, signal:AbortSignal.any([stop.signal, AbortSignal.timeout(8000)]),
       report(event, value) {
         events.push([event, value])
         if (event === 'codeSent') stop.abort()
       }
     })
+    assert.match(sent[0], /Mode de remplissage · Simulation/)
+    assert.match(sent[1], /remplissage manuel/)
     assert.match(sent.at(-1), /ABCD1234[\s\S]*Appareils connectés/)
+    assert.ok(events.some(([event, value]) => event === 'fillingSelected' && value === 'manual'))
     assert.ok(events.some(([event]) => event === 'codeSent'))
     assert.doesNotMatch(JSON.stringify(events), /ABCD1234|212600000001/)
   } finally {
@@ -69,7 +74,7 @@ test('le worker personnel remet le code au chat propriétaire puis actualise le 
 })
 
 test('liaison visible du dashboard depuis le QR, le code, la saisie ou une session connectée', async t => {
-  const browser = await puppeteer.launch({ channel:'chrome', headless:true })
+  const browser = await puppeteer.launch({ channel:'chrome', headless:process.platform !== 'win32' })
   t.after(() => browser.close())
   const inject = t.mock.method(whatsapp.Client.prototype, 'inject', async () => {})
   const form = '<input data-testid="phone-number-input" value="+212"><button>Suivant</button>'
@@ -87,7 +92,8 @@ test('liaison visible du dashboard depuis le QR, le code, la saisie ou une sessi
     const requested = new Promise(resolve => { asked = resolve })
     const answer = new Promise(resolve => { reply = resolve })
     const askNumber = t.mock.fn(() => { asked(); return answer })
-    const strategy = new PhoneNumberAuth({}, askNumber, AbortSignal.timeout(8000))
+    const diagnostics = []
+    const strategy = new PhoneNumberAuth({}, askNumber, AbortSignal.timeout(8000), line => diagnostics.push(line))
     const session = new WhatsAppClient({ authStrategy:strategy })
     session.pupPage = page
     const notice = t.mock.fn()
@@ -108,8 +114,14 @@ test('liaison visible du dashboard depuis le QR, le code, la saisie ou une sessi
       await page.waitForSelector('#pending')
       assert.equal(notice.mock.callCount(), 0)
       const shown = new Promise(resolve => session.once('code', resolve))
-      await page.evaluate(() => { document.body.innerHTML = '<div data-link-code="A,B,C,D,1,2,3,4">Code de test</div>' })
+      await page.evaluate(fromLabel => {
+        document.body.innerHTML = fromLabel
+          ? '<div data-link-code="">En attente</div><div style="display:contents" data-link-code="" aria-label="ABCD 1234"><span>Code</span></div>'
+          : '<div data-link-code="A,B,C,D,1,2,3,4">Code de test</div>'
+      }, html === form)
       assert.equal(await shown, 'ABCD1234')
+      assert.match(diagnostics.at(-1), html === form ? /libellé accessible/ : /attribut/)
+      assert.doesNotMatch(diagnostics.join('\n'), /ABCD|212600000001/)
       await page.evaluate(() => { document.body.id = 'pane-side' })
     }
     await startup
@@ -166,6 +178,7 @@ test('dashboard : comptes isolés, création, liaison et quatre modes de lanceme
       import { randomUUID } from 'node:crypto'
       import { join } from 'node:path'
       const replies = ${JSON.stringify(replies)}
+      let filling
       ${pollFixture.toString()}
       import { PhoneNumberAuth, WhatsAppClient } from ${JSON.stringify(new URL('../whatsapp-client.js', import.meta.url).href)}
       const launch = puppeteer.launch.bind(puppeteer)
@@ -189,7 +202,8 @@ test('dashboard : comptes isolés, création, liaison et quatre modes de lanceme
       }
       Object.assign(WhatsAppClient.prototype, {
         async initialize() {
-          if (!this.options.puppeteer.headless || !(this.authStrategy instanceof PhoneNumberAuth) || !this.listenerCount('code')) throw Error('Parcours dashboard incorrect')
+          const headless = process.platform !== 'win32' || process.env.WHATSAPP_HEADLESS === '1'
+          if (this.options.puppeteer.headless !== headless || !(this.authStrategy instanceof PhoneNumberAuth) || !this.listenerCount('code')) throw Error('Parcours dashboard incorrect')
           if (process.argv.includes('incident')) {
             this.emit('pairing_error', Object.assign(Error('Détail privé de test'), {whatsAppState:'unknown'}))
           } else this.emit('ready')
@@ -198,7 +212,7 @@ test('dashboard : comptes isolés, création, liaison et quatre modes de lanceme
         async getContactLidAndPhone() { return [{lid:'456@lid',pn:'212600000001@c.us'}] },
         async getChatById(id) { return { id:{_serialized:id}, isGroup:id.endsWith('@g.us'), name:'Discussion de test',
           fetchMessages:async () => [{id:{_serialized:'m1'},from:id === '456@lid' ? '212600000001@c.us' : id,timestamp:Math.floor(Date.now()/1000),
-            body:'https://docs.google.com/forms/d/' + (process.argv.includes('--manual') ? 'manuel' : 'auto') + '/viewform'}] } }
+            body:'https://docs.google.com/forms/d/' + filling + '/viewform'}] } }
       })
       globalThis.fetch = async (url, opts) => {
         if (url.endsWith('/getMe')) return Response.json({ok:true,result:{username:'test_bot'}})
@@ -210,13 +224,18 @@ test('dashboard : comptes isolés, création, liaison et quatre modes de lanceme
         if (message.text.startsWith('Bot démarré')) await appendFile('demarrages.jsonl', JSON.stringify(message) + '\\n')
         const chat = { type:'private', id:Number(message.chat_id) }
         let update
+        if (message.text.startsWith('Mode de remplissage')) {
+          filling = await readFile('filling.txt', 'utf8').catch(() => 'manual')
+          if (process.argv.includes('sara')) return Response.json({ok:true,result:{message_id:4}})
+          update = { callback_query:{ id:'filling', from:{id:chat.id}, message:{chat,message_id:4}, data:filling === 'auto' ? 'choice-1' : 'choice-0' } }
+        }
         if (message.text.includes('Réponds avec son nom.')) update = { message:{ chat, text:'discussion de test', reply_to_message:{message_id:2} } }
         if (message.text.includes('Tu confirmes ?')) update = { callback_query:{ id:'confirm', from:{id:chat.id}, message:{chat,message_id:3}, data:'choice-0' } }
         if (update) {
           const file = join(replies, randomUUID())
           await writeFile(file, JSON.stringify([update]))
           await rename(file, file + '.json')
-          return Response.json({ok:true,result:{message_id:update.message ? 2 : 3}})
+          return Response.json({ok:true,result:{message_id:update.message ? 2 : update.callback_query.message.message_id}})
         }
         if (message.text.includes('Créneau préféré')) await writeFile('question-formulaire.txt', '')
         return Response.json({ok:true,result:{message_id:1}})
@@ -226,8 +245,13 @@ test('dashboard : comptes isolés, création, liaison et quatre modes de lanceme
     await new Promise(resolve => admin.server.listen(0, '127.0.0.1', resolve))
     const base = 'http://127.0.0.1:' + admin.server.address().port
     const nativeFetch = globalThis.fetch
+    const endingNotices = []
     t.mock.method(globalThis, 'fetch', (url, opts) => {
       if (url === 'https://api.telegram.org/bot999:shared/getUpdates') return pollFixture(replies, opts)
+      if (url === 'https://api.telegram.org/bot999:shared/sendMessage') {
+        endingNotices.push(JSON.parse(opts.body))
+        return Response.json({ ok:true, result:{} })
+      }
       assert.ok(url.startsWith(base))
       return nativeFetch(url, opts)
     })
@@ -283,6 +307,12 @@ test('dashboard : comptes isolés, création, liaison et quatre modes de lanceme
     await page.click('[aria-label="Arrêter · vide"]')
     await page.click('[aria-label="Arrêter · alice"]')
     await page.waitForFunction(() => document.querySelector('#running').textContent === '1')
+    await page.exposeFunction('endNoticeCount', () => endingNotices.length)
+    await page.waitForFunction(() => window.endNoticeCount().then(count => count === 2), { polling:100 })
+    assert.deepEqual(endingNotices.slice().sort((a, b) => a.chat_id.localeCompare(b.chat_id)), [
+      { chat_id:'444', text:'Session terminée pour « alice ».' },
+      { chat_id:'666', text:'Session terminée pour « vide ».' }
+    ])
     assert.equal((await accounts())[0].state, 'En écoute')
     await page.click('#add')
     await page.type('[name=id]', 'sara')
@@ -309,6 +339,14 @@ test('dashboard : comptes isolés, création, liaison et quatre modes de lanceme
     await rename(join(replies,'start.tmp'), join(replies,'start.json'))
     await page.waitForFunction(() => document.querySelector('#rows').textContent.includes('Réponse attendue sur Telegram'))
     await page.waitForSelector(copyButton, {hidden:true})
+    assert.equal((await accounts()).find(a => a.id === 'sara').filling, 'À choisir sur Telegram')
+    await assert.rejects(access('users/sara/demarrages.jsonl'), {code:'ENOENT'})
+    await writeFile(join(replies,'filling.tmp'), JSON.stringify([{callback_query:{
+      id:'sara-mode', from:{id:555}, message:{chat:{id:555,type:'private'},message_id:4}, data:'choice-0'
+    }}]))
+    await rename(join(replies,'filling.tmp'), join(replies,'filling.json'))
+    await page.waitForFunction(() => Array.from(document.querySelectorAll('#rows tr'))
+      .some(row => row.cells[0].textContent === 'sara' && row.cells[3].textContent === 'Manuel'))
     assert.deepEqual(JSON.parse(await readFile('users/sara/demarrages.jsonl','utf8')), {
       chat_id:'555', text:'Bot démarré pour sara. Simulation · remplissage manuel.'
     })
@@ -333,7 +371,7 @@ test('dashboard : comptes isolés, création, liaison et quatre modes de lanceme
       await page.click('[aria-label="Arrêter · Compte principal"]')
       await page.waitForSelector('[aria-label="Démarrer · Compte principal"]:enabled')
       await page.select(mainRow + ' select:first-of-type', mode)
-      await page.select('[aria-label="Remplissage · Compte principal"]', filling)
+      await writeFile('filling.txt', filling)
       await page.click(mainRow + ' td:last-child .action')
       const expected = mode === 'real' ? 'Réponse confirmée par Google' : 'Simulation terminée'
       await page.waitForFunction((selector, result) => document.querySelector(selector).cells[5].textContent.includes(result),
@@ -341,15 +379,16 @@ test('dashboard : comptes isolés, création, liaison et quatre modes de lanceme
       const main = (await accounts())[0]
       assert.equal(main.group, '123@g.us')
       assert.equal(main.mode, mode === 'real' ? 'Envoi réel' : 'Simulation')
-      assert.equal(main.filling, filling === 'auto' ? 'Automatique' : 'Manuel')
+      assert.equal(main.filling, filling === 'auto' ? 'Automatique (IA)' : 'Manuel')
       if (mode === 'simulation') await assert.rejects(access('posts.txt'), {code:'ENOENT'})
     }
     assert.equal(await readFile('posts.txt', 'utf8'), 'POST\nPOST\n')
     await page.select('[aria-label="Envoi · alice"]', 'real')
-    await page.select('[aria-label="Remplissage · alice"]', 'auto')
+    await writeFile('users/alice/filling.txt', 'auto')
     await page.click('[aria-label="Démarrer en réel · alice"]')
     await page.waitForFunction(() => document.querySelector('#rows').textContent.includes('Formulaire interrompu'))
     await assert.rejects(access('users/alice/posts.txt'), {code:'ENOENT'})
+    assert.ok(endingNotices.every(message => message.chat_id !== '777'), 'Le worker a déjà signalé l’erreur dans Telegram')
   } finally {
     await browser?.close()
     await admin.close()

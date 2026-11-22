@@ -107,7 +107,9 @@ async function askInChat(bot, chatId, question, title, signal, next) {
   const lines = [title, question.label, ...question.options.map((label, i) => (i + 1) + '. ' + label)]
   const instruction = question.options.length ? 'Réponds à ce message avec le numéro du choix.' : 'Réponds à ce message avec ton texte.'
   if (!question.button && !question.buttons) lines.push(instruction)
-  if (!question.required && !question.selected.length) lines.push('Tu peux aussi répondre /passer.')
+  if (!question.required && !question.selected.length && question.showSkipHint !== false) {
+    lines.push('Tu peux aussi répondre /passer.')
+  }
   let text = lines.join('\n')
   // Telegram limite chaque message à 4096 caractères. Garder la demande de réponse sur le dernier.
   while (text.length > 4096) {

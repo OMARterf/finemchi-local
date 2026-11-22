@@ -15,7 +15,8 @@ function report(event, value) {
 
 try {
   await runBot(process.argv.slice(2), {
-    signal: shutdown.signal, report, showTelegramLink: url => report('telegramLink', url)
+    signal: shutdown.signal, report, showTelegramLink: url => report('telegramLink', url),
+    showWhatsApp: process.platform === 'win32' && process.env.WHATSAPP_HEADLESS !== '1'
   })
 } catch (error) {
   if (!shutdown.signal.aborted) {

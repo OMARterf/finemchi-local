@@ -183,8 +183,10 @@ test('la question Telegram attend une réponse privée à la demande courante et
     } else if (prompt === 72) {
       assert.equal(body.offset, 4)
       result = [reply(4, '1', 71), reply(5, '2')]
-    } else {
+    } else if (prompt === 73) {
       result = [reply(6, '/passer')]
+    } else {
+      result = [reply(7, 'passer')]
     }
     return Response.json({ ok: true, result })
   })
@@ -194,6 +196,11 @@ test('la question Telegram attend une réponse privée à la demande courante et
   assert.match(prompts[0], /Créneau \?[\s\S]*2\. Soir/)
   assert.match(prompts[1], /invalide/)
   assert.equal(await ask({ ...q, options: [], required: false }), null)
+  assert.equal(await ask({
+    label:'Quel est ton premier choix de pays ?\nTape « continent » ou « passer ».',
+    options:[], selected:[], required:false, showSkipHint:false
+  }), 'passer')
+  assert.doesNotMatch(prompts.at(-1), /\/passer/)
 })
 
 test('un non écrit en réponse à la proposition ouvre la liste sur Telegram', async t => {
@@ -227,14 +234,14 @@ test('le bouton de classement accepte le choix du compte sur le récapitulatif c
   t.mock.method(globalThis, 'fetch', async (url, request) => {
     if (url.endsWith('/sendMessage')) {
       const buttons = JSON.parse(request.body).reply_markup.inline_keyboard.flat()
-      assert.deepEqual(buttons.map(button => button.text), ['OK · Ajouter un pays', 'Terminer'])
+      assert.deepEqual(buttons.map(button => button.text), ['Confirmer', 'Ajouter un pays', 'Recommencer'])
       return Response.json({ ok: true, result: { message_id: 22 } })
     }
     const result = url.endsWith('/getUpdates') ? [clicks(21, 0), clicks(22, 1)] : true
     return Response.json({ ok: true, result })
   })
-  const q = { label: 'As-tu un autre pays ?', buttons: ['OK · Ajouter un pays', 'Terminer'], options: [], selected: [], required: true }
-  assert.equal(await askTelegram(token, '333', q, 'Cinquième pays enregistré', AbortSignal.timeout(2000)), 'Terminer')
+  const q = { label: 'Ton classement enregistré', buttons: ['Confirmer', 'Ajouter un pays', 'Recommencer'], options: [], selected: [], required: true }
+  assert.equal(await askTelegram(token, '333', q, 'Classement des pays', AbortSignal.timeout(2000)), 'Ajouter un pays')
 })
 
 test('WhatsApp Web réutilise la session et passe directement au code Telegram quand une liaison est nécessaire', async t => {

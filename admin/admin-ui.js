@@ -106,27 +106,22 @@ function render() {
       row.cells[0].append(name)
       row.cells[1].className = 'group'
       const mode = selectMode('Envoi · ' + account.name, [['simulation','Simulation'],['real','Envoi réel']])
-      const filling = selectMode('Remplissage · ' + account.name, [['manual','Manuel'],['auto','Automatique (IA)']])
       mode.onchange = render
       row.cells[2].append(mode, node('span', '', 'Externe'))
-      row.cells[3].append(filling, node('span', '', '—'))
       row.cells[4].append(node('span', 'state', ''), invitationControls(account.name))
       row.cells[6].append(node('button', 'action', ''))
       rows.set(account.id, row)
     }
     row.cells[1].textContent = account.group || 'À choisir'
     const mode = row.cells[2].firstChild
-    const filling = row.cells[3].firstChild
+    row.cells[3].textContent = account.filling || '—'
     if (account.active) {
       mode.value = account.mode === 'Envoi réel' ? 'real' : 'simulation'
-      filling.value = account.filling === 'Automatique' ? 'auto' : 'manual'
     } else if (row.dataset.active === 'true') mode.value = 'simulation'
     row.dataset.active = String(account.active)
-    for (const select of [mode, filling]) {
-      select.hidden = account.external
-      select.nextSibling.hidden = !account.external
-      select.disabled = !live || account.active || pending.has(account.id)
-    }
+    mode.hidden = account.external
+    mode.nextSibling.hidden = !account.external
+    mode.disabled = !live || account.active || pending.has(account.id)
     mode.className = mode.value === 'real' ? 'real' : ''
     const state = row.cells[4].firstChild
     state.textContent = account.state
@@ -144,7 +139,7 @@ function render() {
     action.className = realStart ? 'action real' : 'action'
     action.setAttribute('aria-label', action.textContent + ' · ' + account.name)
     action.disabled = !live || pending.has(account.id) || account.stopping || account.external
-    action.onclick = () => command(account, mode.value, filling.value)
+    action.onclick = () => command(account, mode.value)
     if (detail.open && selected === account.id) showDetail(account)
   }
   for (const [id, row] of rows) {
@@ -175,13 +170,13 @@ async function refresh() {
   render()
 }
 
-async function command(account, mode, filling) {
+async function command(account, mode) {
   pending.add(account.id)
   el('error').textContent = ''
   render()
   try {
     const action = account.active ? 'stop' : 'start'
-    await post('/api/accounts/' + account.id + '/' + action, account.active ? {} : { mode, filling })
+    await post('/api/accounts/' + account.id + '/' + action, account.active ? {} : { mode })
   } catch (error) {
     el('error').textContent = account.name + ' · ' + error.message
   } finally {

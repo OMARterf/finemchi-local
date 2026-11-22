@@ -115,8 +115,9 @@ test('options compatibles et identifiants utilisables comme dossiers Windows', (
   assert.deepEqual(launchOptions(['--manual', '--user', 'alice', '--submit', '--remote']), { user: 'alice', mode: '--submit', manual: true, remote: true })
   assert.throws(() => launchOptions(['--groups', '--manual']))
   assert.throws(() => launchOptions(['--groups', '--remote']))
+  assert.throws(() => launchOptions(['--manual', '--choose-filling']))
   assert.deepEqual(launchOptions(['--onboard', 'alice']), {
-    user: 'alice', mode: 'simulation', manual: true, remote: true, onboard: true
+    user: 'alice', mode: 'simulation', manual: false, remote: true, chooseFilling: true, onboard: true
   })
   assert.throws(() => launchOptions(['--onboard']))
   assert.throws(() => launchOptions(['--onboard', '../alice']))

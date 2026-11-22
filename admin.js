@@ -5,14 +5,16 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { listUsers, validUserId } from './users.js'
 import { isChatId, validate } from './profile.js'
-import { sharedTelegram, tokenInstructions, listenForProfileCommands } from './telegram.js'
+import { sharedTelegram, tokenInstructions, listenForProfileCommands, telegramChat, notifyTelegram } from './telegram.js'
 import { accountInUse } from './account-lock.js'
 
 const events = {
   starting: 'Démarrage demandé', connecting: 'Connexion en cours', pairing: 'Numéro WhatsApp demandé sur Telegram',
   codeSent: 'Code de liaison envoyé sur Telegram',
+  readingCode: 'Demande du code dans WhatsApp Web',
   whatsAppFailure: 'Liaison WhatsApp interrompue.',
   telegramLink: 'Transmettre le lien Telegram', telegramReady: 'Telegram lié',
+  fillingSelected: 'Mode de remplissage choisi sur Telegram',
   startupNoticeFailed: 'Message de démarrage Telegram non envoyé',
   listening: 'En écoute', reconnecting: 'Reconnexion WhatsApp', detected: 'Lien de formulaire détecté',
   opening: 'Ouverture du formulaire', opened: 'Formulaire ouvert', waiting: 'Réponse attendue sur Telegram',
@@ -35,14 +37,20 @@ const whatsAppFailures = new Map([
 
 function record(run, event, value) {
   if (!Object.hasOwn(events, event)) return
-  const label = event === 'whatsAppFailure' ? whatsAppFailures.get(value) ?? events[event] : events[event]
-  run.history.push({ label: event === 'starting' ? [label, run.mode, run.filling].join(' · ') : label, at: Date.now() })
+  let label = events[event]
+  if (event === 'whatsAppFailure') label = whatsAppFailures.get(value) ?? label
+  if (event === 'fillingSelected') {
+    if (value !== 'auto' && value !== 'manual') return
+    run.filling = value === 'auto' ? 'Automatique (IA)' : 'Manuel'
+    label += ' · ' + run.filling
+  }
+  run.history.push({ label: event === 'starting' ? [label, run.mode].join(' · ') : label, at: Date.now() })
   if (run.history.length > 80) run.history.shift()
   switch (event) {
     case 'listening':
       run.group = isChatId(value) ? value : ''
       // fall through
-    case 'connecting': case 'pairing': case 'codeSent': case 'reconnecting': case 'starting':
+    case 'connecting': case 'pairing': case 'readingCode': case 'codeSent': case 'reconnecting': case 'starting':
       run.connection = label
       break
     case 'telegramLink':
@@ -112,6 +120,7 @@ async function createAccount({ id, groupId = '' }) {
 
 export function createAdmin() {
   const runs = new Map()
+  const endingNotices = new Set()
   let closing = false
   let configuring = false
   const commandListener = new AbortController()
@@ -140,28 +149,56 @@ export function createAdmin() {
       link: active && !run.stopping ? run.link : '', history: run?.history ?? [] }
   }
 
-  async function start(id, mode, filling) {
+  async function start(id, mode) {
     if (await accountInUse(directory(id))) return false
     const prior = runs.get(id)
     if (prior?.child || closing) return false
     const run = { history: prior?.history ?? [], waits: 0, group: '', stopping: false,
-      mode: mode === 'real' ? 'Envoi réel' : 'Simulation', filling: filling === 'auto' ? 'Automatique' : 'Manuel' }
+      mode: mode === 'real' ? 'Envoi réel' : 'Simulation', filling: 'À choisir sur Telegram' }
+    const log = message => console.log('[%s] [%s] %s', new Date().toISOString(), id, message)
+    log('Démarrage · ' + run.mode)
     record(run, 'starting')
-    const args = ['--remote']
+    const args = ['--remote', '--choose-filling']
     if (id !== '@main') args.push('--user', id)
-    if (filling === 'manual') args.push('--manual')
     if (mode === 'real') args.push('--submit')
     const child = fork(new URL('./admin-worker.js', import.meta.url), args, {
       stdio: ['ignore', 'ignore', 'ignore', 'ipc'], windowsHide: true
     })
     run.child = child
     runs.set(id, run)
-    child.on('message', ({ event, value }) => record(run, event, value))
-    child.on('error', () => record(run, 'failed'))
-    child.once('close', code => {
+    child.on('message', ({ event, value }) => {
+      if (event === 'diagnostic') {
+        log(value)
+        return
+      }
+      record(run, event, value)
+      if (event === 'occupied') run.occupied = true
+      if (event === 'sessionEndNotified') run.endNotified = true
+      if (['connecting', 'pairing', 'codeSent', 'telegramLink', 'telegramReady', 'startupNoticeFailed', 'listening',
+        'reconnecting', 'occupied', 'setup'].includes(event)) log(events[event])
+      if (event === 'whatsAppFailure') log(whatsAppFailures.get(value) ?? events.whatsAppFailure)
+    })
+    child.on('error', () => {
+      log('Échec du lancement du processus.')
+      record(run, 'failed')
+    })
+    child.once('close', (code, signal) => {
+      log('Processus terminé · ' + (signal ?? 'code ' + code))
       run.child = null
-      if (code === 0 || run.stopping) record(run, 'stopped')
+      const stopped = code === 0 || run.stopping
+      if (stopped) record(run, 'stopped')
       else if (!run.issue) record(run, 'failed')
+      if (!child.pid || run.occupied || run.endNotified) return
+      const profile = id === '@main' ? 'Compte principal' : id
+      const text = stopped ? 'Session terminée pour « ' + profile + ' ».' :
+        'Session interrompue pour « ' + profile + ' ». Vérifie le tableau de bord.'
+      const notice = sharedTelegram(process.cwd(), id).then(async bot => {
+        if (!bot) return
+        const chatId = await telegramChat(bot)
+        if (chatId) await notifyTelegram(bot, chatId, text)
+      }).catch(() => log('Notification de fin non envoyée. Vérifie la liaison Telegram du profil.'))
+      endingNotices.add(notice)
+      void notice.finally(() => endingNotices.delete(notice))
     })
     return true
   }
@@ -202,12 +239,12 @@ export function createAdmin() {
       const [, id, action] = match
       if (!(await ids()).includes(id)) return reply(404, 'Compte introuvable.')
       if (action === 'start') {
-        const { mode = 'simulation', filling = 'manual' } = data
-        if (!['simulation', 'real'].includes(mode) || !['manual', 'auto'].includes(filling)) return reply(400, 'Mode de lancement invalide.')
+        const { mode = 'simulation' } = data
+        if (!['simulation', 'real'].includes(mode)) return reply(400, 'Mode de lancement invalide.')
         let bot
         try { bot = await sharedTelegram(process.cwd(), id) } catch { return reply(400, tokenInstructions) }
         if (!bot) return reply(400, tokenInstructions)
-        if (!(await start(id, mode, filling))) return reply(409, 'Ce compte est déjà occupé.')
+        if (!(await start(id, mode))) return reply(409, 'Ce compte est déjà occupé.')
       } else if (!stop(runs.get(id))) return reply(409, 'Aucun compte à arrêter ici.')
       reply(202, true)
     } catch (error) {
@@ -223,7 +260,7 @@ export function createAdmin() {
         if (!(await ids()).includes(id)) {
           return 'Ce profil doit d’abord être lié à ta discussion depuis le dashboard.'
         }
-        if (!(await start(id, 'simulation', 'manual'))) return 'Ce profil est déjà en cours de fonctionnement.'
+        if (!(await start(id, 'simulation'))) return 'Ce profil est déjà en cours de fonctionnement.'
       })
     } catch {
       if (!commandListener.signal.aborted) console.error('Commandes Telegram indisponibles. Vérifie .secrets/telegram.env et la connexion.')
@@ -240,6 +277,7 @@ export function createAdmin() {
     }
     stopped.push(new Promise(resolve => server.close(resolve)))
     await Promise.all(stopped)
+    await Promise.all(endingNotices)
   } }
 }
 

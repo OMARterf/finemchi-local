@@ -34,12 +34,6 @@ export function countryCode(name) {
   return countryNames.get(normalize(country))
 }
 
-export function countryDirectory() {
-  return Object.entries(regions).map(([region, codes]) =>
-    region + ' — ' + codes.split(' ').map(countryName).sort((a, b) => a.localeCompare(b, 'fr')).join(', ')
-  ).join('\n\n')
-}
-
 const destinationLabels = new Set([
   'pays', 'destination', 'choix du pays', 'choix de pays', 'pays de destination', 'pays souhaite',
   'pays de stage', 'pays du stage', 'pays d accueil', 'destination souhaitee', 'choix de destination', 'destination de stage',
@@ -52,13 +46,20 @@ export function isDestinationLabel(label) {
   return destinationLabels.has(text) || /^(?:quel pays (?:souhaitez vous|souhaites tu|voulez vous|veux tu) choisir|choisissez (?:votre|le) pays de (?:stage|destination))$/.test(text)
 }
 
+export function findContinent(name) {
+  const label = normalize(name)
+  const expected = label === 'europe de l este' ? 'europe de l est' : label
+  return continents.find(continent => normalize(continent) === expected)
+}
+
 export function parseContinents(text) {
-  if (text === null) return [] // /passer dans Telegram
+  if (text === null || normalize(text) === 'passer') return []
   const entries = text.split(/[,;>\n]+/).map(entry => entry.trim()).filter(Boolean)
-  if (!entries.length) throw Error('Indique au moins un nom ou utilise /passer.')
+  if (!entries.length) throw Error('Indique au moins un nom ou tape « passer ».')
   const result = new Set()
   for (const entry of entries) {
-    const value = /^\d+$/.test(entry) ? continents[Number(entry) - 1] : continents.find(c => normalize(c) === normalize(entry))
+    if (normalize(entry) === 'europe') throw Error('Pour l’Europe, choisis « Europe de l’Est » ou « Europe de l’Ouest ».')
+    const value = /^\d+$/.test(entry) ? continents[Number(entry) - 1] : findContinent(entry)
     if (!value) throw Error('Nom non reconnu dans le classement : ' + entry)
     if (result.has(value)) throw Error('Zone citée deux fois : ' + value)
     result.add(value)
@@ -70,8 +71,10 @@ export function validateDestination(destination) {
   if (!destination || typeof destination !== 'object' || Array.isArray(destination)) throw Error('Classement de destination invalide.')
   for (const [key, values] of Object.entries(destination)) {
     if (key === 'confirmed' && typeof values === 'boolean') continue
-    const valid = key === 'continents' ? c => c === 'Europe' || continents.includes(c) : code => continentByCode.has(code)
-    if (!['countries', 'continents', 'draft'].includes(key) || !Array.isArray(values) || !values.every(valid)) {
+    const valid = key === 'continents' || key === 'continentDraft'
+      ? c => continents.includes(c) || (key === 'continents' && c === 'Europe')
+      : code => continentByCode.has(code)
+    if (!['countries', 'continents', 'draft', 'continentDraft'].includes(key) || !Array.isArray(values) || !values.every(valid)) {
       throw Error('Vérifier le classement de destination dans la fiche.')
     }
   }

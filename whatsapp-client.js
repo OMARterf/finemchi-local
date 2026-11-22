@@ -22,12 +22,22 @@ function findPhoneButton() {
 
 // WhatsApp peut afficher le titre de l’écran avant d’avoir rempli les huit caractères.
 function readLinkResult({ phoneInput, chatList, finalCheck }) {
-  const visible = element => element && element.getClientRects().length > 0 && getComputedStyle(element).visibility === 'visible'
+  const visible = element => element?.checkVisibility({ visibilityProperty: true })
   if (location.origin !== 'https://web.whatsapp.com') return { state: 'unavailable' }
   if (visible(document.querySelector(chatList))) return { state: 'connected' }
-  const codeBox = [...document.querySelectorAll('[data-link-code]')].find(visible)
-  const code = codeBox?.getAttribute('data-link-code')?.replace(/,/g, '')
-  if (/^[A-Z0-9]{4}-?[A-Z0-9]{4}$/i.test(code ?? '')) return { state: 'accepted', code }
+  const boxes = [...document.querySelectorAll('[data-link-code]')]
+  const codeBoxVisible = box => visible(box) ||
+    (getComputedStyle(box).display === 'contents' && [...box.children].some(visible))
+  for (const box of boxes.filter(codeBoxVisible)) {
+    for (const [source, raw] of [
+      ['attribut', box.getAttribute('data-link-code')], ['libellé accessible', box.getAttribute('aria-label')],
+      ['texte affiché', box.innerText]
+    ]) {
+      const code = raw?.trim().replace(/[,\s-]/g, '')
+      const pattern = source === 'attribut' ? /^[A-Z0-9]{8}$/i : /^[A-Z0-9]{8}$/
+      if (pattern.test(code ?? '')) return { state: 'accepted', source, code }
+    }
+  }
 
   const field = document.querySelector(phoneInput)
   const text = document.body.innerText.toLowerCase().replace(/[’‘]/g, "'").replace(/\s+/g, ' ')
@@ -44,8 +54,19 @@ function readLinkResult({ phoneInput, chatList, finalCheck }) {
   const onCodeScreen = visible(document.querySelector('[data-testid="link_device_phone_code_edit_number_link"]')) ||
     /saisissez le code sur le téléphone|enter (?:the )?code on (?:your )?phone/.test(text)
   if (!finalCheck) return false
-  if (onCodeScreen) return { state: 'noCode' }
-  return { state: visible(field) ? 'stillOnNumber' : 'unknown' }
+  return {
+    state: onCodeScreen ? 'noCode' : visible(field) ? 'stillOnNumber' : 'unknown',
+    diagnostics: {
+      écranCode: Boolean(onCodeScreen),
+      champNuméroVisible: Boolean(visible(field)),
+      blocsCode: boxes.slice(0, 10).map(box => ({
+        visible: codeBoxVisible(box),
+        longueurAttribut: box.getAttribute('data-link-code').length,
+        longueurLibellé: box.getAttribute('aria-label')?.length ?? 0,
+        longueurTexte: box.innerText?.trim().length ?? 0
+      }))
+    }
+  }
 }
 
 export class WhatsAppClient extends whatsapp.Client {
@@ -68,7 +89,8 @@ export class WhatsAppClient extends whatsapp.Client {
 
   async #connect() {
     const page = this.pupPage
-    const { signal } = this.authStrategy
+    const { signal, diagnostic } = this.authStrategy
+    diagnostic('Recherche de l’écran de connexion ou des discussions WhatsApp Web.')
     const screen = await page.waitForFunction(({ login, chats, input, edit }) => {
       const visible = selector => document.querySelector(selector)?.checkVisibility()
       if (visible(chats)) return 'connected'
@@ -82,8 +104,11 @@ export class WhatsAppClient extends whatsapp.Client {
       throw Error('La fenêtre WhatsApp Web n’a affiché ni la connexion ni les discussions en une minute. Vérifie son contenu et la connexion Internet.')
     })
     const state = await screen.jsonValue()
+    const screens = { connected:'discussions', number:'saisie du numéro', edit:'modification du numéro', login:'choix du mode de connexion' }
+    diagnostic('Écran initial détecté · ' + screens[state] + '.')
     if (state !== 'connected') {
       await this.authStrategy.linkInLoginPage(page, state)
+      diagnostic('Attente de la confirmation de liaison dans WhatsApp.')
       await page.waitForSelector(chatList, { visible: true, timeout: 300000, signal })
     }
     await super.inject()
@@ -92,27 +117,32 @@ export class WhatsAppClient extends whatsapp.Client {
 }
 
 export class PhoneNumberAuth extends whatsapp.LocalAuth {
-  constructor(options, askNumber, signal) {
+  constructor(options, askNumber, signal, diagnostic = () => {}) {
     super(options)
     this.askNumber = askNumber
     this.signal = signal
+    this.diagnostic = diagnostic
   }
 
   async linkInLoginPage(page, state = 'login') {
     if (new URL(page.url()).origin !== 'https://web.whatsapp.com') throw Error('La connexion doit se faire sur WhatsApp Web.')
     const phoneNumber = await this.askNumber()
+    this.diagnostic('Numéro international reçu et validé dans Telegram.')
     const options = { timeout: 30000, signal: this.signal }
     this.signal.throwIfAborted()
     if (state !== 'number') {
+      this.diagnostic(state === 'edit' ? 'Réouverture du formulaire de numéro.' : 'Ouverture de la connexion par numéro.')
       const button = state === 'edit' ? editNumber : findPhoneButton
       await page.locator(button).setTimeout(options.timeout).click({ signal: this.signal })
     }
+    this.diagnostic('Recherche du champ WhatsApp Web et saisie du numéro.')
     await submitPhoneNumber(page, phoneNumber, options)
-    await confirmPhoneLink(this.client, page, options)
+    this.diagnostic('Numéro vérifié dans le champ WhatsApp Web et bouton Suivant cliqué. Attente du code pendant 45 s.')
+    await confirmPhoneLink(this.client, page, options, this.diagnostic)
   }
 }
 
-async function confirmPhoneLink(client, page, options) {
+async function confirmPhoneLink(client, page, options, diagnostic) {
   const settings = { phoneInput, chatList, finalCheck: false }
   let result
   try {
@@ -121,6 +151,12 @@ async function confirmPhoneLink(client, page, options) {
   } catch (error) {
     if (error.name !== 'TimeoutError') throw error
     result = await page.evaluate(readLinkResult, { ...settings, finalCheck: true })
+    if (result.state === 'noCode' && client?.options.puppeteer?.headless === false) {
+      diagnostic('Code non lu après 45 s · ' + JSON.stringify(result.diagnostics) +
+        ' · Fenêtre laissée ouverte jusqu’à la fin du délai de liaison.')
+      const handle = await page.waitForFunction(readLinkResult, { ...options, timeout: 0 }, settings)
+      result = await handle.jsonValue()
+    }
   }
   if (result.state === 'connected') return
   const messages = {
@@ -132,10 +168,13 @@ async function confirmPhoneLink(client, page, options) {
     unknown: 'Après le clic sur Suivant, le bot n’a pas reconnu l’écran affiché par WhatsApp dans les 45 secondes.'
   }
   if (result.state !== 'accepted') {
+    diagnostic('Lecture du code interrompue · ' + result.state +
+      (result.diagnostics ? ' · ' + JSON.stringify(result.diagnostics) : '.'))
     const error = Error(messages[result.state])
     error.whatsAppState = result.state
     throw error
   }
+  diagnostic('Code complet lu dans WhatsApp Web · ' + result.source + '.')
   client.emit('code', result.code)
 }
 
