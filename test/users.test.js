@@ -7,7 +7,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import puppeteer from 'puppeteer'
 import { launchOptions, prepareUserDirectory, tabScript } from '../users.js'
-import { chooseProfile } from '../profile-manager.js'
 
 test('la simulation locale répare un ancien groupId puis reprend le même groupe', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'stages-groupe-'))
@@ -19,7 +18,7 @@ test('la simulation locale répare un ancien groupId puis reprend le même group
     import puppeteer from ${JSON.stringify(import.meta.resolve('puppeteer'))}
     import { WhatsAppClient } from ${JSON.stringify(new URL('../whatsapp-client.js', import.meta.url).href)}
     import { EventEmitter } from 'node:events'
-    const page = { setRequestInterception() {}, on() {}, evaluateOnNewDocument() {}, setContent() {} }
+    const page = Object.assign(new EventEmitter(), { setRequestInterception() {}, evaluateOnNewDocument() {}, setContent() {} })
     puppeteer.launch = async () => Object.assign(new EventEmitter(), { pages: () => [page], async close() {} })
     const groups = ['Stages A', 'Stages B'].map((name, index) => ({
       name, isGroup: true, id: { _serialized: (index + 1) + '@g.us' },
@@ -27,7 +26,6 @@ test('la simulation locale répare un ancien groupId puis reprend le même group
     }))
     Object.assign(WhatsAppClient.prototype, {
       async initialize() {
-        if (!this.authStrategy.local) throw Error('La simulation doit proposer la liaison locale par numéro')
         if (process.env.TEST_PAIRING === '1') {
           try {
             const number = await this.authStrategy.askNumber()
@@ -60,7 +58,6 @@ test('la simulation locale répare un ancien groupId puis reprend le même group
   const next = simulate('')
   assert.doesNotMatch(next, /Numéro du groupe/)
   assert.match(next, /Écoute active dans « Stages B »/)
-  assert.match(simulate('', '', { TEST_PAIRING: '1' }, 1), /discussion privée Telegram de omar/)
   await writeFile(join(directory, 'users', 'omar', '.sessions', 'telegram-123.txt'), '333')
   await mkdir(join(directory,'.secrets/bot-123/bindings'), {recursive:true})
   await writeFile(join(directory,'.secrets/telegram.env'), 'TELEGRAM_BOT_TOKEN=123:test')
@@ -92,62 +89,23 @@ test('la simulation locale répare un ancien groupId puis reprend le même group
   assert.match(pairing, /Code de liaison WhatsApp pour « omar » : ABCD1234/)
 })
 
-test('le gestionnaire lance le compte choisi en une seule saisie', async () => {
-  const cwd = process.cwd()
-  const temp = await mkdtemp(join(tmpdir(), 'stages-menu-'))
-  const menu = async (...answers) => {
-    const messages = []
-    const account = await chooseProfile(async () => {
-      assert.ok(answers.length, 'Question supplémentaire dans le terminal')
-      return answers.shift()
-    }, line => messages.push(line))
-    return { account, messages: messages.join('\n') }
-  }
-  try {
-    process.chdir(temp)
-    await writeFile('profile.example.json', '{"modele":true}')
-    await writeFile('profile.json', '{"principal":true}')
-    const aliceFile = join(await prepareUserDirectory('alice'), 'profile.json')
-    await writeFile(aliceFile, '{"alice":true}')
-    assert.deepEqual((await menu('1')).account, { user: undefined })
-    assert.deepEqual((await menu('t', '2')).account, { user:'alice', telegram:true })
-    const selected = await menu('9', '2')
-    assert.match(selected.messages, /Choisis un numéro de la liste/)
-    assert.deepEqual(selected.account, { user: 'alice' })
-    assert.equal((await menu('q')).account, undefined)
-    assert.equal((await menu(null)).account, undefined)
-    assert.equal(await readFile(aliceFile, 'utf8'), '{"alice":true}')
-    assert.equal(await readFile('profile.json', 'utf8'), '{"principal":true}')
-
-    const manager = fileURLToPath(new URL('../profile-manager.js', import.meta.url))
-    const fixture = JSON.stringify({ fields: [{ labels: ['Nom'], value: 'Test' }] })
-    for (const [choice, file, label] of [['1', 'profile.json', 'Compte principal'], ['2', aliceFile, 'alice']]) {
-      await writeFile(file, fixture)
-      const child = spawnSync(process.execPath, [manager], {
-        input: choice + '\n', encoding: 'utf8', timeout: 10000,
-        env: { ...process.env, TELEGRAM_BOT_TOKEN: choice === '2' ? '111:autre_profil' : '' }
-      })
-      assert.ifError(child.error)
-      assert.equal(child.status, 1)
-      assert.ok(child.stdout.includes('Lancement pour ' + label))
-      assert.match(child.stderr, /\.secrets\/telegram.env/)
-    }
-    await mkdir(join(temp, 'users/alice/.sessions'), {recursive:true})
-    await writeFile(join(temp, 'users/alice/.env'), 'TELEGRAM_BOT_TOKEN=222:test\n')
-    await writeFile(join(temp, 'users/alice/.sessions/telegram-222.txt'), '333')
-    await mkdir(join(temp,'.secrets/bot-999/bindings'), {recursive:true})
-    await writeFile(join(temp,'.secrets/telegram.env'), 'TELEGRAM_BOT_TOKEN=999:shared')
-    await writeFile(join(temp,'.secrets/bot-999/bindings/accounts.json'), '{"alice":"333"}')
-    const linked = spawnSync(process.execPath, [manager], {
-      input:'T\n2\n', encoding:'utf8', timeout:10000, env:{...process.env, TELEGRAM_BOT_TOKEN:'111:autre_profil'}
-    })
-    assert.equal(linked.status, 0, linked.stderr)
-    assert.match(linked.stdout, /Discussion Telegram déjà liée/)
-    assert.doesNotMatch(linked.stdout, /Lancement pour|Écoute active/)
-  } finally {
-    process.chdir(cwd)
-    await rm(temp, { recursive: true, force: true })
-  }
+test('le point d’entrée accepte aussi une liaison Telegram seule', async t => {
+  const temp = await mkdtemp(join(tmpdir(), 'stages-liaison-'))
+  t.after(() => rm(temp, { recursive:true, force:true }))
+  await mkdir(join(temp, 'users/alice'), { recursive:true })
+  await mkdir(join(temp, '.secrets/bot-999/bindings'), { recursive:true })
+  await writeFile(join(temp, 'users/alice/profile.json'), '{"alice":true}')
+  await writeFile(join(temp, 'profile.example.json'), '{}')
+  await writeFile(join(temp, '.secrets/telegram.env'), 'TELEGRAM_BOT_TOKEN=999:shared')
+  await writeFile(join(temp, '.secrets/bot-999/bindings/accounts.json'), '{"alice":"333"}')
+  const entry = fileURLToPath(new URL('../admin.js', import.meta.url))
+  const linked = spawnSync(process.execPath, [entry, '--telegram', '--user', 'alice'], {
+    cwd:temp, encoding:'utf8', timeout:10000
+  })
+  assert.ifError(linked.error)
+  assert.equal(linked.status, 0, linked.stderr)
+  assert.match(linked.stdout, /Discussion Telegram déjà liée/)
+  assert.equal(await readFile(join(temp, 'users/alice/profile.json'), 'utf8'), '{"alice":true}')
 })
 
 test('options compatibles et identifiants utilisables comme dossiers Windows', () => {

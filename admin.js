@@ -114,7 +114,7 @@ export function createAdmin() {
   const runs = new Map()
   let closing = false
   let configuring = false
-  const ownerListener = new AbortController()
+  const commandListener = new AbortController()
   const ids = async () => ['@main', ...await listUsers()]
   const directory = id => id === '@main' ? '.' : join('users', id)
 
@@ -140,7 +140,8 @@ export function createAdmin() {
       link: active && !run.stopping ? run.link : '', history: run?.history ?? [] }
   }
 
-  function start(id, mode, filling) {
+  async function start(id, mode, filling) {
+    if (await accountInUse(directory(id))) return false
     const prior = runs.get(id)
     if (prior?.child || closing) return false
     const run = { history: prior?.history ?? [], waits: 0, group: '', stopping: false,
@@ -206,7 +207,7 @@ export function createAdmin() {
         let bot
         try { bot = await sharedTelegram(process.cwd(), id) } catch { return reply(400, tokenInstructions) }
         if (!bot) return reply(400, tokenInstructions)
-        if (await accountInUse(directory(id)) || !start(id, mode, filling)) return reply(409, 'Ce compte est déjà occupé.')
+        if (!(await start(id, mode, filling))) return reply(409, 'Ce compte est déjà occupé.')
       } else if (!stop(runs.get(id))) return reply(409, 'Aucun compte à arrêter ici.')
       reply(202, true)
     } catch (error) {
@@ -218,20 +219,20 @@ export function createAdmin() {
     try {
       const bot = await sharedTelegram(process.cwd())
       if (!bot) return
-      await listenForProfileCommands(bot, ownerListener.signal, async id => {
+      await listenForProfileCommands(bot, commandListener.signal, async id => {
         if (!(await ids()).includes(id)) {
           return 'Ce profil doit d’abord être lié à ta discussion depuis le dashboard.'
         }
-        if (await accountInUse(directory(id)) || !start(id, 'simulation', 'manual')) return 'Ce profil est déjà en cours de fonctionnement.'
+        if (!(await start(id, 'simulation', 'manual'))) return 'Ce profil est déjà en cours de fonctionnement.'
       })
     } catch {
-      if (!ownerListener.signal.aborted) console.error('Commandes personnelles Telegram indisponibles. Vérifie .secrets/telegram.env et la connexion.')
+      if (!commandListener.signal.aborted) console.error('Commandes Telegram indisponibles. Vérifie .secrets/telegram.env et la connexion.')
     }
   }
   server.once('listening', () => { commands = acceptCommands() })
   return { server, async close() {
     closing = true
-    ownerListener.abort()
+    commandListener.abort()
     const stopped = [commands]
     for (const run of runs.values()) {
       if (run.child) stopped.push(new Promise(resolve => run.child.once('close', resolve)))
@@ -243,12 +244,23 @@ export function createAdmin() {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const admin = createAdmin()
-  admin.server.on('error', error => {
-    console.error(error.code === 'EADDRINUSE' ? 'Port 4317 occupé. Vérifie si le dashboard est déjà ouvert.' : error.message)
-    process.exitCode = 1
-  })
-  admin.server.listen(4317, '127.0.0.1', () => console.log('Dashboard administrateur · http://127.0.0.1:4317'))
-  process.once('SIGINT', admin.close)
-  process.once('SIGTERM', admin.close)
+  const args = process.argv.slice(2)
+  if (args.length) {
+    try {
+      const { runBot } = await import('./bot.js')
+      await runBot(args)
+    } catch (error) {
+      console.error(error.message)
+      process.exitCode = 1
+    }
+  } else {
+    const admin = createAdmin()
+    admin.server.on('error', error => {
+      console.error(error.code === 'EADDRINUSE' ? 'Port 4317 occupé. Vérifie si le dashboard est déjà ouvert.' : error.message)
+      process.exitCode = 1
+    })
+    admin.server.listen(4317, '127.0.0.1', () => console.log('Dashboard administrateur · http://127.0.0.1:4317'))
+    process.once('SIGINT', admin.close)
+    process.once('SIGTERM', admin.close)
+  }
 }

@@ -1,6 +1,6 @@
 # Du message WhatsApp à l’inscription Google Forms
 
-Le bot surveille un groupe, repère les liens de formulaire et remplit un onglet Chrome avec les réponses de la fiche étudiante. Le lancement ordinaire s’arrête après le remplissage. Seul le mode `--submit` peut cliquer sur **Envoyer**.
+Le bot surveille une discussion WhatsApp et remplit les formulaires détectés dans Chrome. Le tableau de bord démarre chaque profil en simulation ou en envoi réel.
 
 Un processus correspond à un utilisateur. Avec `--user alice`, tous les chemins locaux du schéma partent de `users/alice/`. Sans cette option, ils partent du dossier du projet. Les deux profils Chrome de chaque processus séparent WhatsApp et Google, et leurs titres d’onglet indiquent l’utilisateur.
 
@@ -10,10 +10,12 @@ Les flèches indiquent ce que le composant de départ utilise. Les trois dossier
 
 ```mermaid
 flowchart LR
-    CLI["package.json<br/>npm start ou npm run groups"] --> Bot["bot.js<br/>démarrage, écoute et file d’attente"]
+    CLI["npm start"] --> Admin["admin.js<br/>tableau de bord et commande /connecter"]
+    Admin --> Worker["admin-worker.js<br/>un processus par profil"]
+    Worker --> Bot["bot.js<br/>démarrage, écoute et file d’attente"]
     Bot -->|lit| Fiche["profile.json<br/>créé depuis profile.example.json"]
     Bot --> Profil["profile.js<br/>validate et normalize"]
-    Bot --> WA["whatsapp-web.js<br/>client WhatsApp Web"]
+    Bot --> WA["whatsapp-client.js<br/>liaison par numéro et client WhatsApp Web"]
     WA --> AuthWA[(".sessions/whatsapp")]
     Bot --> Chrome["Puppeteer<br/>onglet Google dans Chrome"]
     Chrome --> AuthG[(".sessions/google")]
@@ -29,29 +31,25 @@ flowchart LR
     Dec -. si configuré .-> IA["Ollama local<br/>127.0.0.1:11434"]
 ```
 
-## 2. Que démarre chaque commande ?
+## 2. Comment un profil démarre-t-il ?
 
 ```mermaid
 flowchart TD
-    Start["node bot.js"] --> Mode{"Argument reçu ?"}
-    Mode -->|--groups| G["Ouvrir WhatsApp Web, afficher les noms et identifiants des groupes, puis quitter"]
-    Mode -->|--google| A["Ouvrir le profil Chrome Google pour la connexion manuelle"]
-    Mode -->|--telegram| TG["Lier le bot à sa discussion Telegram privée puis quitter"]
-    A --> Close["Fermeture de la fenêtre → fin"]
-    Mode -->|aucun ou --submit| P["loadProfile → validate"]
-    Mode -->|autre ou plusieurs| Err["Afficher une erreur et quitter"]
-    P -->|fiche invalide ou absente| Err
-    P -->|fiche valide| W["Préparer l’onglet Forms et démarrer WhatsApp Web"]
-    W --> R["À la connexion, rechercher le groupe configuré"]
-    R -->|groupe inaccessible| Err
-    R -->|groupe trouvé| Listen["Écouter les messages en direct et relire les 50 derniers"]
-    Listen -->|perte de WhatsApp| Retry["Attendre 5 secondes"]
-    Retry --> WAs["Recréer le client WhatsApp"]
-    WAs --> R
-    Listen -->|Ctrl+C ou fermeture du navigateur Google| Stop["Terminer l’écoute et fermer les sessions actives"]
+    Dashboard["Démarrer dans le tableau de bord"] --> Start["Démarrer le processus du profil"]
+    Telegram["/connecter dans la discussion liée"] --> Start
+    Start --> Bind["Charger la fiche et ouvrir la discussion Telegram du profil"]
+    Bind --> WhatsApp["Ouvrir sa session WhatsApp Web"]
+    WhatsApp -->|Session à lier| Pair["Demander le numéro et envoyer le code dans Telegram"]
+    Pair --> Ready["WhatsApp prêt"]
+    WhatsApp -->|Session active| Ready
+    Ready --> Select["Choisir et confirmer la discussion dans Telegram"]
+    Select --> Listen["Écouter en direct et relire les 50 derniers messages"]
+    Listen -->|Déconnexion| Retry["Rouvrir WhatsApp et reprendre la discussion enregistrée"]
+    Retry --> Listen
+    Listen -->|Arrêt demandé| Stop["Fermer les navigateurs du profil"]
 ```
 
-La fiche exige un identifiant de groupe et des champs dont les alias sont uniques après normalisation. Le titre facultatif limite le remplissage après détection du lien. Si la lecture de l’historique échoue, le bot continue à écouter en direct.
+La fiche conserve l’identifiant du groupe ou de la conversation privée. Si la lecture de l’historique échoue, le bot continue à écouter en direct. Les commandes de maintenance pour Google, Telegram et l’affichage des groupes passent par le même point d’entrée npm.
 
 ## 3. Comment un lien arrive-t-il dans Chrome ?
 

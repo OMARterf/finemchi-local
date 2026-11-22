@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import whatsapp from 'whatsapp-web.js'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -280,34 +281,30 @@ test('WhatsApp Web réutilise la session et passe directement au code Telegram q
   const signal = new AbortController().signal
   const ask = (question, title) => askTelegram(token, '333', question, title, signal)
   const notify = text => notifyTelegram(token, '333', text)
-  const auth = new PhoneNumberAuth({}, () => askWhatsAppNumber('alice', ask, signal))
-  const session = new WhatsAppClient({ authStrategy: auth })
-  let needsAuthentication = false
-  session.pupPage = {
-    url: () => 'https://web.whatsapp.com/',
-    async waitForFunction() { return { jsonValue: async () => ({ need: needsAuthentication }) } },
-    async evaluate(_fn, name) {
-      assert.notEqual(name, 'onQRChangedEvent')
-      return true
+  t.mock.method(whatsapp.Client.prototype, 'inject', async () => {})
+  function createSession(screen) {
+    const auth = new PhoneNumberAuth({}, () => askWhatsAppNumber('alice', ask, signal), signal)
+    const client = new WhatsAppClient({ authStrategy: auth })
+    client.pupPage = {
+      async waitForFunction() { return { jsonValue: async () => screen } },
+      async waitForSelector() {}
     }
+    t.mock.method(auth, 'linkInLoginPage', async () => {
+      const number = await auth.askNumber()
+      assert.equal(acknowledged, '3')
+      assert.equal(number, '212612345678')
+      client.emit('code', 'ABCD1234')
+    })
+    client.on('pairing_error', error => assert.fail(error.message))
+    return client
   }
-  t.mock.method(session, 'setDeviceName', async () => {})
-  t.mock.method(session, 'getWWebVersion', async () => '')
-  t.mock.method(auth, 'linkInLoginPage', async () => {
-    const number = await auth.askNumber()
-    assert.equal(acknowledged, '3')
-    assert.equal(number, '212612345678')
-    session.emit('code', 'ABCD1234')
-  })
+  const session = createSession('login')
   t.mock.method(session, 'getChats', async () => [{ isGroup: false }, group('123'), expected])
   t.mock.method(session, 'getChatById', async id => id === '456@g.us' ? expected : undefined)
   let notified
   session.on('code', code => { notified = sendWhatsAppCode(code, 'alice', notify, signal) })
-  session.on('pairing_error', error => assert.fail(error.message))
-
-  await session.inject()
+  await createSession('connected').inject()
   assert.equal(prompts.length, 0)
-  needsAuthentication = true
   await session.inject()
   await notified
   assert.match(notices[0], /ABCD1234[\s\S]*Android[\s\S]*iPhone[\s\S]*Appareils connectés[\s\S]*Connecter plutôt avec un numéro de téléphone/)

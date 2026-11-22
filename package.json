@@ -5,12 +5,12 @@
   "type": "module",
   "engines": { "node": ">=20" },
   "scripts": {
-    "start": "node bot.js",
+    "start": "node admin.js",
     "admin": "node admin.js",
-    "profils": "node profile-manager.js",
-    "groups": "node bot.js --groups",
-    "user:add": "node bot.js --onboard",
-    "telegram:lier": "node bot.js --telegram",
+    "profils": "node admin.js",
+    "groups": "node admin.js --groups",
+    "user:add": "node admin.js --onboard",
+    "telegram:lier": "node admin.js --telegram",
     "test": "node --test"
   },
   "dependencies": {

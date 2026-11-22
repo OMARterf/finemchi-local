@@ -14,7 +14,9 @@ function report(event, value) {
 }
 
 try {
-  await runBot(process.argv.slice(2), { managed: true, signal: shutdown.signal, report })
+  await runBot(process.argv.slice(2), {
+    signal: shutdown.signal, report, showTelegramLink: url => report('telegramLink', url)
+  })
 } catch (error) {
   if (!shutdown.signal.aborted) {
     if (error.cause?.code === 'EADDRINUSE') report('occupied')

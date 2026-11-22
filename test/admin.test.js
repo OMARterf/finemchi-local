@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { EventEmitter } from 'node:events'
 import puppeteer from 'puppeteer'
 import whatsapp from 'whatsapp-web.js'
-import { DashboardPhoneAuth, WhatsAppClient } from '../whatsapp-client.js'
+import { PhoneNumberAuth, WhatsAppClient } from '../whatsapp-client.js'
 import { createAdmin } from '../admin.js'
 import { lockAccount } from '../account-lock.js'
 import { runBot } from '../bot.js'
@@ -30,7 +30,7 @@ test('le worker personnel remet le code au chat propriétaire puis actualise le 
     t.mock.method(WhatsAppClient.prototype, 'destroy', async () => {})
     t.mock.method(WhatsAppClient.prototype, 'initialize', async function () {
       assert.equal(this.options.puppeteer.headless, true)
-      assert.ok(this.authStrategy instanceof DashboardPhoneAuth)
+      assert.ok(this.authStrategy instanceof PhoneNumberAuth)
       assert.equal(await this.authStrategy.askNumber(), '212600000001')
       this.emit('code', 'ABCD1234')
     })
@@ -52,7 +52,7 @@ test('le worker personnel remet le code au chat propriétaire puis actualise le 
       }
       return Response.json({ ok:true, result })
     })
-    await runBot(['--remote','--manual'], { managed:true, signal:AbortSignal.any([stop.signal, AbortSignal.timeout(8000)]),
+    await runBot(['--remote','--manual'], { signal:AbortSignal.any([stop.signal, AbortSignal.timeout(8000)]),
       report(event, value) {
         events.push([event, value])
         if (event === 'codeSent') stop.abort()
@@ -87,7 +87,7 @@ test('liaison visible du dashboard depuis le QR, le code, la saisie ou une sessi
     const requested = new Promise(resolve => { asked = resolve })
     const answer = new Promise(resolve => { reply = resolve })
     const askNumber = t.mock.fn(() => { asked(); return answer })
-    const strategy = new DashboardPhoneAuth({}, askNumber, AbortSignal.timeout(8000))
+    const strategy = new PhoneNumberAuth({}, askNumber, AbortSignal.timeout(8000))
     const session = new WhatsAppClient({ authStrategy:strategy })
     session.pupPage = page
     const notice = t.mock.fn()
@@ -167,7 +167,7 @@ test('dashboard : comptes isolés, création, liaison et quatre modes de lanceme
       import { join } from 'node:path'
       const replies = ${JSON.stringify(replies)}
       ${pollFixture.toString()}
-      import { DashboardPhoneAuth, WhatsAppClient } from ${JSON.stringify(new URL('../whatsapp-client.js', import.meta.url).href)}
+      import { PhoneNumberAuth, WhatsAppClient } from ${JSON.stringify(new URL('../whatsapp-client.js', import.meta.url).href)}
       const launch = puppeteer.launch.bind(puppeteer)
       puppeteer.launch = async options => {
         const browser = await launch({ ...options, headless:true, args:['--disable-background-networking'] })
@@ -189,7 +189,7 @@ test('dashboard : comptes isolés, création, liaison et quatre modes de lanceme
       }
       Object.assign(WhatsAppClient.prototype, {
         async initialize() {
-          if (!this.options.puppeteer.headless || !(this.authStrategy instanceof DashboardPhoneAuth) || !this.listenerCount('code')) throw Error('Parcours dashboard incorrect')
+          if (!this.options.puppeteer.headless || !(this.authStrategy instanceof PhoneNumberAuth) || !this.listenerCount('code')) throw Error('Parcours dashboard incorrect')
           if (process.argv.includes('incident')) {
             this.emit('pairing_error', Object.assign(Error('Détail privé de test'), {whatsAppState:'unknown'}))
           } else this.emit('ready')

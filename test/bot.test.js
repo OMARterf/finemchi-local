@@ -73,43 +73,32 @@ test('la page de connexion WhatsApp demande un numéro puis lit le code dans Chr
         }
       </script>` })
     : request.abort())
-  await page.goto(loginUrl)
-  const signal = AbortSignal.timeout(6000)
-  const ask = t.mock.fn(async () => '212600000000')
-  const session = new WhatsAppClient({ authStrategy: new PhoneNumberAuth({}, ask, signal) })
-  session.pupPage = page
-  const codes = []
-  session.on('code', code => codes.push(code))
-  session.on('pairing_error', error => assert.fail(error.message))
-  await Promise.all([session.inject(), session.inject()])
-  assert.equal(ask.mock.callCount(), 1)
-  assert.deepEqual(codes, ['ABCD1234'])
-
-  await page.goto(homeUrl)
   const sdk = t.mock.method(whatsapp.Client.prototype, 'inject', async () => {
     assert.ok(await page.$('#pane-side'), 'Attendre les discussions avant de lancer le client WhatsApp')
   })
-  const localNumber = t.mock.fn(async () => '212600000000')
-  const localCodes = []
-  function localSession() {
-    const auth = new PhoneNumberAuth({}, localNumber, AbortSignal.timeout(10000), { local: true })
+  const askNumber = t.mock.fn(async () => '212600000000')
+  const codes = []
+  function createSession() {
+    const auth = new PhoneNumberAuth({}, askNumber, AbortSignal.timeout(10000))
     const client = new WhatsAppClient({ authStrategy: auth })
     client.pupPage = page
     client.on('pairing_error', error => assert.fail(error.message))
     client.on('code', async code => {
-      localCodes.push(code)
+      codes.push(code)
       await page.setContent('<div id="pane-side">Discussions</div>')
     })
     return client
   }
-  const local = localSession()
-  await Promise.all([local.inject(), local.inject()])
-  assert.equal(localNumber.mock.callCount(), 1)
-  assert.equal(sdk.mock.callCount(), 1)
-  await localSession().inject()
-  assert.equal(localNumber.mock.callCount(), 1)
-  assert.equal(sdk.mock.callCount(), 2)
-  assert.deepEqual(localCodes, ['ABCD1234'])
+  for (const url of [loginUrl, homeUrl]) {
+    await page.goto(url)
+    const client = createSession()
+    await Promise.all([client.inject(), client.inject()])
+  }
+  assert.equal(askNumber.mock.callCount(), 2)
+  await createSession().inject()
+  assert.equal(askNumber.mock.callCount(), 2)
+  assert.equal(sdk.mock.callCount(), 3)
+  assert.deepEqual(codes, ['ABCD1234', 'ABCD1234'])
 
   // WhatsApp peut afficher son refus dans une alerte, sans marquer le champ aria-invalid.
   for (const [notice, expected] of [

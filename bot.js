@@ -3,14 +3,14 @@ import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import puppeteer from 'puppeteer'
 import whatsapp from 'whatsapp-web.js'
-import { WhatsAppClient, DashboardPhoneAuth, PhoneNumberAuth, askWhatsAppNumber, sendWhatsAppCode, selectWhatsAppChat, alternateChatId, askGroupInTerminal } from './whatsapp-client.js'
+import { WhatsAppClient, PhoneNumberAuth, askWhatsAppNumber, sendWhatsAppCode, selectWhatsAppChat, alternateChatId, askGroupInTerminal } from './whatsapp-client.js'
 import { launchOptions, prepareUserDirectory, tabScript } from './users.js'
 import { lockAccount } from './account-lock.js'
 import { completeProfile, isChatId, saveProfile, validate } from './profile.js'
 import { readDeepSeekConfig } from './decisions.js'
 import { linksFromMessage } from './messages.js'
 import { processForm } from './forms.js'
-import { sharedTelegram, tokenInstructions, telegramChat, linkTelegram, notifyTelegram, askTelegram } from './telegram.js'
+import { sharedTelegram, tokenInstructions, linkTelegram, notifyTelegram, askTelegram } from './telegram.js'
 
 const chrome = { channel: 'chrome', headless: false }
 const submissionDirectory = '.sessions/submissions'
@@ -47,8 +47,9 @@ async function prepareFormPage(page) {
   })
 }
 
-async function listenToSession(options, browser, profile, receive, prepareProfileForGroup, telegram, report) {
-  const { user, mode, manual, remote, managed } = options
+async function listenToSession(options, profile, receive, prepareProfileForChat, telegram, report, stopSignal) {
+  stopSignal.throwIfAborted()
+  const { user, mode, manual, remote } = options
   const userLabel = user ?? 'Compte principal'
   let finish
   const ended = new Promise(resolve => { finish = resolve })
@@ -58,48 +59,38 @@ async function listenToSession(options, browser, profile, receive, prepareProfil
   let active = false
   let alternateId
   const authOptions = { dataPath: '.sessions/whatsapp' }
-  const localPhone = !remote && mode === 'simulation'
-  const phoneLogin = remote || localPhone
-  let authStrategy
+  const phoneLogin = Boolean(telegram)
   const askNumber = () => {
-    if (!telegram) {
-      throw Error('Pour recevoir la demande de numéro, lie la discussion privée Telegram de ' + userLabel + ' avec npm.cmd run telegram:lier' + (user ? ' -- --user ' + user : '') + '.')
-    }
     pairing = true
     report('pairing')
     pairingTimeout = setTimeout(() => finish(Error('Délai de liaison WhatsApp dépassé. Relancer le bot pour réessayer.')), 300000)
     console.log('En attente de la liaison WhatsApp par numéro sur Telegram.')
     return askWhatsAppNumber(userLabel, telegram.ask, pairingAbort.signal)
   }
-  if (managed) authStrategy = new DashboardPhoneAuth(authOptions, askNumber, pairingAbort.signal)
-  else if (phoneLogin) authStrategy = new PhoneNumberAuth(authOptions, askNumber, pairingAbort.signal, { local: localPhone })
-  else authStrategy = new whatsapp.LocalAuth(authOptions)
+  const authStrategy = phoneLogin
+    ? new PhoneNumberAuth(authOptions, askNumber, pairingAbort.signal)
+    : new whatsapp.LocalAuth(authOptions)
   const session = new WhatsAppClient({
     evalOnNewDoc: tabScript(userLabel, 'WhatsApp'),
     authStrategy,
     webVersionCache: { type: 'none' },
     puppeteer: remote ? { ...chrome, headless: true, defaultViewport: { width: 1366, height: 900 } } : chrome,
-    ...((managed || phoneLogin) && { userAgent: false })
+    ...(phoneLogin && { userAgent: false })
   })
   const onStop = () => finish('arrêt')
-  process.once('SIGINT', onStop)
-  process.once('SIGTERM', onStop)
-  browser?.once('disconnected', onStop)
+  stopSignal.addEventListener('abort', onStop, { once:true })
 
   session.on('pairing_error', error => {
     if (!pairingAbort.signal.aborted) finish(error)
   })
-  if (phoneLogin && telegram) {
+  if (phoneLogin) {
     session.on('code', code => {
       if (!pairing || pairingAbort.signal.aborted) return
       sendWhatsAppCode(code, userLabel, telegram.notify, pairingAbort.signal)
-        .then(() => { if (managed && !pairingAbort.signal.aborted) report('codeSent') })
+        .then(() => { if (!pairingAbort.signal.aborted) report('codeSent') })
         .catch(error => { if (!pairingAbort.signal.aborted) finish(error) })
     })
-  }
-  if (localPhone) {
-    console.log('Ouverture de WhatsApp Web pour %s. Si une liaison est nécessaire, ouvre le bot Telegram de ce profil.', userLabel)
-  } else if (!phoneLogin) {
+  } else {
     session.on('qr', () => console.log('Scannez le QR dans WhatsApp Web et gardez la fenêtre ouverte pendant la connexion.'))
   }
   session.on('authenticated', () => console.log('WhatsApp connecté. Synchronisation des discussions…'))
@@ -119,23 +110,21 @@ async function listenToSession(options, browser, profile, receive, prepareProfil
       clearTimeout(pairingTimeout)
       pairingAbort.abort()
       lifecycle.signal.throwIfAborted()
-      if (remote) await delay(2000, undefined, { signal:lifecycle.signal })
-      const canSelectChat = remote || mode === 'simulation'
-      const chat = canSelectChat
-        ? await selectWhatsAppChat(session, pairing || options.chooseChat ? undefined : profile.groupId,
-          remote ? telegram.ask : askGroupInTerminal, lifecycle.signal, { byName:remote })
-        : await session.getChatById(profile.groupId)
+      if (telegram && (pairing || options.chooseChat)) await delay(2000, undefined, { signal:lifecycle.signal })
+      const saved = pairing || options.chooseChat ? undefined : profile.groupId
+      const chat = await selectWhatsAppChat(session, saved, telegram?.ask ?? askGroupInTerminal,
+        lifecycle.signal, { byName:phoneLogin })
       if (!isChatId(chat?.id?._serialized)) throw Error('Discussion WhatsApp introuvable')
       alternateId = await alternateChatId(session, chat.id._serialized)
       lifecycle.signal.throwIfAborted()
-      await prepareProfileForGroup(chat.id._serialized, lifecycle.signal)
+      await prepareProfileForChat(chat.id._serialized, lifecycle.signal)
       lifecycle.signal.throwIfAborted()
       active = true
       report('listening', chat.id._serialized)
       const modeName = mode === '--submit' ? 'envoi automatique' : 'simulation'
       const chatName = chat.name || chat.id._serialized.split('@')[0]
       console.log('Écoute active dans « %s » (%s%s).', chatName, modeName, manual ? ', réponses manuelles sur Telegram' : '')
-      if (remote) {
+      if (telegram) {
         telegram.notify('Écoute active dans « ' + chatName + ' » (' + userLabel + ', ' + modeName + ').')
           .catch(() => console.error('Impossible de confirmer la connexion WhatsApp sur Telegram.'))
       }
@@ -146,18 +135,18 @@ async function listenToSession(options, browser, profile, receive, prepareProfil
         console.error('Historique récent indisponible. Écoute directe active.')
       }
     } catch (error) {
-      if (remote || mode === 'simulation') return finish(error)
-      finish(mode === '--groups' ? 'Lecture de la liste des groupes impossible.' : 'groupe inaccessible')
+      finish(error)
     }
   })
 
   session.initialize().then(() => {
+    if (lifecycle.signal.aborted) return session.destroy().catch(() => {})
     const whatsappBrowser = session.pupBrowser
     if (!whatsappBrowser) return
     const onDisconnect = () => finish('fermeture de WhatsApp Web')
     whatsappBrowser.once('disconnected', onDisconnect)
     if (!whatsappBrowser.connected) onDisconnect()
-  }).catch(error => finish('WhatsApp indisponible : ' + (error.message ?? String(error))))
+  }).catch(error => finish(Error('WhatsApp indisponible : ' + (error.message ?? String(error)), { cause:error })))
 
   try {
     return await ended
@@ -166,28 +155,28 @@ async function listenToSession(options, browser, profile, receive, prepareProfil
     clearTimeout(pairingTimeout)
     lifecycle.abort()
     pairingAbort.abort()
-    process.off('SIGINT', onStop)
-    process.off('SIGTERM', onStop)
-    browser?.off('disconnected', onStop)
+    stopSignal.removeEventListener('abort', onStop)
     await session.destroy().catch(() => {})
   }
 }
 
-export async function runBot(args, { report = () => {}, managed = false, signal } = {}) {
+export async function runBot(args, { report = () => {}, showTelegramLink, signal } = {}) {
   const options = launchOptions(args)
-  const directory = options.user ? await prepareUserDirectory(options.user) : process.cwd()
+  const root = process.cwd()
+  const directory = options.user ? await prepareUserDirectory(options.user) : root
   const release = await lockAccount(directory)
   try {
-    await runAccount(options, directory, report, managed, signal)
+    await runAccount(options, directory, { report, showTelegramLink, signal })
   } finally {
+    if (options.user) process.chdir(root)
     await release()
   }
 }
 
-async function runAccount(options, directory, report, managed, signal) {
-  const { user, mode, manual, remote, onboard } = options
+async function runAccount(options, directory, { report, showTelegramLink, signal }) {
+  const { user, mode, manual, remote } = options
   const userLabel = user ?? 'Compte principal'
-  const profileOptions = { requireGroup: !remote && mode === '--submit' }
+  const profileOptions = { requireGroup:false }
   const deepseek = (mode === 'simulation' || mode === '--submit') ? await readDeepSeekConfig() : undefined
   const usesTelegram = !['--google', '--groups'].includes(mode)
   const sharedBot = usesTelegram ? await sharedTelegram(process.cwd(), user) : undefined
@@ -196,21 +185,18 @@ async function runAccount(options, directory, report, managed, signal) {
     process.chdir(directory)
     console.log('Utilisateur %s · dossier %s', user, process.cwd())
   }
-  if (mode === '--telegram') return linkTelegram(sharedBot, { signal })
+  const link = () => linkTelegram(sharedBot, { signal, showLink:showTelegramLink })
+  if (mode === '--telegram') return link()
   let profile, chatId
   if (mode === 'simulation' || mode === '--submit') {
     profile = await loadProfile(profileOptions)
-    if (!sharedBot && (managed || remote || manual || onboard)) {
+    if (!sharedBot && (remote || manual)) {
       report('setup')
       throw Error(tokenInstructions)
     }
-    if (managed || onboard || (remote && manual && mode === 'simulation')) {
-      chatId = await linkTelegram(sharedBot, { signal, showLink: managed ? url => report('telegramLink', url) : undefined })
+    if (sharedBot) {
+      chatId = await link()
       report('telegramReady')
-    } else if (sharedBot) chatId = await telegramChat(sharedBot)
-    if (remote && !chatId) throw Error('La connexion WhatsApp à distance exige une discussion Telegram liée. Lancer npm.cmd run telegram:lier' + (user ? ' -- --user ' + user : '') + '.')
-    if (manual && !chatId) throw Error('Le mode manuel exige une discussion Telegram liée. Lancer npm.cmd run telegram:lier' + (user ? ' -- --user ' + user : '') + '.')
-    if (chatId) {
       const delivery = mode === '--submit' ? 'Envoi réel' : 'Simulation'
       const filling = manual ? 'manuel' : 'automatique'
       await notifyTelegram(sharedBot, chatId, 'Bot démarré pour ' + userLabel + '. ' + delivery + ' · remplissage ' + filling + '.', signal)
@@ -253,8 +239,8 @@ async function runAccount(options, directory, report, managed, signal) {
     }
   }
   const notify = (text, signal = shutdown.signal) => notifyTelegram(sharedBot, chatId, text, signal)
-  let chooseChat = remote
-  async function prepareProfileForGroup(groupId, signal) {
+  let chooseChat = Boolean(chatId)
+  async function prepareProfileForChat(groupId, signal) {
     if (groupId !== profile.groupId) {
       const updated = validate({ ...await loadProfile(profileOptions), groupId })
       await saveProfile(profileFile, updated)
@@ -278,7 +264,7 @@ async function runAccount(options, directory, report, managed, signal) {
       browser.once('disconnected', stop)
       const pages = await browser.pages()
       page = pages[0]
-      if (manual || managed) page.once('close', stop)
+      page.once('close', stop)
       await page.evaluateOnNewDocument(tabScript(userLabel, 'Google'))
       if (mode === '--google') {
         await page.goto('https://accounts.google.com/')
@@ -287,7 +273,7 @@ async function runAccount(options, directory, report, managed, signal) {
         return
       }
       await prepareFormPage(page)
-      await page.setContent('<title>[' + userLabel + ' · Google] En attente</title><main><h1>Google Forms · ' + userLabel + '</h1><p>Le formulaire s’ouvrira ici à la détection d’un lien dans le groupe WhatsApp.</p></main>')
+      await page.setContent('<title>[' + userLabel + ' · Google] En attente</title><main><h1>Google Forms · ' + userLabel + '</h1><p>Le formulaire s’ouvrira ici à la détection d’un lien dans la discussion WhatsApp.</p></main>')
     }
 
     const run = { submit: mode === '--submit', directory: submissionDirectory, deepseek, report, signal: shutdown.signal }
@@ -318,28 +304,28 @@ async function runAccount(options, directory, report, managed, signal) {
           } catch (error) {
             if (stopping) return
             report('formError')
-            if (!manual && !managed) throw error
             result = 'Formulaire interrompu. ' + error.message
           }
           console.log(result)
-          if (manual || managed) await notifyTelegram(sharedBot, chatId, result)
+          if (chatId) await notify(result)
         }).catch(error => console.error(error.message))
       }
     }
 
     while (!stopping) {
-      const reason = await listenToSession({ ...options, managed, chooseChat }, browser, profile, receive, prepareProfileForGroup, telegram, report)
+      const reason = await listenToSession({ ...options, chooseChat }, profile, receive, prepareProfileForChat, telegram, report, shutdown.signal)
       if (stopping || reason === 'arrêt') break
       if (reason instanceof Error) {
-        if (telegram && (remote || mode === 'simulation')) await notify('Connexion WhatsApp interrompue. ' + reason.message).catch(() => {})
+        if (telegram) await notify('Connexion WhatsApp interrompue. ' + reason.message).catch(() => {})
         throw reason
       }
-      const groupListingFailed = mode === '--groups' && reason !== 'groupes affichés'
-      if (groupListingFailed || reason === 'groupe inaccessible') throw Error(reason)
+      if (mode === '--groups' && reason !== 'groupes affichés') throw Error(reason)
       if (mode === '--groups') break
       report('reconnecting')
       console.error('%s. Reconnexion dans 5 s.', reason)
-      await delay(5000)
+      await delay(5000, undefined, { signal:shutdown.signal }).catch(error => {
+        if (!shutdown.signal.aborted) throw error
+      })
     }
     await queue
   } finally {
