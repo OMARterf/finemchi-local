@@ -1,4 +1,4 @@
-import { access, writeFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { decide } from './decisions.js'
@@ -148,7 +148,8 @@ export async function fill(page, profile, ask, deepseek) {
   if (!submitButton) throw Error('Bouton Envoyer absent (sections multiples ou langue non prise en charge).')
 
   const decisionProfile = ask ? { ...profile, model: '' } : profile
-  const answers = await Promise.all(before.questions.map(question => decide(question, decisionProfile, undefined, deepseek)))
+  const answers = await Promise.all(before.questions.map(question =>
+    decide(question, decisionProfile, undefined, ask ? undefined : deepseek)))
   const items = await page.$$(formSelector + ' [role=listitem]')
   for (const [index, question] of before.questions.entries()) {
     const item = items[index]
@@ -185,14 +186,18 @@ function showsConfirmation(formSelector) {
   return document.querySelector('.vHW8K') !== null || recorded.test(document.body.innerText)
 }
 
-export async function processForm(page, url, profile, { submit, directory, ask, deepseek }, receivedAtMs) {
+export async function processForm(page, url, profile, { submit, directory, ask, deepseek, signal, report = () => {} }, receivedAtMs) {
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20000 })
   const id = formId(page.url())
   if (!id) throw Error('Formulaire fermé ou connexion nécessaire. Vérifier la fenêtre Google.')
+  report('opened')
   const filename = createHash('sha256').update(id).digest('hex') + '.json'
   const marker = join(directory, filename)
   try {
-    await access(marker)
+    const saved = await readFile(marker, 'utf8')
+    let confirmed = false
+    try { confirmed = JSON.parse(saved)?.status === 'confirmé' } catch {}
+    report(confirmed ? 'reserved' : 'uncertain')
     return 'Formulaire déjà traité ou envoi à vérifier.'
   } catch (error) {
     if (error.code !== 'ENOENT') throw error
@@ -200,23 +205,33 @@ export async function processForm(page, url, profile, { submit, directory, ask, 
 
   const button = await fill(page, profile, ask, deepseek)
   console.log('Formulaire rempli en %d ms depuis la réception locale.', Date.now() - receivedAtMs)
-  if (!submit) return 'Simulation terminée, formulaire visible dans Chrome.'
+  if (!submit) {
+    report('simulated')
+    return 'Simulation terminée, formulaire visible dans Chrome.'
+  }
 
   // Réserver avant le clic empêche un second envoi si la connexion tombe après le premier.
+  signal?.throwIfAborted()
   try {
     const pending = { status: 'à vérifier', at: new Date() }
     await writeFile(marker, JSON.stringify(pending), { flag: 'wx' })
   } catch (error) {
-    if (error.code === 'EEXIST') return 'Envoi déjà réservé.'
+    if (error.code === 'EEXIST') {
+      report('reserved')
+      return 'Envoi déjà réservé.'
+    }
     throw error
   }
-  await button.click()
   try {
+    signal?.throwIfAborted()
+    await button.click()
     await page.waitForFunction(showsConfirmation, { timeout: 15000, polling: 'mutation' }, formSelector)
   } catch {
+    report('uncertain')
     throw Error('Envoi incertain. Vérifier Google avant toute nouvelle tentative.')
   }
   const confirmed = { status: 'confirmé', at: new Date() }
   await writeFile(marker, JSON.stringify(confirmed))
+  report('confirmed')
   return 'Réponse confirmée en ' + (Date.now() - receivedAtMs) + ' ms depuis la réception locale.'
 }

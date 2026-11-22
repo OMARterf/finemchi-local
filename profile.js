@@ -17,9 +17,13 @@ export function isGroupId(value) {
   return typeof value === 'string' && /^\d+(?:-\d+)?@g\.us$/.test(value)
 }
 
+export function isChatId(value) {
+  return isGroupId(value) || (typeof value === 'string' && /^\d+@(?:c\.us|lid)$/.test(value))
+}
+
 export function validate(profile, { requireGroup = true } = {}) {
-  if (requireGroup && !isGroupId(profile.groupId)) {
-    throw Error('groupId invalide dans profile.json. Copier uniquement l’identifiant affiché par npm.cmd run groups, jusqu’à @g.us inclus.')
+  if (requireGroup && !isChatId(profile.groupId)) {
+    throw Error('groupId invalide dans profile.json. Choisis une discussion dans Telegram ou copie son identifiant WhatsApp complet.')
   }
   if (profile.formTitle != null && typeof profile.formTitle !== 'string') {
     throw Error('formTitle doit être un texte dans profile.json. Pour accepter tous les titres, utiliser "" ou supprimer ce champ.')

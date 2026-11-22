@@ -1,6 +1,6 @@
 import whatsapp from 'whatsapp-web.js'
 import { createInterface } from 'node:readline'
-import { isGroupId } from './profile.js'
+import { isChatId, isGroupId, normalize } from './profile.js'
 
 const phoneLink = '[data-testid="link_device_qr_phone_number_link"]'
 const chatList = '#pane-side, [data-testid="chat-list"]'
@@ -24,10 +24,11 @@ function findPhoneButton() {
 // WhatsApp peut afficher le titre de l’écran avant d’avoir rempli les huit caractères.
 function readLinkResult({ local, phoneInput, finalCheck }) {
   const visible = element => element && element.getClientRects().length > 0 && getComputedStyle(element).visibility === 'visible'
-  const codeBox = document.querySelector('[data-link-code]')
+  if (location.origin !== 'https://web.whatsapp.com') return { state: 'unavailable' }
+  if (local && visible(document.querySelector('#pane-side, [data-testid="chat-list"]'))) return { state: 'connected' }
+  const codeBox = [...document.querySelectorAll('[data-link-code]')].find(visible)
   const code = codeBox?.getAttribute('data-link-code')?.replace(/,/g, '')
   if (/^[A-Z0-9]{4}-?[A-Z0-9]{4}$/i.test(code ?? '')) return { state: 'accepted', code }
-  if (local && visible(document.querySelector('#pane-side, [data-testid="chat-list"]'))) return { state: 'connected' }
 
   const field = document.querySelector(phoneInput)
   const text = document.body.innerText.toLowerCase().replace(/[’‘]/g, "'").replace(/\s+/g, ' ')
@@ -63,10 +64,11 @@ export class WhatsAppClient extends whatsapp.Client {
   }
 
   async inject() {
-    if (!(this.authStrategy instanceof PhoneNumberAuth)) return super.inject()
+    const dashboard = this.authStrategy instanceof DashboardPhoneAuth
+    if (dashboard ? this.#localStarted : !(this.authStrategy instanceof PhoneNumberAuth)) return super.inject()
     const page = this.pupPage
     try {
-      if (this.authStrategy.local && !this.#localStarted) {
+      if ((dashboard || this.authStrategy.local) && !this.#localStarted) {
         // La liaison peut provoquer une seconde navigation alors que la première attend encore.
         this.#localStartup ??= this.#startLocal(page)
         await this.#localStartup
@@ -82,20 +84,44 @@ export class WhatsAppClient extends whatsapp.Client {
 
   async #startLocal(page) {
     const { signal } = this.authStrategy
-    const screen = await page.waitForFunction((login, chats) => {
+    const screen = await page.waitForFunction((login, chats, dashboard, input) => {
       if (document.querySelector(chats)) return 'connected'
+      if (dashboard && document.querySelector(input)?.getClientRects().length) return 'number'
+      if (dashboard && document.querySelector('[data-testid="link_device_phone_code_edit_number_link"]')?.getClientRects().length) return 'edit'
       if (document.querySelector(login) || [...document.querySelectorAll('button, [role=button], a')].some(
         element => /(?:connecter|associer).*numéro de téléphone|(?:log in|link).*phone number/i.test(element.innerText))) return 'login'
-    }, { timeout: 60000, signal }, phoneLink, chatList).catch(error => {
+    }, { timeout: 60000, signal }, phoneLink, chatList, this.authStrategy instanceof DashboardPhoneAuth, phoneInput).catch(error => {
       if (error.name !== 'TimeoutError') throw error
       throw Error('La fenêtre WhatsApp Web n’a affiché ni la connexion ni les discussions en une minute. Vérifie son contenu et la connexion Internet.')
     })
-    if (await screen.jsonValue() === 'login') {
-      await this.authStrategy.linkInLoginPage(page)
+    const state = await screen.jsonValue()
+    if (state !== 'connected') {
+      await this.authStrategy.linkInLoginPage(page, state)
       await page.waitForSelector(chatList, { visible: true, timeout: 300000, signal })
     }
     await super.inject()
     this.#localStarted = true
+  }
+}
+
+export class DashboardPhoneAuth extends whatsapp.LocalAuth {
+  constructor(options, askNumber, signal) {
+    super(options)
+    this.askNumber = askNumber
+    this.signal = signal
+  }
+
+  async linkInLoginPage(page, state) {
+    if (new URL(page.url()).origin !== 'https://web.whatsapp.com') throw Error('La connexion doit se faire sur WhatsApp Web.')
+    const phoneNumber = await this.askNumber()
+    const options = { timeout: 30000, signal: this.signal }
+    this.signal.throwIfAborted()
+    if (state !== 'number') {
+      const button = state === 'edit' ? '[data-testid="link_device_phone_code_edit_number_link"]' : findPhoneButton
+      await page.locator(button).setTimeout(options.timeout).click({ signal: this.signal })
+    }
+    await submitPhoneNumber(page, phoneNumber, options)
+    await confirmPhoneLink(this.client, page, options, { detectChats:true })
   }
 }
 
@@ -128,52 +154,8 @@ export class PhoneNumberAuth extends whatsapp.LocalAuth {
       if (error.name !== 'TimeoutError') throw error
     })
     await page.locator(findPhoneButton).setTimeout(options.timeout).click({ signal: this.signal })
-    let input = await page.waitForSelector(phoneInput, { ...options, visible: true })
-    let prefix = await input.evaluate(field => /^\+(\d{1,3})\s*$/.exec(field.value)?.[1])
-    if (!prefix || !phoneNumber.startsWith(prefix)) {
-      prefix = await selectWhatsAppCountry(page, phoneNumber, options)
-      input = await page.waitForSelector(phoneInput, { ...options, visible: true })
-    }
-    await input.focus()
-    await input.press('End')
-    await input.type(phoneNumber.slice(prefix.length))
-    const exactNumber = await input.evaluate(field => field.value.replace(/\D/g, ''))
-    if (exactNumber !== phoneNumber) throw Error('Vérifie le format international du numéro WhatsApp indiqué.')
-
-    this.signal.throwIfAborted()
-    await page.locator(() => [...document.querySelectorAll('button, [role="button"]')].find(button => {
-      const rect = button.getBoundingClientRect()
-      return /^(Suivant|Next|Continue)$/i.test(button.innerText.trim()) && rect.width > 1 && rect.height > 1 &&
-        getComputedStyle(button).visibility === 'visible' && !button.disabled && button.getAttribute('aria-disabled') !== 'true'
-    })).setTimeout(options.timeout).click({ signal: this.signal })
-
-    const settings = { local: this.local, phoneInput, finalCheck: false }
-    let result
-    try {
-      const handle = await page.waitForFunction(readLinkResult, { ...options, timeout: 45000 }, settings)
-      result = await handle.jsonValue()
-    } catch (error) {
-      if (error.name !== 'TimeoutError') throw error
-      result = await page.evaluate(readLinkResult, { ...settings, finalCheck: true })
-    }
-    const inconclusive = ['noCode', 'stillOnNumber', 'unknown'].includes(result.state)
-    if (this.local && inconclusive) {
-      console.log('Aucun code confirmé. Vérifie la fenêtre WhatsApp Web ouverte sur ce PC.')
-      // Une correction manuelle dans Chrome peut encore faire apparaître le code pendant la liaison.
-      const handle = await page.waitForFunction(readLinkResult, { timeout: 0, signal: this.signal }, settings)
-      result = await handle.jsonValue()
-    }
-    if (result.state === 'connected') return
-    const messages = {
-      invalid: 'WhatsApp signale un numéro invalide. Vérifie le numéro et son indicatif.',
-      wait: 'WhatsApp demande de patienter. Respecte le délai indiqué avant de demander un autre code.',
-      unavailable: 'WhatsApp signale un problème de connexion ou d’association. Vérifie la connexion et les appareils connectés sur ton téléphone.',
-      noCode: 'L’écran de liaison est affiché, mais le bot n’a pas pu confirmer le code après 45 secondes.',
-      stillOnNumber: 'Après le clic sur Suivant, le champ du numéro est toujours affiché et le bot n’a reconnu aucune réponse de WhatsApp.',
-      unknown: 'Après le clic sur Suivant, le bot n’a pas reconnu l’écran affiché par WhatsApp dans les 45 secondes.'
-    }
-    if (result.state !== 'accepted') throw Error(messages[result.state])
-    this.client.emit('code', result.code)
+    await submitPhoneNumber(page, phoneNumber, options)
+    await confirmPhoneLink(this.client, page, options, { detectChats:this.local, manualCorrection:this.local })
   }
 
   async onAuthenticationNeeded() {
@@ -181,6 +163,72 @@ export class PhoneNumberAuth extends whatsapp.LocalAuth {
     // Reprendre l’injection normale sur la prochaine navigation, après la liaison.
     throw phoneLoginStarted
   }
+}
+
+async function confirmPhoneLink(client, page, options, { detectChats, manualCorrection }) {
+  const settings = { local: detectChats, phoneInput, finalCheck: false }
+  let result
+  try {
+    const handle = await page.waitForFunction(readLinkResult, { ...options, timeout: 45000 }, settings)
+    result = await handle.jsonValue()
+  } catch (error) {
+    if (error.name !== 'TimeoutError') throw error
+    result = await page.evaluate(readLinkResult, { ...settings, finalCheck: true })
+  }
+  const inconclusive = ['noCode', 'stillOnNumber', 'unknown'].includes(result.state)
+  if (manualCorrection && inconclusive) {
+    console.log('Aucun code confirmé. Vérifie la fenêtre WhatsApp Web ouverte sur ce PC.')
+    // Une correction manuelle dans Chrome peut encore faire apparaître le code pendant la liaison.
+    const handle = await page.waitForFunction(readLinkResult, { timeout: 0, signal: options.signal }, settings)
+    result = await handle.jsonValue()
+  }
+  if (result.state === 'connected') return
+  const messages = {
+    invalid: 'WhatsApp signale un numéro invalide. Vérifie le numéro et son indicatif.',
+    wait: 'WhatsApp demande de patienter. Respecte le délai indiqué avant de demander un autre code.',
+    unavailable: 'WhatsApp signale un problème de connexion ou d’association. Vérifie la connexion et les appareils connectés sur ton téléphone.',
+    noCode: 'L’écran de liaison est affiché, mais le bot n’a pas pu confirmer le code après 45 secondes.',
+    stillOnNumber: 'Après le clic sur Suivant, le champ du numéro est toujours affiché et le bot n’a reconnu aucune réponse de WhatsApp.',
+    unknown: 'Après le clic sur Suivant, le bot n’a pas reconnu l’écran affiché par WhatsApp dans les 45 secondes.'
+  }
+  if (result.state !== 'accepted') {
+    const error = Error(messages[result.state])
+    error.whatsAppState = result.state
+    throw error
+  }
+  client.emit('code', result.code)
+}
+
+async function submitPhoneNumber(page, phoneNumber, options) {
+  const waitForPhoneInput = async () => {
+    try {
+      return await page.waitForSelector(phoneInput, { ...options, visible: true })
+    } catch (cause) {
+      options.signal.throwIfAborted()
+      if (cause.name === 'AbortError') throw cause
+      const error = Error('WhatsApp Web : impossible d’accéder au champ du numéro. La demande de code n’a pas été envoyée.', { cause })
+      error.whatsAppState = 'phoneInputUnavailable'
+      throw error
+    }
+  }
+  let input = await waitForPhoneInput()
+  let prefix = await input.evaluate(field => /^\+(\d{1,3})\s*$/.exec(field.value)?.[1])
+  if (!prefix || !phoneNumber.startsWith(prefix)) {
+    prefix = await selectWhatsAppCountry(page, phoneNumber, options)
+    input = await waitForPhoneInput()
+  }
+  await input.focus()
+  await input.press('End')
+  await input.type(phoneNumber.slice(prefix.length))
+  const exactNumber = await input.evaluate(field => field.value.replace(/\D/g, ''))
+  if (exactNumber !== phoneNumber) throw Error('Vérifie le format international du numéro WhatsApp indiqué.')
+
+  options.signal.throwIfAborted()
+  await page.locator(() => [...document.querySelectorAll('button, [role="button"]')].find(button => {
+    const rect = button.getBoundingClientRect()
+    return /^(Suivant|Next|Continue)$/i.test(button.innerText.trim()) && rect.width > 1 && rect.height > 1 &&
+      getComputedStyle(button).visibility === 'visible' && !button.disabled && button.getAttribute('aria-disabled') !== 'true'
+  })).setTimeout(options.timeout).click({ signal: options.signal })
 }
 
 async function selectWhatsAppCountry(page, phoneNumber, options) {
@@ -214,7 +262,7 @@ async function selectWhatsAppCountry(page, phoneNumber, options) {
 export async function askWhatsAppNumber(userLabel, ask, signal) {
   const title = 'Connexion WhatsApp · ' + userLabel
   await ask({
-    label: 'Autorise la liaison de ton compte à la session WhatsApp Web du bot sur le PC qui héberge le projet.',
+    label: 'Connecter ce profil ouvrira une session de ton compte WhatsApp sur le PC qui héberge le bot. Ce PC pourra accéder à tes discussions. Appuie si tu veux associer ce PC à ton compte.',
     button: 'Connecter WhatsApp', options: [], required: true, selected: []
   }, title, signal)
   const question = {
@@ -257,7 +305,7 @@ export async function askGroupInTerminal({ label, options }, _title, signal) {
   try {
     output.write('\n' + label + '\n')
     options.forEach((name, index) => output.write((index + 1) + '. ' + name + '\n'))
-    output.write('Numéro du groupe : ')
+    output.write('Numéro de la discussion : ')
     for await (const line of terminal) {
       const choice = line.trim()
       const index = Number(choice) - 1
@@ -270,19 +318,51 @@ export async function askGroupInTerminal({ label, options }, _title, signal) {
   }
 }
 
-export async function selectWhatsAppGroup(session, groupId, ask, signal) {
-  if (isGroupId(groupId)) {
-    const group = await session.getChatById(groupId).catch(() => null)
-    if (group?.isGroup) return group
+export async function selectWhatsAppChat(session, savedId, ask, signal, { byName = false } = {}) {
+  if (isChatId(savedId)) {
+    const saved = await session.getChatById(savedId).catch(() => null)
+    if (isChatId(saved?.id?._serialized)) return saved
   }
-  const groups = (await session.getChats()).filter(chat => chat.isGroup && isGroupId(chat.id._serialized))
-  if (groups.length === 0) throw Error('Aucun groupe WhatsApp disponible sur ce compte.')
-  const names = groups.map(group => group.name)
-  const options = names.map((name, index) => names.includes(name, index + 1) || names.indexOf(name) !== index
-    ? name + ' (' + groups[index].id._serialized + ')'
-    : name)
-  const index = await ask({
-    label: 'Quel groupe veux-tu écouter ?', options, required: true, selected: [], returnIndex: true
-  }, 'WhatsApp connecté', signal)
-  return groups[index]
+  const title = 'WhatsApp connecté'
+  const question = { options: [], required: true, selected: [] }
+  const query = byName ? await ask({ ...question,
+    label: 'Quel groupe ou quelle conversation privée veux-tu écouter pour les formulaires ? Réponds avec son nom.'
+  }, title, signal) : ''
+  signal.throwIfAborted()
+  const chats = (await session.getChats()).filter(chat => isChatId(chat.id?._serialized))
+  if (!chats.length) throw Error('Aucun groupe ni conversation privée disponible sur ce compte WhatsApp.')
+  const names = chats.map(chat => chat.name?.replace(/\s+/g, ' ').trim() || chat.id._serialized.split('@')[0])
+  const keys = names.map(normalize)
+  const counts = new Map()
+  for (const key of keys) counts.set(key, (counts.get(key) ?? 0) + 1)
+  const labels = names.map((name, i) => {
+    const kind = isGroupId(chats[i].id._serialized) ? 'Groupe' : 'Conversation'
+    const suffix = counts.get(keys[i]) > 1 ? ' (' + chats[i].id._serialized + ')' : ''
+    return kind + ' · ' + name + suffix
+  })
+  let label = 'Choisis la discussion à écouter.'
+  if (byName) {
+    const key = normalize(query)
+    const exact = chats.filter((_, i) => key ? keys[i] === key : names[i] === query.trim())
+    const matches = exact.length || !key ? exact : chats.filter((_, i) => keys[i].includes(key))
+    if (matches.length === 1) {
+      const choice = await ask({ ...question, label: 'J’ai trouvé « ' + labels[chats.indexOf(matches[0])] +
+        ' ». Tu confirmes ? Appuie sur un bouton ou réponds à ce message par oui ou non.',
+        buttons: ['Oui', 'Non'], acceptButtonReply: true }, title, signal)
+      if (choice === 'Oui') return matches[0]
+    } else {
+      label = matches.length ? 'Plusieurs discussions correspondent. Choisis dans la liste.' :
+        'Aucune correspondance. Choisis dans la liste des discussions du compte.'
+    }
+  }
+  const index = await ask({ ...question, label, options: labels, returnIndex: true }, title, signal)
+  return chats[index]
+}
+
+// WhatsApp peut identifier la même conversation privée par son numéro ou par son LID.
+export async function alternateChatId(session, id) {
+  if (isGroupId(id)) return
+  const [contact] = await session.getContactLidAndPhone([id]).catch(() => [])
+  const other = id === contact?.lid ? contact.pn : id === contact?.pn ? contact.lid : undefined
+  if (isChatId(other) && !isGroupId(other)) return other
 }

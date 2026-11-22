@@ -19,6 +19,19 @@ test('fermer la page WhatsApp avec le cache désactivé ne laisse aucune lecture
   await client.destroy()
 })
 
+test('un champ de numéro inaccessible signale un échec avant la demande de code', async () => {
+  const auth = new PhoneNumberAuth({}, async () => '212600000000', new AbortController().signal)
+  const page = {
+    url: () => 'https://web.whatsapp.com/login/',
+    waitForNetworkIdle: async () => {},
+    locator: () => ({ setTimeout: () => ({ click: async () => {} }) }),
+    waitForSelector: async () => { throw Error('Waiting for selector failed') }
+  }
+  await assert.rejects(auth.linkInLoginPage(page), {
+    whatsAppState:'phoneInputUnavailable', message:/demande de code n’a pas été envoyée/
+  })
+})
+
 test('la page de connexion WhatsApp demande un numéro puis lit le code dans Chrome', async t => {
   const browser = await puppeteer.launch({ channel: 'chrome', headless: true, args: ['--disable-background-networking'] })
   t.after(() => browser.close())
@@ -248,6 +261,23 @@ test('la préparation enregistre les réponses au fur et à mesure et reprend ap
     return resume.shift()
   })
   assert.deepEqual(migrated.destination, { confirmed: true, countries: ['IT', 'MA'], continents: ['Europe de l’Est', 'Europe de l’Ouest'] })
+})
+
+test('le remplissage automatique rapproche les libellés avec DeepSeek et reprend uniquement une valeur du profil', async t => {
+  const question = { kind:'text', label:'Établissement fréquenté', options:[] }
+  const profile = { fields:[{ labels:['Université'], value:'Faculté privée de test' }] }
+  const config = { apiKey:'test', model:'test' }
+  const answers = ['{"index":0}', '{"index":12}', '{"index":"0"}']
+  const api = t.mock.method(globalThis, 'fetch', async (_url, request) => {
+    const body = JSON.parse(request.body)
+    assert.deepEqual(JSON.parse(body.messages[1].content), { question:question.label, champs:[['Université']] })
+    return Response.json({ choices:[{message:{content:answers.shift()}}] })
+  })
+  assert.equal(await decide(question, profile, undefined, config), profile.fields[0].value)
+  assert.equal(await decide(question, profile, undefined, config), null)
+  assert.equal(await decide(question, profile, undefined, config), null)
+  assert.equal(await decide(question, profile), null)
+  assert.equal(api.mock.callCount(), 3)
 })
 
 test('les pays priment, puis la première option de la meilleure zone ; DeepSeek décode les libellés inhabituels', async t => {

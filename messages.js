@@ -27,10 +27,10 @@ export function formLinks(body) {
   return Array.from(links)
 }
 
-export function linksFromMessage(message, profile, startedAtMs) {
-  const groupId = message.fromMe ? message.to : message.from
+export function linksFromMessage(message, profile, startedAtMs, alternateId) {
+  const chatId = message.fromMe ? message.to : message.from
   const startedAtSeconds = Math.floor(startedAtMs / 1000)
-  if (groupId !== profile.groupId || message.timestamp < startedAtSeconds) {
+  if (!chatId || (chatId !== profile.groupId && chatId !== alternateId) || message.timestamp < startedAtSeconds) {
     return []
   }
   return formLinks(message.body ?? '')

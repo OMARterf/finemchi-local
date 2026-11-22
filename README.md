@@ -27,33 +27,68 @@ npm.cmd run groups
 
 ## Utiliser plusieurs comptes sur le même PC
 
-Lance `npm.cmd run profils` et tape le numéro du compte. La simulation démarre immédiatement. Le bot réutilise la session WhatsApp et le groupe enregistrés. Si une liaison est nécessaire, il demande le numéro et envoie le code avec ses instructions dans la discussion privée Telegram du compte. Il y demande aussi le groupe à écouter si nécessaire, puis les réponses manquantes de la fiche et du formulaire.
+### Tableau de bord administrateur
 
-Si Telegram reste à configurer pour le compte choisi, le gestionnaire te guide dans la même commande. Quand il manque le token, colle celui du bot de ce compte dans la saisie masquée du terminal. À la première liaison, ouvre le lien affiché sur le PC et appuie sur **Démarrer** dans Telegram. La simulation continue automatiquement. Aux lancements suivants, le choix du compte suffit. Pour créer un profil qui ne figure pas encore dans la liste, utilise `npm.cmd run user:add -- alice`. Si Google demande une connexion pour Alice, utilise `npm.cmd start -- --user alice --google` avant le test.
+Depuis le dossier du projet, lance `npm.cmd run admin`, puis ouvre [le tableau de bord local](http://127.0.0.1:4317). Il retrouve le compte principal et les profils du dossier `users`. Pour ajouter un étudiant, clique sur **Nouveau compte**, saisis son identifiant. L’ID du groupe WhatsApp est facultatif. Les réponses personnelles de la nouvelle fiche sont initialement vides.
+
+Avant de démarrer le compte, choisis ses deux réglages.
+
+| Réglage | Options |
+| --- | --- |
+| Envoi | **Simulation** laisse le formulaire rempli dans Chrome. **Envoi réel** le soumet après vérification des réponses et attend la confirmation de Google. |
+| Remplissage | **Manuel** reprend les données connues et pose les questions restantes sur Telegram. **Automatique (IA)** utilise la fiche et les préférences du compte. Pour un libellé inconnu, le modèle Ollama de la fiche ou, à défaut, la clé DeepSeek configurée peut identifier le champ correspondant. Une réponse obligatoire introuvable interrompt le formulaire. |
+
+Clique sur **Démarrer** ou **Démarrer en réel**. À la première liaison, clique sur **Copier le lien** sur la ligne du compte et transmets-le à son propriétaire. L’étudiant ouvre le lien et appuie sur **Démarrer** dans Telegram. Il reçoit alors un message indiquant le compte démarré, le mode d’envoi et le mode de remplissage. Aux lancements suivants, il reçoit ce message directement dans la discussion déjà liée.
+
+WhatsApp Web s’ouvre sur le PC du dashboard. Si le compte doit être lié, le bot demande au propriétaire du profil d’appuyer sur **Connecter WhatsApp** dans Telegram, puis de répondre avec son numéro au format international. Le dashboard saisit ce numéro dans WhatsApp Web et le valide. Quand WhatsApp affiche le code sur le PC, Telegram indique comment le saisir dans WhatsApp sur le téléphone. Une session déjà connectée passe directement à la suite.
+
+Tous les comptes utilisent le bot commun configuré dans `.secrets/telegram.env`. Au premier lancement de cette version, transmets à chaque étudiant son nouveau lien de liaison, y compris pour les profils déjà créés. Chaque discussion privée est associée à un seul profil, sauf ta discussion personnelle si tu actives le mode ci-dessous. Les fiches et les sessions WhatsApp et Google sont conservées.
+
+### Connecter tes propres comptes depuis ton téléphone
+
+1. Sur le PC, lance `npm.cmd run telegram:lier` pour le compte principal ou `npm.cmd run telegram:lier -- --user alice` pour un profil nommé. Ouvre le lien dans ta discussion privée avec le bot si le profil est nouveau. La commande affiche l’identifiant numérique de la discussion liée. Utilise un profil lié à ton propre Telegram.
+2. Ajoute `TELEGRAM_OWNER_CHAT_ID=ton_identifiant_numérique` dans `.secrets/telegram.env`, puis démarre ou redémarre le dashboard avec `npm.cmd run admin`. Pour associer un autre de tes profils à la même discussion, lance une fois la commande de liaison pour ce profil et ouvre son lien sur ton téléphone.
+3. Tant que le dashboard tourne sur le PC, envoie `/connecter alice` au bot pour démarrer ce profil en simulation manuelle. La commande `/connecter` démarre le compte principal. Si WhatsApp est déjà connecté, le bot reprend la session.
+4. Si une liaison est nécessaire, appuie sur **Connecter WhatsApp** et réponds avec ton numéro international. Le bot envoie le code d’association à huit caractères dans ta discussion. Sur le même téléphone, ouvre WhatsApp et va dans **Appareils connectés → Connecter un appareil → Connecter plutôt avec un numéro de téléphone**. Vérifie l’appareil, puis saisis le code dans WhatsApp. Le mot de passe, le PIN et les codes SMS restent personnels. [Aide WhatsApp](https://faq.whatsapp.com/1324084875126592/)
+
+5. Deux secondes après que WhatsApp est prêt, réponds dans Telegram avec le nom du groupe ou du contact. Le bot cherche dans les discussions de ce numéro en tenant compte des accents, des majuscules et de la ponctuation. Appuie sur **Oui** pour écouter la discussion proposée. Avec **Non**, un nom ambigu ou un nom introuvable, tu reçois la liste numérotée des groupes et conversations privées. Réponds avec le numéro de ton choix.
+
+Utilise un profil distinct par numéro WhatsApp. Chaque profil conserve sa session et la discussion choisie. Un démarrage à distance te redemande le nom. Une reconnexion automatique reprend la discussion enregistrée si elle est disponible.
+
+**En écoute** apparaît quand la discussion est prête. La table affiche son ID WhatsApp. Clique sur le nom du compte pour suivre la liaison, l’attente sur Telegram et le résultat. **Arrêter** ferme uniquement ce compte. Un compte lancé depuis le terminal apparaît comme **Ouvert ailleurs** et se contrôle depuis son terminal.
+
+Fermer ou actualiser l’onglet laisse les comptes tourner. Ctrl+C dans le terminal du gestionnaire arrête les comptes qu’il pilote. Le journal conserve les 80 derniers événements de chaque compte pendant la vie du gestionnaire.
+
+### Menu dans le terminal
+
+Dans `npm.cmd run profils`, tape **T** puis le numéro du compte pour configurer uniquement Telegram. Le terminal utilise le token commun, affiche le lien privé et se ferme après la liaison. Choisir directement le numéro du compte lance la simulation habituelle.
+
+Lance `npm.cmd run profils` et tape le numéro du compte. La simulation réutilise sa session WhatsApp. Si une liaison est nécessaire, le bot demande le numéro et envoie le code avec ses instructions dans la discussion privée Telegram du compte. Il y demande ensuite le nom de la discussion à écouter, puis les réponses manquantes de la fiche et du formulaire.
+
+Si Telegram reste à configurer pour le compte choisi, le gestionnaire te guide dans la même commande. À la première liaison, ouvre le lien affiché sur le PC et appuie sur **Démarrer** dans Telegram. La simulation continue automatiquement. Aux lancements suivants, le choix du compte suffit. Pour créer un profil qui ne figure pas encore dans la liste, utilise `npm.cmd run user:add -- alice`. Si Google demande une connexion pour Alice, utilise `npm.cmd start -- --user alice --google` avant le test.
 
 La fenêtre Google de chaque personne est identifiée dans le titre de son onglet. En mode distant, WhatsApp Web tourne en arrière-plan. En simulation locale, sa fenêtre reste visible pendant la liaison. Les cookies, la fiche, le destinataire Telegram et les traces d’envoi sont propres au dossier de chaque personne. Fermer sa fenêtre Google arrête son instance. Toute personne ayant accès au compte Windows qui héberge le bot peut accéder aux fichiers locaux des profils.
 
 ### Connecter WhatsApp à distance depuis le téléphone
 
-Sur le PC qui héberge le projet, crée un bot avec `/newbot` auprès de @BotFather pour obtenir un token distinct pour Alice. Avec Node.js 20.12 ou plus récent, lance cette commande depuis le projet.
+Sur le PC qui héberge le projet, configure le bot commun comme indiqué ci-dessous. Avec Node.js 20.12 ou plus récent, lance cette commande depuis le projet.
 
 ```powershell
 npm.cmd run user:add -- alice
 ```
 
-1. Colle le token dans la saisie masquée. La commande crée le dossier et la fiche d’Alice, vérifie le token, puis l’enregistre dans `users/alice/.env`. Transmets à Alice le lien Telegram affiché. Elle l’ouvre sur son téléphone et appuie sur **Démarrer**.
+1. La commande crée le dossier et la fiche d’Alice. Transmets à Alice le lien Telegram affiché. Elle l’ouvre sur son téléphone et appuie sur **Démarrer**.
 2. La commande lance automatiquement le bot en simulation et en mode manuel. WhatsApp Web tourne en arrière-plan. Quand une liaison est nécessaire, Alice appuie sur **Connecter WhatsApp** dans Telegram puis répond avec le numéro international de son compte WhatsApp, par exemple `+212…`. Sur la page de connexion, le bot utilise **Se connecter avec un numéro de téléphone**.
 3. Le bot envoie le code temporaire et les instructions dans Telegram. Sur son téléphone, Alice ouvre WhatsApp, puis **Menu (⋮)** sur Android ou **Paramètres** sur iPhone. Elle choisit **Appareils connectés → Connecter un appareil → Connecter plutôt avec un numéro de téléphone** et saisit le code dans WhatsApp. Dès que WhatsApp accepte le code, le PC du bot se connecte à son compte. Le bot lui laisse jusqu’à cinq minutes pour terminer la liaison. Si le code expire, relance la même commande. [Aide WhatsApp](https://faq.whatsapp.com/1324084875126592/)
-4. Quand WhatsApp Web est prêt, Alice choisit le numéro du groupe dans Telegram. Le bot enregistre le groupe dans sa fiche, complète avec elle les réponses de profil manquantes, puis démarre l’écoute.
+4. Quand WhatsApp Web est prêt, Alice donne le nom du groupe ou du contact dans Telegram. Elle confirme la correspondance ou choisit dans la liste numérotée. Le bot enregistre la discussion dans sa fiche, complète avec elle les réponses de profil manquantes, puis démarre l’écoute.
 
-Relancer `npm.cmd run user:add -- alice` réutilise le token et les sessions existantes. Alice peut révoquer sa session depuis **Appareils connectés** dans WhatsApp. Après la configuration, la commande `npm.cmd start -- --user alice --remote --manual --submit` active l’envoi automatique si nécessaire.
+Relancer `npm.cmd run user:add -- alice` réutilise la liaison et les sessions existantes. Alice peut révoquer sa session depuis **Appareils connectés** dans WhatsApp. Après la configuration, la commande `npm.cmd start -- --user alice --remote --manual --submit` active l’envoi automatique si nécessaire.
 
 ## Activer les alertes privées Telegram
 
-1. Dans Telegram, créer un bot avec `/newbot` auprès de @BotFather.
-2. Dans le fichier local `.env`, compléter la ligne `TELEGRAM_BOT_TOKEN=` avec le token. Si le projet vient d’être cloné, créer ce fichier à la racine. Node.js 20.12 ou plus récent lit le fichier automatiquement. Sur une version 20 antérieure, définir la variable système du même nom.
-3. Lancer `npm.cmd run telegram:lier` depuis le dossier du projet. Ouvrir le lien affiché et appuyer sur **Démarrer**, ou envoyer la commande personnelle affichée en privé au bot depuis le téléphone. La liaison est enregistrée sous `.sessions`. Activer les notifications et le son de cette discussion sur le téléphone.
-4. Lancer le bot comme ci-dessous. En simulation comme en envoi automatique, chaque nouveau message WhatsApp admissible déclenche une seule alerte **Formulaire Google reçu ✅**, même s’il contient plusieurs liens ou revient dans l’historique. L’alerte part à la détection, avant la vérification du titre.
+1. Dans Telegram, crée un seul bot auprès de @BotFather ou choisis un bot que tu possèdes déjà.
+2. Sur une nouvelle installation Windows, exécute `.\init-telegram.ps1` depuis le projet. Le script crée le dossier privé et le fichier vide, et réserve les droits à ton compte Windows. Ouvre `.secrets/telegram.env`, colle le token après `TELEGRAM_BOT_TOKEN=`, puis enregistre. Le fichier reste local et Git l’ignore.
+3. Lance le compte depuis le dashboard, ou tape **T** dans le menu `npm.cmd run profils`. Transmets son lien personnel à l’étudiant. Il ouvre la discussion privée du bot commun et appuie sur **Démarrer**. Le lien expire après trois minutes. Les lancements suivants réutilisent la liaison enregistrée pour ce profil et ce bot.
 
 ### Compléter le profil avant le premier formulaire
 
@@ -73,7 +108,7 @@ npm.cmd start -- --manual
 
 Le bot reprend les réponses disponibles dans ton profil. Pour chaque question compatible qui reste à remplir, il envoie son intitulé et les choix éventuels dans ta discussion Telegram. Utilise **Répondre** sur la question et envoie du texte ou le numéro du choix. Tu peux envoyer `/passer` quand le bot le propose pour un champ facultatif. Il attend ta réponse avant de passer à la question suivante et t’indique le résultat à la fin. Les réponses aux questions propres au formulaire, comme la disponibilité pour un créneau, valent pour cette inscription uniquement. Ce mode fonctionne sans Ollama.
 
-Garde le programme et la fenêtre Google ouverts pendant l’échange. En simulation, tu peux vérifier le formulaire rempli dans Chrome. Pour l’envoyer automatiquement après la dernière réponse et les vérifications, lance `npm.cmd start -- --manual --submit`. Pour un profil nommé, ajoute par exemple `--user alice`. Si plusieurs personnes répondent en même temps, utilise un bot Telegram distinct par profil, car chaque instance lit les messages entrants de son propre bot. Le mode manuel utilise Node.js 20.3 ou supérieur.
+Garde le programme et la fenêtre Google ouverts pendant l’échange. En simulation, tu peux vérifier le formulaire rempli dans Chrome. Pour l’envoyer automatiquement après la dernière réponse et les vérifications, lance `npm.cmd start -- --manual --submit`. Pour un profil nommé, ajoute par exemple `--user alice`. Les réponses simultanées du bot commun sont distribuées selon la discussion privée et la question à laquelle chaque étudiant répond. Le mode manuel utilise Node.js 20.3 ou supérieur.
 
 ### Utiliser la fiche seule ou avec Ollama
 
@@ -93,11 +128,11 @@ Avant l’écoute, Telegram affiche les pays par zone et demande un seul nom par
 
 Le bot prend le premier pays classé disponible. Ensuite il parcourt les zones dans ton ordre de préférence et prend **le premier pays affiché dans le formulaire** appartenant à la première zone représentée. Si toutes les zones classées sont absentes, il prend le premier pays reconnu du formulaire. Pour le découpage en deux zones européennes, l’Est correspond au groupe Europe orientale de la nomenclature M49, et l’Ouest regroupe ici le reste de l’Europe, y compris le Nord et le Sud. Le répertoire affiché dans Telegram donne la composition exacte. [Régions M49 de l’ONU](https://unstats.un.org/unsd/methodology/m49/overview/)
 
-Pour activer les suggestions, crée une clé sur la plateforme DeepSeek et ajoute une ligne `DEEPSEEK_API_KEY=ta_clé` au fichier `.env` à la racine du projet. Cette clé sert à tous les comptes. Relance `npm.cmd run profils`. Le modèle par défaut est `deepseek-flash`, avec le raisonnement désactivé. Tu peux choisir un autre modèle de l’API avec `DEEPSEEK_MODEL` dans le même fichier. [Accès à l’API DeepSeek](https://api-docs.deepseek.com/)
+Pour activer les suggestions, crée une clé sur la plateforme DeepSeek et ajoute une ligne `DEEPSEEK_API_KEY=ta_clé` au fichier `.env` à la racine du projet. Cette clé sert à tous les comptes. Choisis **Automatique (IA)** avant de démarrer le compte dans le dashboard. Le modèle par défaut est `deepseek-flash`, avec le raisonnement désactivé. Tu peux choisir un autre modèle de l’API avec `DEEPSEEK_MODEL` dans le même fichier. [Accès à l’API DeepSeek](https://api-docs.deepseek.com/)
 
 La fiche de destination est enregistrée dans le `profile.json` du compte. Si une option a un libellé inhabituel et que le premier pays préféré n’est pas déjà identifié, DeepSeek reçoit uniquement les deux classements et les options de cette question pour identifier les pays. Le bot applique ensuite la même règle de priorité aux options proposées. Les noms reconnus sont traités localement. Le délai d’attente de l’API est limité à une seconde. Sans réponse exploitable, le bot utilise les pays reconnus localement et sollicite Telegram si aucun choix n’est identifiable en mode guidé. [Tarifs DeepSeek](https://api-docs.deepseek.com/quick_start/pricing/)
 
-Pour les autres champs classés, `ifUnavailable` et `model` permettent une décision du modèle en mode automatique. En mode guidé, Telegram demande les réponses qui manquent.
+Pour associer une question à un champ inconnu en mode automatique, DeepSeek reçoit le libellé de la question et les noms des champs. Le bot lit ensuite la valeur correspondante dans la fiche locale. Si `model` est renseigné, Ollama réalise cette association et peut aussi appliquer une consigne `ifUnavailable` à un champ classé. En mode manuel, Telegram demande les réponses qui manquent.
 
 ## Périmètre et vérification
 

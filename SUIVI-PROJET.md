@@ -1,6 +1,6 @@
 # Suivi du projet — Inscriptions aux stages d’été
 
-**Point au 19 novembre 2026.** Le parcours de détection, de remplissage et d’envoi est implémenté. Les treize tests automatisés ont réussi lors de la dernière vérification, dont un essai avec deux profils Chrome simultanés. Le prochain jalon est un parcours complet sur téléphone, de la liaison WhatsApp à la réponse à une question de formulaire.
+**Point au 21 novembre 2026.** Le tableau de bord crée les comptes et propose deux réglages indépendants pour l’envoi et le remplissage. Les essais automatisés utilisent Chrome et des services simulés. Le prochain essai en conditions réelles porte sur le parcours complet depuis un téléphone.
 
 ## But du projet
 
@@ -43,6 +43,10 @@ Le remplissage actuel couvre les formulaires sur **une seule page** avec champs 
 
 | Date | Étape livrée | Repère |
 | --- | --- | --- |
+| 21/11/2026 | Bot Telegram partagé, fichier de token privé et routage des réponses de plusieurs profils | [Configuration commune](README.md#activer-les-alertes-privées-telegram) |
+| 21/11/2026 | Configuration Telegram d’un profil existant dans le dashboard ou avec l’option T du menu terminal | [Menu dans le terminal](README.md#menu-dans-le-terminal) |
+| 21/11/2026 | Création de comptes depuis le dashboard, liaison Telegram et choix simulation/réel et manuel/automatique par compte | [Tableau de bord administrateur](README.md#tableau-de-bord-administrateur) |
+| 21/11/2026 | Pilotage simultané des simulations, verrou par compte partagé avec le terminal et journal d’activité dans le dashboard | [Tableau de bord administrateur](README.md#tableau-de-bord-administrateur) |
 | 18/11/2026 | Création du dépôt | `e1924a8` |
 | 19/11/2026 | Première version du bot d’inscription WhatsApp → Google Forms | `8c41c2b` |
 | 19/11/2026 | Documentation de l’architecture et du parcours d’un formulaire | `3fe193a` |

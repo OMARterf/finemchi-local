@@ -2,7 +2,7 @@ import { constants } from 'node:fs'
 import { copyFile, mkdir, readdir } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 
-function validUserId(user) {
+export function validUserId(user) {
   return typeof user === 'string' && /^[a-z0-9][a-z0-9_-]{0,39}$/.test(user)
     && !/^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/.test(user)
 }

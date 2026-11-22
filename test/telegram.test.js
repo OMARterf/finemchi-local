@@ -1,10 +1,59 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { askTelegram, linkTelegram, notifyTelegram, setupTelegram, telegramChat } from '../telegram.js'
-import { WhatsAppClient, PhoneNumberAuth, askWhatsAppNumber, sendWhatsAppCode, selectWhatsAppGroup } from '../whatsapp-client.js'
+import { askTelegram, linkTelegram, listenForProfileCommands, notifyTelegram, sharedTelegram, telegramChat } from '../telegram.js'
+import { boundChat } from '../telegram-inbox.js'
+import { validate } from '../profile.js'
+import { linksFromMessage } from '../messages.js'
+import { WhatsAppClient, PhoneNumberAuth, askWhatsAppNumber, sendWhatsAppCode, selectWhatsAppChat } from '../whatsapp-client.js'
+
+async function fixture(t) {
+  const root = await mkdtemp(join(tmpdir(),'shared-bot-'))
+  t.after(() => rm(root,{recursive:true,force:true}))
+  await mkdir(join(root,'.secrets'))
+  await writeFile(join(root,'.secrets/telegram.env'),'TELEGRAM_BOT_TOKEN=123:test')
+  return sharedTelegram(root, 'alice')
+}
+
+test('sélection par nom, confirmation et liste des discussions du numéro connecté', async () => {
+  const chat = (id, name) => ({ id:{ _serialized:id }, name })
+  const team = chat('123@g.us', 'Équipe — Été'), other = chat('456@g.us', 'Équipe Été 2026')
+  const alice = chat('777@lid', 'Alice'), bob = chat('212600000000@c.us', 'Bob')
+  const session = { getChats:async () => [team, other, alice, bob, chat('status@broadcast', 'Statut')] }
+  const signal = new AbortController().signal
+  for (const [query, decision, index, expected] of [
+    [' EQUIPE ete ', 'Oui', null, team], ['2026', 'Oui', null, other],
+    ['alice', 'Non', 3, bob], ['équipe', null, 2, alice], ['absente', null, 1, other]
+  ]) {
+    const steps = []
+    const chosen = await selectWhatsAppChat(session, undefined, async question => {
+      if (question.buttons) {
+        steps.push('confirmation')
+        assert.deepEqual(question.buttons, ['Oui', 'Non'])
+        return decision
+      }
+      if (question.returnIndex) {
+        steps.push('liste')
+        assert.deepEqual(question.options, ['Groupe · Équipe — Été', 'Groupe · Équipe Été 2026', 'Conversation · Alice', 'Conversation · Bob'])
+        return index
+      }
+      steps.push('nom')
+      return query
+    }, signal, { byName:true })
+    assert.equal(chosen, expected)
+    assert.deepEqual(steps, ['nom', ...(decision ? ['confirmation'] : []), ...(index == null ? [] : ['liste'])])
+  }
+  for (const target of [alice, bob]) {
+    const profile = validate({ groupId:target.id._serialized, fields:[{labels:['Nom'],value:'Test'}] })
+    const body = 'https://forms.gle/exemple'
+    for (const message of [{from:profile.groupId}, {fromMe:true,to:profile.groupId}]) {
+      assert.deepEqual(linksFromMessage({ ...message, timestamp:1, body }, profile, 1000), [body])
+    }
+    assert.deepEqual(linksFromMessage({ from:team.id._serialized, timestamp:1, body }, profile, 1000), [])
+  }
+})
 
 test('lie uniquement le chat privé avec le code local puis lui adresse une alerte', async t => {
   const cwd = process.cwd()
@@ -18,7 +67,7 @@ test('lie uniquement le chat privé avec le code local puis lui adresse une aler
   t.mock.method(console, 'log', (format, ...args) => {
     if (format.includes('?start=')) code = args[1]
   })
-  const token = '123:test'
+  const token = await fixture(t)
   const alertes = []
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     let result
@@ -50,48 +99,70 @@ test('lie uniquement le chat privé avec le code local puis lui adresse une aler
   assert.deepEqual(alertes, [{ chat_id: '333', text: 'Formulaire Google reçu ✅' }])
 })
 
-test('la création guidée vérifie et réutilise le token propre au profil', async t => {
-  const cwd = process.cwd()
-  const directory = await mkdtemp(join(tmpdir(), 'user-add-test-'))
-  process.chdir(directory)
-  t.after(async () => {
-    process.chdir(cwd)
-    await rm(directory, { recursive: true, force: true })
+test('un lot simultané est distribué aux bons comptes avec un seul lecteur', async t => {
+  const alice = await fixture(t), bob = {...alice,account:'bob'}
+  const prompts = new Set()
+  let readers = 0, maxReaders = 0
+  t.mock.method(globalThis,'fetch', async (url, {body}) => {
+    const data = JSON.parse(body)
+    if (url.endsWith('/sendMessage')) {
+      prompts.add(data.chat_id)
+      return Response.json({ok:true,result:{message_id:10}})
+    }
+    readers++
+    maxReaders = Math.max(readers,maxReaders)
+    await new Promise(resolve => setTimeout(resolve, 30))
+    const result = prompts.size !== 2 || data.offset ? [] : ['222','111'].map((chat,i) => ({
+      update_id:i+1, message:{chat:{type:'private',id:Number(chat)},reply_to_message:{message_id:10},text:'choix '+chat}
+    }))
+    readers--
+    return Response.json({ok:true,result})
   })
-  const token = '333:new_test_bot'
-  const original = process.env.TELEGRAM_BOT_TOKEN
-  process.env.TELEGRAM_BOT_TOKEN = '111:another_profile'
-  t.after(() => {
-    if (original === undefined) delete process.env.TELEGRAM_BOT_TOKEN
-    else process.env.TELEGRAM_BOT_TOKEN = original
+  const q = {label:'Choix',options:[],selected:[],required:true}
+  const signal = AbortSignal.timeout(5000)
+  assert.deepEqual(await Promise.all([askTelegram(alice,'111',q,'Stage',signal),askTelegram(bob,'222',q,'Stage',signal)]),
+    ['choix 111','choix 222'])
+  assert.equal(maxReaders,1)
+  await boundChat(alice, '111')
+  await assert.rejects(boundChat(bob, '111'), /déjà liée/)
+})
+
+test('chaque discussion ne peut démarrer que son propre profil', async t => {
+  const bot = await fixture(t)
+  await boundChat(bot, '333')
+  await assert.rejects(boundChat({ ...bot, account:'perso' }, '333'), /déjà liée/)
+  await boundChat({ ...bot, account:'perso' }, '555')
+  await assert.rejects(boundChat(bot, '444'), /profil est déjà lié/)
+  const date = Math.floor(Date.now() / 1000)
+  const message = (id, text, extra) => ({ chat:{ type:'private', id }, from:{ id }, date, text, ...extra })
+  const messages = [
+    message(444, '/connecter autre'), message(333, '/connecter ancien', { date:date-300 }),
+    message(333, '/connecter groupe', { chat:{ type:'group', id:333 } }),
+    message(333, '/connecter intrus', { from:{ id:444 } }), message(333, '/connecter alice --submit'),
+    message(333, '/connecter'), message(333, '/connecter perso'), message(555, '/connecter')
+  ]
+  const replies = [], started = []
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (url.endsWith('/sendMessage')) {
+      replies.push(JSON.parse(options.body))
+      return Response.json({ ok:true, result:{} })
+    }
+    assert.ok(url.endsWith('/getUpdates'))
+    return Response.json({ ok:true, result:messages.map((message, i) => ({ update_id:i+1, message })) })
   })
-  await writeFile('.env', '# Configuration locale\nOTHER_SETTING=conserver\n')
-  let code
-  t.mock.method(console, 'log', (format, ...args) => {
-    if (format.includes('?start=')) code = args[1]
-  })
-  const calls = []
-  t.mock.method(globalThis, 'fetch', async url => {
-    if (url.endsWith('/bot333:invalid/getMe')) return new Response('', { status: 401 })
-    assert.ok(url.includes('/bot' + token + '/'))
-    const method = url.split('/').pop()
-    calls.push(method)
-    const result = method === 'getMe'
-      ? { username: 'alice_test_bot' }
-      : [{ update_id: 1, message: { chat: { type: 'private', id: 404 }, text: '/start ' + code } }]
-    return Response.json({ ok: true, result })
-  })
-  await assert.rejects(setupTelegram(async () => '333:invalid'), /HTTP 401/)
-  assert.doesNotMatch(await readFile('.env', 'utf8'), /TELEGRAM_BOT_TOKEN/)
-  assert.deepEqual(await setupTelegram(async () => token), { token, chatId: '404' })
-  const config = await readFile('.env', 'utf8')
-  assert.ok(config.includes('OTHER_SETTING=conserver'))
-  assert.ok(config.includes('TELEGRAM_BOT_TOKEN=' + token))
-  assert.deepEqual(await setupTelegram(() => assert.fail('Token déjà enregistré')), { token, chatId: '404' })
-  assert.deepEqual(calls, ['getMe', 'getUpdates'])
+  const stop = new AbortController()
+  await assert.rejects(listenForProfileCommands(bot, stop.signal, async id => {
+    started.push(id)
+    if (id === 'perso') stop.abort()
+  }), {name:'AbortError'})
+  assert.deepEqual(started, ['alice', 'perso'])
+  assert.equal(replies.length, 2)
+  assert.equal(replies[0].chat_id, '333')
+  assert.match(replies[0].text, /Utilise \/connecter/)
 })
 
 test('la question Telegram attend une réponse privée à la demande courante et redemande un choix invalide', async t => {
+  const token = await fixture(t)
   const chat = { id: 333, type: 'private' }
   let prompt = 70
   const prompts = []
@@ -117,17 +188,40 @@ test('la question Telegram attend une réponse privée à la demande courante et
     return Response.json({ ok: true, result })
   })
   const q = { label: 'Créneau ?', required: true, options: ['Matin', 'Soir'], selected: [] }
-  const ask = question => askTelegram('123:test', '333', question, 'Stage', new AbortController().signal)
+  const ask = question => askTelegram(token, '333', question, 'Stage', new AbortController().signal)
   assert.equal(await ask(q), 'Soir')
   assert.match(prompts[0], /Créneau \?[\s\S]*2\. Soir/)
   assert.match(prompts[1], /invalide/)
   assert.equal(await ask({ ...q, options: [], required: false }), null)
 })
 
+test('un non écrit en réponse à la proposition ouvre la liste sur Telegram', async t => {
+  const bot = await fixture(t)
+  const first = { id:{ _serialized:'123@g.us' }, name:'Gardes' }
+  const other = { id:{ _serialized:'321@lid' }, name:'Contact' }
+  const prompts = []
+  const chat = { id:333, type:'private' }
+  t.mock.method(globalThis, 'fetch', async (url, {body}) => {
+    if (url.endsWith('/sendMessage')) {
+      prompts.push(JSON.parse(body))
+      return Response.json({ ok:true, result:{message_id:prompts.length} })
+    }
+    const id = prompts.length
+    const result = [{ update_id:id*10, message:{chat, text:['gardes',' NON ','2'][id-1], reply_to_message:{message_id:id}} }]
+    if (id === 2) result.unshift({update_id:19, message:{chat, text:'Oui', reply_to_message:{message_id:1}}})
+    return Response.json({ ok:true, result })
+  })
+  const signal = AbortSignal.timeout(5000)
+  const ask = (question, title) => askTelegram(bot, '333', question, title, signal)
+  assert.equal(await selectWhatsAppChat({getChats:async () => [first, other]}, '', ask, signal, {byName:true}), other)
+  assert.match(prompts[2].text, /2\. Conversation · Contact/)
+})
+
 test('le bouton de classement accepte le choix du compte sur le récapitulatif courant', async t => {
+  const token = await fixture(t)
   const chat = { type: 'private', id: 333 }
   const clicks = (target, choice) => ({
-    callback_query: { id: 'clic', data: 'choice-' + choice, from: { id: 333 }, message: { chat, message_id: target } }
+    update_id:target, callback_query: { id: 'clic', data: 'choice-' + choice, from: { id: 333 }, message: { chat, message_id: target } }
   })
   t.mock.method(globalThis, 'fetch', async (url, request) => {
     if (url.endsWith('/sendMessage')) {
@@ -139,10 +233,11 @@ test('le bouton de classement accepte le choix du compte sur le récapitulatif c
     return Response.json({ ok: true, result })
   })
   const q = { label: 'As-tu un autre pays ?', buttons: ['OK · Ajouter un pays', 'Terminer'], options: [], selected: [], required: true }
-  assert.equal(await askTelegram('123:test', '333', q, 'Cinquième pays enregistré', AbortSignal.timeout(2000)), 'Terminer')
+  assert.equal(await askTelegram(token, '333', q, 'Cinquième pays enregistré', AbortSignal.timeout(2000)), 'Terminer')
 })
 
 test('WhatsApp Web réutilise la session et passe directement au code Telegram quand une liaison est nécessaire', async t => {
+  const token = await fixture(t)
   const prompts = []
   const notices = []
   const chat = { id: 333, type: 'private' }
@@ -183,8 +278,8 @@ test('WhatsApp Web réutilise la session et passe directement au code Telegram q
   const group = id => ({ isGroup: true, name: 'Stages', id: { _serialized: id + '@g.us' } })
   const expected = group('456')
   const signal = new AbortController().signal
-  const ask = (question, title) => askTelegram('123:test', '333', question, title, signal)
-  const notify = text => notifyTelegram('123:test', '333', text)
+  const ask = (question, title) => askTelegram(token, '333', question, title, signal)
+  const notify = text => notifyTelegram(token, '333', text)
   const auth = new PhoneNumberAuth({}, () => askWhatsAppNumber('alice', ask, signal))
   const session = new WhatsAppClient({ authStrategy: auth })
   let needsAuthentication = false
@@ -217,7 +312,7 @@ test('WhatsApp Web réutilise la session et passe directement au code Telegram q
   await notified
   assert.match(notices[0], /ABCD1234[\s\S]*Android[\s\S]*iPhone[\s\S]*Appareils connectés[\s\S]*Connecter plutôt avec un numéro de téléphone/)
   assert.match(prompts[2].text, /Numéro invalide/)
-  assert.equal(await selectWhatsAppGroup(session, '', ask, signal), expected)
-  assert.match(prompts[3].text, /2\. Stages \(456@g.us\)/)
-  assert.equal(await selectWhatsAppGroup(session, '456@g.us', () => assert.fail('Groupe déjà enregistré'), signal), expected)
+  assert.equal(await selectWhatsAppChat(session, '', ask, signal), expected)
+  assert.match(prompts[3].text, /2\. Groupe · Stages \(456@g.us\)/)
+  assert.equal(await selectWhatsAppChat(session, '456@g.us', () => assert.fail('Groupe déjà enregistré'), signal), expected)
 })

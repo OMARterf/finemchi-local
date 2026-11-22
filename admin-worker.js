@@ -1,0 +1,26 @@
+import { runBot } from './bot.js'
+
+const shutdown = new AbortController()
+const stop = () => shutdown.abort()
+process.on('message', message => { if (message === 'stop') stop() })
+process.once('disconnect', stop)
+shutdown.signal.addEventListener('abort', () => {
+  setTimeout(() => process.exit(1), 15000).unref()
+}, { once: true })
+if (!process.connected) stop()
+
+function report(event, value) {
+  if (process.connected) process.send({ event, value }, () => {})
+}
+
+try {
+  await runBot(process.argv.slice(2), { managed: true, signal: shutdown.signal, report })
+} catch (error) {
+  if (!shutdown.signal.aborted) {
+    if (error.cause?.code === 'EADDRINUSE') report('occupied')
+    if (error.whatsAppState) report('whatsAppFailure', error.whatsAppState)
+    process.exitCode = 1
+  }
+} finally {
+  if (process.connected) process.disconnect()
+}

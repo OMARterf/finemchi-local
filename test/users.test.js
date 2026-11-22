@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import puppeteer from 'puppeteer'
@@ -62,6 +62,9 @@ test('la simulation locale répare un ancien groupId puis reprend le même group
   assert.match(next, /Écoute active dans « Stages B »/)
   assert.match(simulate('', '', { TEST_PAIRING: '1' }, 1), /discussion privée Telegram de omar/)
   await writeFile(join(directory, 'users', 'omar', '.sessions', 'telegram-123.txt'), '333')
+  await mkdir(join(directory,'.secrets/bot-123/bindings'), {recursive:true})
+  await writeFile(join(directory,'.secrets/telegram.env'), 'TELEGRAM_BOT_TOKEN=123:test')
+  await writeFile(join(directory,'.secrets/bot-123/bindings/accounts.json'), '{"omar":"333"}')
   const telegramApi = `
     let promptId = 0
     const chat = { type: 'private', id: 333 }
@@ -70,14 +73,14 @@ test('la simulation locale répare un ancien groupId puis reprend le même group
       let result = true
       if (url.endsWith('/sendMessage')) {
         if (body.chat_id !== '333') throw Error('Mauvais destinataire')
-        if (promptId === 2 && !['ABCD1234', 'Android', 'iPhone', 'Appareils connectés', 'saisis le code'].every(part => body.text.includes(part))) {
-          throw Error('Le troisième message doit contenir le code et les instructions ensemble')
+        if (promptId === 3 && !['ABCD1234', 'Android', 'iPhone', 'Appareils connectés', 'saisis le code'].every(part => body.text.includes(part))) {
+          throw Error('Le message du code doit contenir les instructions')
         }
         console.log(body.text)
         result = { message_id: ++promptId }
       } else if (url.endsWith('/getUpdates')) {
         const message = { chat, message_id: promptId }
-        result = promptId === 1
+        result = promptId === 2
           ? [{ update_id: 1, callback_query: { id: 'click', data: 'connect-whatsapp', from: { id: 333 }, message } }]
           : [{ update_id: 2, message: { chat, reply_to_message: message, text: '+212 600000000' } }]
       }
@@ -107,6 +110,7 @@ test('le gestionnaire lance le compte choisi en une seule saisie', async () => {
     const aliceFile = join(await prepareUserDirectory('alice'), 'profile.json')
     await writeFile(aliceFile, '{"alice":true}')
     assert.deepEqual((await menu('1')).account, { user: undefined })
+    assert.deepEqual((await menu('t', '2')).account, { user:'alice', telegram:true })
     const selected = await menu('9', '2')
     assert.match(selected.messages, /Choisis un numéro de la liste/)
     assert.deepEqual(selected.account, { user: 'alice' })
@@ -126,9 +130,20 @@ test('le gestionnaire lance le compte choisi en une seule saisie', async () => {
       assert.ifError(child.error)
       assert.equal(child.status, 1)
       assert.ok(child.stdout.includes('Lancement pour ' + label))
-      // Une entrée redirigée atteint la saisie masquée, qui exige un vrai terminal.
-      assert.match(child.stderr, /Ouvrir un terminal interactif/)
+      assert.match(child.stderr, /\.secrets\/telegram.env/)
     }
+    await mkdir(join(temp, 'users/alice/.sessions'), {recursive:true})
+    await writeFile(join(temp, 'users/alice/.env'), 'TELEGRAM_BOT_TOKEN=222:test\n')
+    await writeFile(join(temp, 'users/alice/.sessions/telegram-222.txt'), '333')
+    await mkdir(join(temp,'.secrets/bot-999/bindings'), {recursive:true})
+    await writeFile(join(temp,'.secrets/telegram.env'), 'TELEGRAM_BOT_TOKEN=999:shared')
+    await writeFile(join(temp,'.secrets/bot-999/bindings/accounts.json'), '{"alice":"333"}')
+    const linked = spawnSync(process.execPath, [manager], {
+      input:'T\n2\n', encoding:'utf8', timeout:10000, env:{...process.env, TELEGRAM_BOT_TOKEN:'111:autre_profil'}
+    })
+    assert.equal(linked.status, 0, linked.stderr)
+    assert.match(linked.stdout, /Discussion Telegram déjà liée/)
+    assert.doesNotMatch(linked.stdout, /Lancement pour|Écoute active/)
   } finally {
     process.chdir(cwd)
     await rm(temp, { recursive: true, force: true })

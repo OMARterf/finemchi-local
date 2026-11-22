@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Comptes · Bureau des stages</title>
+  <link rel="stylesheet" href="/admin.css">
+  <script type="module" src="/admin-ui.js"></script>
+</head>
+<body>
+  <header class="top"><div class="mast"><span class="brand"><i class="mark" aria-hidden="true"></i>Bureau des stages</span><span class="admin">Administration locale</span></div></header>
+  <main>
+    <div class="heading"><h1>Gestion des comptes</h1><span class="sync" id="sync" role="status">Connexion…</span></div>
+    <section class="stats" aria-label="Vue d’ensemble">
+      <div><strong id="total">—</strong><span>Comptes configurés</span></div>
+      <div><strong id="running">—</strong><span>Comptes démarrés</span></div>
+      <div><strong id="attention">—</strong><span>Interventions requises</span></div>
+    </section>
+    <section class="board" aria-labelledby="board-title">
+      <header><h2 id="board-title">Comptes</h2><button id="add" class="action" disabled>Nouveau compte</button></header>
+      <div class="scroll" tabindex="0" aria-label="Liste des comptes">
+        <table><thead><tr><th>Compte</th><th>ID de la discussion WhatsApp</th><th>Envoi</th><th>Remplissage</th><th>État</th><th>Dernière activité</th><th>Action</th></tr></thead><tbody id="rows"></tbody></table>
+      </div>
+    </section>
+    <p id="error" role="alert"></p>
+    <p id="notice" role="status"></p>
+  </main>
+  <dialog id="create" aria-labelledby="create-title">
+    <div class="drawer-head"><span>Gestion des comptes</span><button class="action" id="dismiss">Fermer</button></div>
+    <h2 id="create-title">Nouveau compte</h2>
+    <form id="create-form">
+      <label>Identifiant du compte<input name="id" required pattern="[a-z0-9][a-z0-9_\-]{0,39}" maxlength="40" placeholder="sara"></label>
+      <label>ID de la discussion WhatsApp (facultatif)<input name="groupId" placeholder="123456789@g.us"></label>
+      <small>Au démarrage, choisis le groupe ou la conversation à écouter dans Telegram.</small>
+      <button class="action" type="submit">Créer le compte</button>
+      <p id="create-error" role="alert"></p>
+    </form>
+  </dialog>
+  <dialog id="detail" aria-labelledby="detail-title">
+    <div class="drawer-head"><span>Suivi du compte</span><button id="close">Fermer</button></div>
+    <h2 id="detail-title"></h2>
+    <p id="detail-state"></p>
+    <p id="detail-issue"></p>
+    <p id="invite" hidden>Transmets ce lien privé à l’étudiant pour qu’il appuie sur Démarrer dans Telegram. <a id="invite-url" target="_blank" rel="noreferrer"></a></p>
+    <h3>Journal d’activité</h3>
+    <ol id="timeline"></ol><p id="empty">Les événements apparaîtront au démarrage du compte.</p>
+  </dialog>
+</body>
+</html>
