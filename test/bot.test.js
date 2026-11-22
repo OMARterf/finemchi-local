@@ -399,6 +399,14 @@ const fixture = '<html><meta charset="utf-8"><h1>Stages été</h1><form method="
   item('Période', '<div role="checkbox" data-answer-value="Août" onclick="this.setAttribute(\'aria-checked\',\'true\')">Août</div>') +
   '<button>Envoyer</button></form></html>'
 
+const memberFixture = '<html><meta charset="utf-8"><h1>Stages été</h1><form method="post" action="./formResponse">' +
+  item('Vous êtes :', ['Nouveau membre', 'Ancien membre'].map(status =>
+    '<div role="radio" aria-disabled="true" aria-checked="false" data-value="' + status +
+    '" onclick="if (!this.hasAttribute(\'aria-disabled\')) this.setAttribute(\'aria-checked\',\'true\')">' + status + '</div>'
+  ).join('')) + '<button>Envoyer</button></form>'
+const enableMemberChoices = '<script>setTimeout(() => document.querySelectorAll("[role=radio]").forEach(' +
+  'option => option.removeAttribute("aria-disabled")), 500)</script>'
+
 test('Chrome remplit, simule, confirme et déduplique avec des réponses réseau locales', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'stages-test-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
@@ -406,12 +414,17 @@ test('Chrome remplit, simule, confirme et déduplique avec des réponses réseau
   t.after(() => browser.close())
   const page = await browser.newPage()
   await page.setRequestInterception(true)
+  const membershipUrl = url.replace('/test/', '/membership/')
   let posts = 0
   page.on('request', req => {
     if (req.url() === short)
       return req.respond({ status: 302, headers: { location: url } })
     if (req.url() === url)
       return req.respond({ contentType: 'text/html; charset=utf-8', body: fixture })
+    if (req.url() === membershipUrl)
+      return req.respond({ contentType: 'text/html; charset=utf-8', body: memberFixture + enableMemberChoices + '</html>' })
+    if (req.url() === membershipUrl + '?disabled')
+      return req.respond({ contentType: 'text/html; charset=utf-8', body: memberFixture + '</html>' })
     if (req.url() === url.replace('viewform', 'formResponse') && req.method() === 'POST') {
       posts++
       return req.respond({ contentType: 'text/html', body: '<div class="vHW8K">Confirmation</div>' })
@@ -438,5 +451,10 @@ test('Chrome remplit, simule, confirme et déduplique avec des réponses réseau
   assert.equal(posts, 0)
   assert.match(await run(profile, true), /Réponse confirmée/)
   assert.match(await run(profile, true, link), /déjà traité/)
+  assert.equal(posts, 1)
+  const member = { ...profile, fields: [{ labels: ['Vous êtes'], value: 'Ancien membre' }] }
+  assert.match(await run(member, false, membershipUrl), /Simulation terminée/)
+  assert.equal(await page.$eval('[role=radio][aria-checked=true]', el => el.dataset.value), 'Ancien membre')
+  await assert.rejects(run(member, false, membershipUrl + '?disabled'), /Choix désactivés dans Google Forms · Vous êtes/)
   assert.equal(posts, 1)
 })

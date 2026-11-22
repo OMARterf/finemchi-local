@@ -9,7 +9,7 @@ const formSelector = 'form[action*="/formResponse"]'
 const textSelector = 'textarea, input:not([type]), input[type=text], input[type=email], input[type=number], input[type=tel]'
 
 // Puppeteer exécute cette fonction dans Chrome. Les sélecteurs de Node lui sont passés en arguments.
-function readForm(formSelector, textSelector) {
+function readForm(formSelector, textSelector, waitForOptions = false) {
   const form = document.querySelector(formSelector)
   if (!form) throw Error('Formulaire fermé, inaccessible ou connexion Google nécessaire.')
 
@@ -38,15 +38,18 @@ function readForm(formSelector, textSelector) {
       selector = '[role=radio]'
     }
     const options = new Set()
+    let hasDisabledOptions = false
     for (const element of item.querySelectorAll(selector)) {
       const value = optionValue(element)
-      if (element.getAttribute('aria-disabled') !== 'true' && value && value !== '__other_option__') {
-        options.add(value)
-      }
+      if (!value || value === '__other_option__') continue
+      if (element.getAttribute('aria-disabled') === 'true') hasDisabledOptions = true
+      else options.add(value)
     }
 
     const textFields = item.querySelectorAll(textSelector)
     const isGrid = item.querySelectorAll('[role=radiogroup]').length > 1 || item.querySelector('[role=table], [role=grid]') !== null
+    const optionsDisabled = !isGrid && hasDisabledOptions && options.size === 0
+    if (waitForOptions && optionsDisabled) return null
     let kind = 'unsupported'
     if (!isGrid && options.size > 0) {
       kind = selector === '[role=option]' ? 'dropdown' : 'choice'
@@ -63,7 +66,7 @@ function readForm(formSelector, textSelector) {
         if (value) selected.add(value)
       }
     }
-    questions.push({ label, required, kind, selector, options: Array.from(options), selected: Array.from(selected) })
+    questions.push({ label, required, kind, selector, options: Array.from(options), selected: Array.from(selected), optionsDisabled })
   }
   const title = document.querySelector('[role=heading][aria-level="1"], h1')?.innerText ?? ''
   return { title, questions }
@@ -72,6 +75,7 @@ function readForm(formSelector, textSelector) {
 async function applyAnswer(item, question, answer) {
   if (answer === null) {
     if (question.required || question.selected.length > 0) {
+      if (question.optionsDisabled) throw Error('Choix désactivés dans Google Forms · ' + question.label)
       throw Error('Réponse à préciser dans la fiche : ' + question.label)
     }
     return
@@ -131,7 +135,21 @@ export async function fill(page, profile, ask, deepseek) {
   const respondentUrl = action.replace(/\/formResponse(?=[/?#]|$)/, '/viewform')
   if (formId(respondentUrl) !== id) throw Error('Destination d’envoi différente du formulaire attendu.')
 
-  const before = await page.evaluate(readForm, formSelector, textSelector)
+  let before = await page.evaluate(readForm, formSelector, textSelector)
+  if (before.questions.some(question => question.optionsDisabled)) {
+    // Google Forms peut activer les choix après DOMContentLoaded.
+    const ready = await page.waitForFunction(readForm, { polling: 'mutation', timeout: 3000 }, formSelector, textSelector, true)
+      .catch(error => {
+        if (error.name !== 'TimeoutError') throw error
+        return null
+      })
+    if (ready) {
+      try { before = await ready.jsonValue() }
+      finally { await ready.dispose() }
+    } else {
+      before = await page.evaluate(readForm, formSelector, textSelector)
+    }
+  }
   if (profile.formTitle && normalize(before.title) !== normalize(profile.formTitle)) {
     throw Error('Titre différent du formulaire attendu.')
   }
