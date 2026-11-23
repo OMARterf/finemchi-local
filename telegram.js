@@ -1,6 +1,8 @@
-import { randomBytes } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { createHash, randomBytes } from 'node:crypto'
+import { readFile, mkdir, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { lockAccount } from './account-lock.js'
 import { boundChat, profilesForChat, withInbox } from './telegram-inbox.js'
 
 export const tokenInstructions = 'Renseigne TELEGRAM_BOT_TOKEN dans .secrets/telegram.env à la racine du projet.'
@@ -9,10 +11,12 @@ export async function sharedTelegram(root, user) {
   let contents
   try { contents = await readFile(join(root, '.secrets', 'telegram.env'), 'utf8') }
   catch (error) { if (error.code === 'ENOENT') return; throw error }
-  const token = /^TELEGRAM_BOT_TOKEN=([^\r\n]*)$/m.exec(contents.replace(/^\uFEFF/, ''))?.[1]?.trim()
+  contents = contents.replace(/^\uFEFF/, '')
+  const token = /^TELEGRAM_BOT_TOKEN=([^\r\n]*)$/m.exec(contents)?.[1]?.trim()
+  const masterChatId = /^TELEGRAM_MASTER_CHAT_ID=([1-9]\d{0,15})[ \t]*$/m.exec(contents)?.[1]
   if (!token) return
   if (!/^\d+:[\w-]+$/.test(token)) throw Error(tokenInstructions)
-  return { token, account:user ?? '@main', directory:join(root, '.secrets', 'bot-' + token.split(':')[0]) }
+  return { token, masterChatId, account:user ?? '@main', directory:join(root, '.secrets', 'bot-' + token.split(':')[0]) }
 }
 
 async function callTelegram({ token }, method, parameters, signal) {
@@ -42,6 +46,16 @@ function inbox(bot, key, signal, work) {
   return withInbox(bot, key, (params, abort) => callTelegram(bot, 'getUpdates', params, abort), signal, work)
 }
 
+async function sendTelegramText(bot, chatId, text, signal) {
+  while (text.length > 4096) {
+    const split = text.lastIndexOf('\n', 4095)
+    const end = split > 0 ? split : 4095
+    await callTelegram(bot, 'sendMessage', { chat_id:chatId, text:text.slice(0, end) }, signal)
+    text = text.slice(end).trimStart()
+  }
+  if (text) await callTelegram(bot, 'sendMessage', { chat_id:chatId, text }, signal)
+}
+
 export async function listenForProfileCommands(bot, signal, startProfile) {
   await inbox(bot, 'commands', signal, async next => {
     while (true) {
@@ -63,6 +77,70 @@ export async function listenForProfileCommands(bot, signal, startProfile) {
       }
     }
   })
+}
+
+export async function listenForMasterCommands(bot, signal, getStatuses) {
+  await inbox(bot, 'master-status', signal, async next => {
+    while (true) {
+      for (const { message } of await next()) {
+        const now = Date.now() / 1000
+        if (message?.chat?.type !== 'private' || message.from?.id !== message.chat.id ||
+            !Number.isSafeInteger(message.chat.id) || message.chat.id <= 0 ||
+            !(message.date >= now - 120 && message.date <= now + 120)) continue
+        if (message.text?.trim() === '/monid') {
+          await notifyTelegram(bot, String(message.chat.id), 'Identifiant de cette discussion privée : ' + message.chat.id, signal)
+            .catch(() => signal.throwIfAborted())
+          continue
+        }
+        if (String(message.chat.id) !== bot.masterChatId) continue
+        const command = /^\/etat(?:\s+(@main|[a-z0-9][a-z0-9_-]{0,39}))?$/.exec(message.text?.trim())
+        if (!command) continue
+        let rows
+        try { rows = await getStatuses() }
+        catch {
+          await notifyTelegram(bot, bot.masterChatId, 'État des profils temporairement indisponible.', signal)
+            .catch(() => signal.throwIfAborted())
+          continue
+        }
+        rows = Array.isArray(rows) ? rows.filter(row => row && typeof row.account === 'string' &&
+          typeof row.status === 'string' && (row.details === undefined || typeof row.details === 'string')) : []
+        const selected = command[1] ? rows.filter(row => row.account === command[1]) : rows
+        const text = selected.length
+          ? selected.map(row => [row.account, row.status, row.details].filter(Boolean).join(' · ')).join('\n')
+          : command[1] ? 'Profil inconnu.' : 'Aucun profil.'
+        await sendTelegramText(bot, bot.masterChatId, text, signal).catch(() => signal.throwIfAborted())
+      }
+    }
+  })
+}
+
+export async function notifyTelegramMaster(bot, text, key, signal) {
+  if (!bot?.masterChatId) return
+  const directory = join(bot.directory, 'master-notifications')
+  const file = join(directory, 'sent.json')
+  await mkdir(directory, { recursive:true, mode:0o700 })
+  let release
+  while (!release) {
+    try { release = await lockAccount(directory) }
+    catch (error) {
+      if (error.cause?.code !== 'EADDRINUSE') throw error
+      await delay(50, undefined, { signal })
+    }
+  }
+  try {
+    let state = {}
+    try { state = JSON.parse(await readFile(file, 'utf8')) }
+    catch (error) { if (error.code !== 'ENOENT') throw error }
+    const marker = createHash('sha256').update(bot.masterChatId + '\n' + key + '\n' + text).digest('hex')
+    if (key && state[marker]) return
+    await sendTelegramText(bot, bot.masterChatId, text, signal)
+    if (key) {
+      state[marker] = Date.now()
+      const entries = Object.entries(state).sort((a, b) => a[1] - b[1]).slice(-200)
+      await writeFile(file + '.tmp', JSON.stringify(Object.fromEntries(entries)), { mode:0o600 })
+      await rename(file + '.tmp', file)
+    }
+  } finally { await release() }
 }
 
 export async function linkTelegram(bot, { showLink, signal } = {}) {

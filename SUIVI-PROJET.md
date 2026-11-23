@@ -63,7 +63,16 @@ Le remplissage actuel couvre les formulaires sur **une seule page** avec champs 
 
 ## Pour reprendre le travail
 
+- Pour reprendre le chantier d’écoute continue après un compactage de la conversation, lire le plan ci-dessous.
 - Installer le projet, lier les comptes ou lancer une simulation : [mode d’emploi](README.md).
 - Retrouver les modules et suivre leurs échanges : [schémas Mermaid](ARCHITECTURE.md).
 - Comprendre les fonctions JavaScript à partir d’un exemple : [guide de lecture Python, Java et C++](LIRE-LE-CODE.md).
 - Relancer les vérifications locales : `npm.cmd test`. Les scénarios se trouvent dans le [dossier de tests](test/).
+
+### Plan de reprise de l’écoute continue
+
+Les trois lots ci-dessous sont implémentés sur le projet local. La [configuration de la reprise et du compte maître](README.md#reprendre-lécoute-après-une-coupure) est décrite dans le mode d’emploi. Le déploiement Ubuntu attend l’arrivée du VPS. Le plan a été préparé avec `gpt-6.2-sol` (`high`) puis exécuté par lot avec `gpt-6-luna` (`medium`).
+
+1. **Reprise automatique.** Mémoriser par profil l’activation de la reprise, la discussion et les modes validés après une première mise en écoute. Au redémarrage du tableau de bord, reprendre les profils activés. Enregistrer l’arrêt volontaire avant d’arrêter le processus. Pour une panne récupérable, retenter avec un délai progressif. Pour une session expirée, demander une intervention. Autoriser explicitement la reprise en envoi réel pour chaque profil. Vérifier qu’un profil activé revient en écoute, qu’un arrêt volontaire persiste et que la simulation reste en simulation.
+2. **Compte maître Telegram.** Autoriser localement l’identifiant d’une conversation privée personnelle sur le bot existant, indépendamment des liaisons de profil. Prévoir `/etat` et `/etat <profil>` en lecture seule, ainsi que des alertes dédupliquées pour les arrêts, les pannes persistantes, les interventions et les retours en écoute. Les propriétaires gardent leurs commandes habituelles. Tester le refus des demandes d’état global venant d’autres comptes. Une alerte pendant une panne complète de la machine dépendra d’une surveillance externe.
+3. **Rattrapage des liens.** Enregistrer par profil les liens en attente avant de les ouvrir. Après une coupure imprévue, relire une fenêtre bornée de l’historique de la discussion et signaler toute lacune au compte maître. Après un arrêt volontaire, repartir de l’heure du nouveau démarrage. Dédupliquer les messages reçus en direct et dans l’historique. Conserver les marqueurs d’envoi Google Forms : une tentative dont la confirmation manque reste à vérifier. Tester qu’un lien reçu pendant la coupure puis en direct déclenche un seul envoi sur un formulaire de test.

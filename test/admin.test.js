@@ -13,6 +13,60 @@ import { createAdmin } from '../admin.js'
 import { lockAccount } from '../account-lock.js'
 import { runBot } from '../bot.js'
 
+test('le dashboard supprime un profil confirmé et libère ses liaisons Telegram', { timeout:30000 }, async t => {
+  const root = process.cwd(), temp = await mkdtemp(join(tmpdir(), 'dashboard-suppression-'))
+  const admin = createAdmin()
+  let browser
+  t.after(async () => {
+    await browser?.close()
+    await admin.close()
+    process.chdir(root)
+    await rm(temp, { recursive:true, force:true, maxRetries:5 })
+  })
+  process.chdir(temp)
+  const bindings = '.secrets/bot-123/bindings/accounts.json'
+  await mkdir('.secrets/bot-123/bindings', { recursive:true })
+  await writeFile(bindings, '{"@main":"333","alice":"444","bob":"555"}')
+  await mkdir('users/alice/.sessions', { recursive:true })
+  await mkdir('users/bob', { recursive:true })
+  await writeFile('profile.json', '{}')
+  await writeFile('users/alice/.sessions/session.txt', 'session de test')
+  await writeFile('users/bob/profile.json', '{}')
+  await new Promise(resolve => admin.server.listen(0, '127.0.0.1', resolve))
+  const base = 'http://127.0.0.1:' + admin.server.address().port
+  const removeRequest = (id, origin = base) => fetch(base + '/api/accounts/' + id + '/delete', {
+    method:'POST', headers:{ Origin:origin, 'X-Admin-Action':'1' }
+  })
+  assert.equal((await removeRequest('alice', 'http://example.test')).status, 403)
+  assert.equal((await removeRequest('@main')).status, 400)
+  const release = await lockAccount('users/alice')
+  try { assert.equal((await removeRequest('alice')).status, 409) }
+  finally { await release() }
+
+  browser = await puppeteer.launch({ channel:'chrome', headless:true })
+  const page = await browser.newPage()
+  await page.goto(base)
+  const remove = '[aria-label="Supprimer · alice"]'
+  await page.waitForSelector(remove + ':enabled')
+  assert.equal(await page.$('[aria-label="Supprimer · Compte principal"]'), null)
+  async function respond(accept) {
+    const handled = new Promise(resolve => page.once('dialog', dialog => {
+      resolve((accept ? dialog.accept() : dialog.dismiss()).then(() => dialog.message()))
+    }))
+    const [message] = await Promise.all([handled, page.click(remove)])
+    assert.match(message, /alice.*[\s\S]*liaison Telegram/)
+  }
+  await respond(false)
+  await access('users/alice/.sessions/session.txt')
+  await respond(true)
+  await page.waitForSelector(remove, { hidden:true })
+  assert.match(await page.$eval('#notice', note => note.textContent), /alice supprimé/)
+  assert.deepEqual(await readdir('users'), ['bob'])
+  assert.deepEqual(JSON.parse(await readFile(bindings, 'utf8')), { '@main':'333', bob:'555' })
+  await access('profile.json')
+  await access('users/bob/profile.json')
+})
+
 test('le worker personnel remet le code au chat propriétaire puis actualise le dashboard', async t => {
   const root = process.cwd(), temp = await mkdtemp(join(tmpdir(), 'dashboard-perso-'))
   const stop = new AbortController()
@@ -283,6 +337,9 @@ test('dashboard : comptes isolés, création, liaison et quatre modes de lanceme
       return nativeFetch(url, opts)
     })
     const accounts = async () => (await fetch(base + '/api/accounts')).json()
+    const configure = (id, data) => fetch(base + '/api/accounts/' + id + '/configure', {
+      method:'POST', headers:{ Origin:base, 'X-Admin-Action':'1', 'Content-Type':'application/json' }, body:JSON.stringify(data)
+    })
     const start = (id, origin = base) => fetch(base + '/api/accounts/' + id + '/start', {
       method:'POST', headers:{ Origin:origin, 'X-Admin-Action':'1' }
     })
@@ -295,6 +352,7 @@ test('dashboard : comptes isolés, création, liaison et quatre modes de lanceme
     } finally {
       await release()
     }
+    assert.equal((await configure('alice', {enabled:true, allowReal:false})).status, 202)
     browser = await puppeteer.launch({ channel:'chrome', headless:true })
     const page = await browser.newPage()
     await page.goto(base)
@@ -302,6 +360,9 @@ test('dashboard : comptes isolés, création, liaison et quatre modes de lanceme
     await page.click('[aria-label="Démarrer · alice"]')
     await page.waitForFunction(() => document.querySelector('#rows').textContent.includes('Simulation terminée') &&
       document.querySelector('#rows').textContent.includes('Réponse attendue sur Telegram'))
+    const intendedAlice = (await accounts()).find(account => account.id === 'alice')
+    assert.equal(intendedAlice.resumeEnabled, true)
+    assert.equal(intendedAlice.intended, true)
     assert.equal((await start('alice')).status, 409)
     assert.throws(() => execFileSync(process.execPath, [
       fileURLToPath(new URL('../bot.js', import.meta.url)), '--user', 'alice'
@@ -334,6 +395,7 @@ test('dashboard : comptes isolés, création, liaison et quatre modes de lanceme
     await page.click('[aria-label="Arrêter · vide"]')
     await page.click('[aria-label="Arrêter · alice"]')
     await page.waitForFunction(() => document.querySelector('#running').textContent === '1')
+    assert.equal((await accounts()).find(account => account.id === 'alice').intended, false)
     await page.exposeFunction('endNoticeCount', () => endingNotices.length)
     await page.waitForFunction(() => window.endNoticeCount().then(count => count === 2), { polling:100 })
     assert.deepEqual(endingNotices.slice().sort((a, b) => a.chat_id.localeCompare(b.chat_id)), [
@@ -394,6 +456,7 @@ test('dashboard : comptes isolés, création, liaison et quatre modes de lanceme
     assert.doesNotMatch(JSON.stringify(incident), /Détail privé/)
 
     const mainRow = '#rows tr:first-child'
+    assert.equal((await configure('@main', {enabled:false, allowReal:true})).status, 202)
     for (const [mode, filling] of [['simulation','auto'], ['real','manual'], ['real','auto']]) {
       await page.click('[aria-label="Arrêter · Compte principal"]')
       await page.waitForSelector('[aria-label="Démarrer · Compte principal"]:enabled')
@@ -411,6 +474,7 @@ test('dashboard : comptes isolés, création, liaison et quatre modes de lanceme
     }
     assert.equal(await readFile('posts.txt', 'utf8'), 'POST\nPOST\n')
     await page.select('[aria-label="Envoi · alice"]', 'real')
+    await configure('alice', {enabled:false, allowReal:true})
     await writeFile('users/alice/filling.txt', 'auto')
     await page.click('[aria-label="Démarrer en réel · alice"]')
     await page.waitForFunction(() => document.querySelector('#rows').textContent.includes('Formulaire interrompu'))

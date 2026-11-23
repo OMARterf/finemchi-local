@@ -3,8 +3,8 @@ import assert from 'node:assert/strict'
 import whatsapp from 'whatsapp-web.js'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { askTelegram, linkTelegram, listenForProfileCommands, notifyTelegram, sharedTelegram, telegramChat } from '../telegram.js'
+import { dirname, join } from 'node:path'
+import { askTelegram, linkTelegram, listenForMasterCommands, listenForProfileCommands, notifyTelegram, notifyTelegramMaster, sharedTelegram, telegramChat } from '../telegram.js'
 import { boundChat } from '../telegram-inbox.js'
 import { validate } from '../profile.js'
 import { linksFromMessage } from '../messages.js'
@@ -98,6 +98,71 @@ test('lie uniquement le chat privé avec le code local puis lui adresse une aler
   assert.equal(chat, '333')
   await notifyTelegram(token, chat)
   assert.deepEqual(alertes, [{ chat_id: '333', text: 'Nouveau formulaire Google détecté sur WhatsApp.' }])
+})
+
+test('le compte maître reçoit seulement les états récents de son chat privé et déduplique les alertes', async t => {
+  const bot = await fixture(t)
+  const root = dirname(dirname(bot.directory))
+  await writeFile(join(root, '.secrets/telegram.env'), 'TELEGRAM_BOT_TOKEN=123:test\r\nTELEGRAM_MASTER_CHAT_ID=777\r\n')
+  const master = await sharedTelegram(root, 'alice')
+  assert.equal(master.masterChatId, '777')
+  const date = Math.floor(Date.now() / 1000)
+  const msg = (chat, from, text, id, offset = 0, type = 'private') => ({
+    update_id: id,
+    message: { chat:{ id:chat, type }, from:{ id:from }, date:date + offset, text }
+  })
+  const updates = [
+    msg(777, 778, '/etat', 1), msg(778, 778, '/etat', 2), msg(777, 777, '/etat', 3, -121),
+    msg(777, 777, '/etat', 4), msg(777, 777, '/etat alice', 5), msg(777, 777, '/etat inconnu', 6),
+    msg(778, 778, '/monid', 7), msg(777, 777, '/etat', 8, 121),
+    msg(777, 777, '/etat', 9, 0, 'group')
+  ]
+  const replies = []
+  t.mock.method(globalThis, 'fetch', async (url, { body }) => {
+    if (url.endsWith('/sendMessage')) {
+      replies.push(JSON.parse(body))
+      return Response.json({ ok:true, result:{} })
+    }
+    if (updates.length) return Response.json({ ok:true, result:updates.splice(0) })
+    stop.abort()
+    return Response.json({ ok:true, result:[] })
+  })
+  const stop = new AbortController()
+  await assert.rejects(listenForMasterCommands(master, stop.signal, async () =>
+    [{ account:'alice', status:'Écoute active', details:'Simulation' }]), { name:'AbortError' })
+  assert.equal(replies.length, 4)
+  assert.equal(replies[0].chat_id, '777')
+  assert.match(replies[0].text, /alice · Écoute active · Simulation/)
+  assert.match(replies[1].text, /alice · Écoute active/)
+  assert.equal(replies[2].text, 'Profil inconnu.')
+  assert.equal(replies[3].text, 'Identifiant de cette discussion privée : 778')
+
+  const sent = []
+  t.mock.method(globalThis, 'fetch', async (url, { body }) => {
+    sent.push(JSON.parse(body))
+    return Response.json({ ok:true, result:{} })
+  })
+  await notifyTelegramMaster(master, 'Profil alice interrompu.', 'alice:incident-1')
+  await notifyTelegramMaster(master, 'Profil alice interrompu.', 'alice:incident-1')
+  assert.equal(sent.length, 1)
+})
+
+test('le bot donne son identifiant privé à l’opérateur avant la configuration du compte maître', async t => {
+  const bot = await fixture(t)
+  const stop = new AbortController()
+  const replies = []
+  const chat = { id:777, type:'private' }
+  const updates = ['/monid', '/etat'].map((text, update_id) => ({
+    update_id, message: { chat, text, from:{ id:chat.id }, date:Math.floor(Date.now() / 1000) }
+  }))
+  t.mock.method(globalThis, 'fetch', async (url, { body }) => {
+    if (url.endsWith('/sendMessage')) replies.push(JSON.parse(body))
+    else if (updates.length) return Response.json({ ok:true, result:updates.splice(0) })
+    else stop.abort()
+    return Response.json({ ok:true, result:[] })
+  })
+  await assert.rejects(listenForMasterCommands(bot, stop.signal, () => assert.fail('Demande d’état non autorisée')), { name:'AbortError' })
+  assert.deepEqual(replies, [{ chat_id:'777', text:'Identifiant de cette discussion privée : 777' }])
 })
 
 test('un lot simultané est distribué aux bons comptes avec un seul lecteur', async t => {

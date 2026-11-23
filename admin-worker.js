@@ -14,8 +14,11 @@ function report(event, value) {
 }
 
 try {
+  const dashboard = process.env.BOT_DASHBOARD_RUN
+  delete process.env.BOT_DASHBOARD_RUN
   await runBot(process.argv.slice(2), {
     signal: shutdown.signal, report, showTelegramLink: url => report('telegramLink', url),
+    dashboard: dashboard ? JSON.parse(dashboard) : undefined,
     showWhatsApp: process.platform === 'win32' && process.env.WHATSAPP_HEADLESS !== '1'
   })
 } catch (error) {

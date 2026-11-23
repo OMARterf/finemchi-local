@@ -226,7 +226,8 @@ export async function processForm(page, url, profile, { submit, directory, ask, 
     const saved = await readFile(marker, 'utf8')
     let confirmed = false
     try { confirmed = JSON.parse(saved)?.status === 'confirmé' } catch {}
-    report(confirmed ? 'reserved' : 'uncertain')
+    if (confirmed) report('reserved')
+    else report('uncertain', filename)
     return confirmed ? 'Formulaire déjà envoyé. Google Forms a confirmé l’envoi précédent.' :
       'Envoi précédent à vérifier.\n\nVérifie dans Google Forms si la réponse a été enregistrée avant de réessayer.'
   } catch (error) {
@@ -247,7 +248,7 @@ export async function processForm(page, url, profile, { submit, directory, ask, 
     await writeFile(marker, JSON.stringify(pending), { flag: 'wx' })
   } catch (error) {
     if (error.code === 'EEXIST') {
-      report('reserved')
+      report('uncertain', filename)
       return 'Une tentative d’envoi existe déjà pour ce formulaire.\n\nVérifie dans Google Forms si la réponse a été enregistrée avant de réessayer.'
     }
     throw error
@@ -257,7 +258,7 @@ export async function processForm(page, url, profile, { submit, directory, ask, 
     await button.click()
     await page.waitForFunction(showsConfirmation, { timeout: 15000, polling: 'mutation' }, formSelector)
   } catch {
-    report('uncertain')
+    report('uncertain', filename)
     throw new FormError('La confirmation de Google Forms n’a pas été reçue. Vérifie si la réponse a été enregistrée avant de réessayer.')
   }
   const confirmed = { status: 'confirmé', at: new Date() }

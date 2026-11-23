@@ -1,12 +1,16 @@
 import { fork } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import { lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { listUsers, validUserId } from './users.js'
 import { isChatId, validate } from './profile.js'
-import { sharedTelegram, tokenInstructions, listenForProfileCommands, telegramChat, notifyTelegram } from './telegram.js'
-import { accountInUse } from './account-lock.js'
+import { sharedTelegram, tokenInstructions, listenForMasterCommands, listenForProfileCommands, telegramChat, notifyTelegram, notifyTelegramMaster } from './telegram.js'
+import { masterAlerts } from './master-alerts.js'
+import { accountInUse, lockAccount } from './account-lock.js'
+import { removeTelegramBindings } from './telegram-inbox.js'
+import { readDashboardState, writeDashboardState } from './dashboard-state.js'
 
 const events = {
   starting: 'Démarrage demandé', connecting: 'Connexion en cours', pairing: 'Numéro WhatsApp demandé sur Telegram',
@@ -22,7 +26,9 @@ const events = {
   reserved: 'Envoi déjà réservé ou traité', uncertain: 'Envoi à vérifier dans Google',
   formError: 'Formulaire interrompu · vérifier Chrome', setup: tokenInstructions,
   occupied: 'Compte déjà ouvert ailleurs', stopping: 'Arrêt demandé', stopped: 'Arrêté',
-  failed: 'Démarrage ou connexion interrompus · vérifier le profil et les connexions'
+  failed: 'Démarrage ou connexion interrompus · vérifier le profil et les connexions',
+  retrying: 'Reprise automatique', intervention: 'Intervention requise', historyGap: 'Historique à vérifier',
+  submissionUncertain: 'Envoi à vérifier dans Google'
 }
 
 const whatsAppFailures = new Map([
@@ -36,13 +42,15 @@ const whatsAppFailures = new Map([
   ['startupIncomplete', 'WhatsApp Web n’a pas terminé l’initialisation de l’écoute après un nouvel essai.']
 ])
 
+const fillingLabel = mode => mode === 'manual' ? 'Manuel' : 'Automatique (IA)'
+
 function record(run, event, value) {
   if (!Object.hasOwn(events, event)) return
   let label = events[event]
   if (event === 'whatsAppFailure') label = whatsAppFailures.get(value) ?? label
   if (event === 'fillingSelected') {
     if (value !== 'auto' && value !== 'manual') return
-    run.filling = value === 'auto' ? 'Automatique (IA)' : 'Manuel'
+    run.filling = fillingLabel(value)
     label += ' · ' + run.filling
   }
   run.history.push({ label: event === 'starting' ? [label, run.mode].join(' · ') : label, at: Date.now() })
@@ -68,7 +76,7 @@ function record(run, event, value) {
       break
     case 'opened': run.form = label; break
     case 'simulated': case 'confirmed': case 'reserved': run.form = ''; break
-    case 'setup': case 'uncertain': case 'formError': case 'failed': case 'occupied':
+    case 'setup': case 'uncertain': case 'submissionUncertain': case 'formError': case 'failed': case 'occupied': case 'intervention':
       if (event === 'uncertain' || !run.issue) run.issue = label
       run.form = ''
       break
@@ -119,18 +127,49 @@ async function createAccount({ id, groupId = '' }) {
   }
 }
 
-export function createAdmin() {
+export function createAdmin({ onLifecycle = () => {}, forkWorker = fork, telegramForProfile = sharedTelegram } = {}) {
   const runs = new Map()
+  const deleting = new Set()
+  const operations = new Map()
   const endingNotices = new Set()
   let closing = false
   let configuring = false
   const commandListener = new AbortController()
+  const master = masterAlerts(async (text, key) =>
+    notifyTelegramMaster(await sharedTelegram(process.cwd()), text, key, AbortSignal.timeout(15000)))
   const ids = async () => ['@main', ...await listUsers()]
   const directory = id => id === '@main' ? '.' : join('users', id)
+  async function serialize(id, operation) {
+    const previous = operations.get(id) ?? Promise.resolve()
+    const current = previous.then(operation, operation)
+    const settled = current.catch(() => {})
+    operations.set(id, settled)
+    try { return await current }
+    finally { if (operations.get(id) === settled) operations.delete(id) }
+  }
+  function lifecycle(id, run, event, extra = {}) {
+    const update = { id, period:run.period, event, at:Date.now(), mode:run.mode, groupId:run.group, issue:run.issue, ...extra }
+    master.report(update)
+    try { onLifecycle(update) }
+    catch (error) { console.error('Événement de suivi non transmis · ' + id, error) }
+  }
+  async function saveRun(id, run) {
+    if (run.stopping || !run.child || !run.listening || !isChatId(run.group) ||
+        !['Automatique (IA)', 'Manuel'].includes(run.filling)) return
+    const state = await readDashboardState(directory(id))
+    await writeDashboardState(directory(id), { ...state,
+      intended:state.enabled && (run.mode !== 'Envoi réel' || state.allowReal || (state.intended && state.period === run.period)),
+      mode:run.mode === 'Envoi réel' ? 'real' : 'simulation', filling:run.filling === 'Manuel' ? 'manual' : 'auto',
+      groupId:run.group, period:run.period, startedAt:run.startedAt })
+  }
 
   async function snapshot(id) {
     const run = runs.get(id)
-    const external = !run?.child && await accountInUse(directory(id))
+    const external = !run?.child && await accountInUse(directory(id)).catch(error => {
+      if (error.code !== 'ENOENT') throw error
+      return null
+    })
+    if (external === null) return null
     let group = run?.group
     if (!group) {
       try {
@@ -138,32 +177,50 @@ export function createAdmin() {
         group = isChatId(profile.groupId) ? profile.groupId : ''
       } catch { /* Le compte peut encore nécessiter sa première configuration. */ }
     }
-    const active = Boolean(run?.child)
+    const active = Boolean(run?.child || run?.retrying)
+    const saved = await readDashboardState(directory(id)).catch(() => ({ enabled:false, intended:false, allowReal:false }))
     let state = 'Arrêté'
     if (external) state = 'Ouvert ailleurs'
     else if (run?.stopping && active) state = 'Arrêt en cours'
-    else if (active) state = run.waits ? events.waiting : run.form || (run.issue ? 'Intervention requise' : run.connection)
+    else if (active) state = run.retrying ? events.retrying : run.waits ? events.waiting : run.form || (run.issue ? 'Intervention requise' : run.connection)
     else if (run?.issue) state = 'Intervention requise'
     return { id, name: id === '@main' ? 'Compte principal' : id, state, group,
       active, external, connection: active ? run.connection : '', stopping: active && run.stopping, issue: run?.issue || '',
       mode: active ? run.mode : external ? 'Externe' : '—', filling: active ? run.filling : '',
+      resumeEnabled:saved.enabled, intended:saved.intended, allowReal:saved.allowReal,
+      retry:run?.retrying ? { attempt:run.retryAttempt, nextAt:run.retryAt } : null,
       link: active && !run.stopping ? run.link : '', history: run?.history ?? [] }
   }
 
-  async function start(id, mode) {
-    if (await accountInUse(directory(id))) return false
+  async function start(id, mode, resumeState) {
+    if (deleting.has(id)) return false
+    if (await accountInUse(directory(id)).catch(error => {
+      if (error.code !== 'ENOENT') throw error
+      return true
+    })) return false
     const prior = runs.get(id)
-    if (prior?.child || closing) return false
-    const run = { history: prior?.history ?? [], waits: 0, group: '', stopping: false,
-      mode: mode === 'real' ? 'Envoi réel' : 'Simulation', filling: 'À choisir sur Telegram' }
+    if (prior?.child || prior?.retrying || deleting.has(id) || closing) return false
+    const resuming = Boolean(resumeState)
+    if (!resuming) {
+      const state = await readDashboardState(directory(id))
+      if (state.intended) await writeDashboardState(directory(id), { ...state, intended:false })
+      if (closing || deleting.has(id)) return false
+    }
+    const run = { history: prior?.history ?? [], waits: 0, group: resumeState?.groupId ?? '', stopping: false,
+      mode: mode === 'real' ? 'Envoi réel' : 'Simulation',
+      filling: resuming ? fillingLabel(resumeState.filling) : 'À choisir sur Telegram',
+      period:resumeState?.period || randomUUID(), startedAt:resumeState?.startedAt || Date.now(), retryAttempt:resumeState?.attempt || 0 }
     const log = message => console.log('[%s] [%s] %s', new Date().toISOString(), id, message)
     log('Démarrage · ' + run.mode)
     record(run, 'starting')
-    const args = ['--remote', '--choose-filling']
+    lifecycle(id, run, 'starting')
+    const args = ['--remote', ...(!resuming ? ['--choose-filling'] : run.filling === 'Manuel' ? ['--manual'] : [])]
     if (id !== '@main') args.push('--user', id)
     if (mode === 'real') args.push('--submit')
-    const child = fork(new URL('./admin-worker.js', import.meta.url), args, {
-      stdio: ['ignore', 'ignore', 'ignore', 'ipc'], windowsHide: true
+    const dashboardRun = { period:run.period, startedAt:run.startedAt, resume:resuming, ...(resuming && { groupId:run.group }) }
+    const child = forkWorker(new URL('./admin-worker.js', import.meta.url), args, {
+      stdio: ['ignore', 'ignore', 'ignore', 'ipc'], windowsHide: true,
+      env:{ ...process.env, BOT_DASHBOARD_RUN:JSON.stringify(dashboardRun) }
     })
     run.child = child
     runs.set(id, run)
@@ -173,43 +230,165 @@ export function createAdmin() {
         return
       }
       record(run, event, value)
-      if (event === 'occupied') run.occupied = true
+      if (event === 'intervention') {
+        run.intervention = true
+        run.issue = typeof value === 'string' ? value : 'Intervention requise.'
+      }
+      if (event === 'listening') {
+        run.issue = ''
+        run.intervention = false
+        run.listening = true
+        run.listeningAt = Date.now()
+        void serialize(id, () => saveRun(id, run)).catch(() => {})
+        lifecycle(id, run, 'listening')
+      }
+      if (event === 'historyGap') lifecycle(id, run, event, {
+        key:value?.checkpoint ?? (value?.previousPending ? 'pending-journal' : 'history'), detail:value
+      })
+      if (event === 'uncertain' || event === 'submissionUncertain') lifecycle(id, run, 'submissionUncertain', { key:value })
+      if (event === 'intervention') lifecycle(id, run, 'intervention')
       if (event === 'sessionEndNotified') run.endNotified = true
-      if (['connecting', 'pairing', 'codeSent', 'telegramLink', 'telegramReady', 'startupNoticeFailed', 'listening',
+      if (['connecting', 'pairing', 'codeSent', 'telegramLink', 'telegramReady', 'startupNoticeFailed', 'listening', 'historyGap', 'submissionUncertain',
         'reconnecting', 'occupied', 'setup'].includes(event)) log(events[event])
-      if (event === 'whatsAppFailure') log(whatsAppFailures.get(value) ?? events.whatsAppFailure)
+      if (event === 'whatsAppFailure') {
+        log(whatsAppFailures.get(value) ?? events.whatsAppFailure)
+        if (value === 'startupIncomplete') run.issue = ''
+        else { run.intervention = true; run.issue = whatsAppFailures.get(value) ?? events.whatsAppFailure; lifecycle(id, run, 'intervention') }
+      }
     })
     child.on('error', () => {
       log('Échec du lancement du processus.')
       record(run, 'failed')
     })
     child.once('close', (code, signal) => {
-      log('Processus terminé · ' + (signal ?? 'code ' + code))
-      run.child = null
-      const stopped = code === 0 || run.stopping
-      if (stopped) record(run, 'stopped')
-      else if (!run.issue) record(run, 'failed')
-      if (!child.pid || run.occupied || run.endNotified) return
-      const profile = id === '@main' ? 'Compte principal' : id
-      const text = stopped ? 'Bot arrêté · ' + profile + '\n\nLa surveillance WhatsApp est arrêtée.' :
-        'Session interrompue · ' + profile + '\n\nConsulte le tableau de bord pour voir l’état du profil.'
-      const notice = sharedTelegram(process.cwd(), id).then(async bot => {
-        if (!bot) return
-        const chatId = await telegramChat(bot)
-        if (chatId) await notifyTelegram(bot, chatId, text)
-      }).catch(() => log('Notification de fin non envoyée. Vérifie la liaison Telegram du profil.'))
-      endingNotices.add(notice)
-      void notice.finally(() => endingNotices.delete(notice))
+      void serialize(id, async () => {
+        log('Processus terminé · ' + (signal ?? 'code ' + code))
+        run.child = null
+        const stopped = run.stopping
+        if (stopped) record(run, 'stopped')
+        if (!stopped && !closing) {
+          const state = await readDashboardState(directory(id)).catch(() => null)
+          if (run.intervention) lifecycle(id, run, 'intervention')
+          else if (state?.enabled && state.intended) {
+            const stable = run.listeningAt && Date.now() - run.listeningAt >= 30000
+            scheduleResume(id, state, stable ? 1 : run.retryAttempt + 1)
+          }
+          else {
+            run.issue ||= 'Le processus s’est arrêté. Démarre le profil ou active sa reprise automatique.'
+            lifecycle(id, run, 'intervention')
+          }
+        }
+        if (closing || run.endNotified || run.retrying) return
+        const profile = id === '@main' ? 'Compte principal' : id
+        const notice = sharedTelegram(process.cwd(), id).then(async bot => {
+          if (!bot) return
+          const chatId = await telegramChat(bot)
+          if (chatId) await notifyTelegram(bot, chatId, stopped
+            ? 'Bot arrêté · ' + profile + '\n\nLa surveillance WhatsApp est arrêtée.'
+            : 'Session interrompue · ' + profile + '\n\nConsulte le tableau de bord pour voir l’état du profil.')
+        }).catch(() => log('Notification de fin non envoyée. Vérifie la liaison Telegram du profil.'))
+        endingNotices.add(notice)
+        void notice.finally(() => endingNotices.delete(notice))
+      }).catch(() => {})
     })
+    run.finished = new Promise(resolve => child.once('close', resolve))
     return true
   }
 
-  function stop(run) {
-    if (!run?.child || run.stopping) return false
+  function cancelRetry(run) {
+    clearTimeout(run.retryTimer)
+    run.retryTimer = undefined
+    run.retrying = false
+  }
+
+  async function stop(id, { clearIntent = true } = {}) {
+    const run = runs.get(id)
+    if ((!run?.child && !run?.retrying) || run.stopping) return false
+    if (clearIntent) {
+      const state = await readDashboardState(directory(id))
+      await writeDashboardState(directory(id), { ...state, intended:false })
+      lifecycle(id, run, 'stopped')
+    }
     run.stopping = true
-    record(run, 'stopping')
-    if (run.child.connected) run.child.send('stop', () => {})
+    cancelRetry(run)
+    record(run, run.child ? 'stopping' : 'stopped')
+    if (run.child?.connected) run.child.send('stop', () => {})
     return true
+  }
+
+  function savedRun(id, state) {
+    if (!runs.has(id)) {
+      runs.set(id, { history:[], waits:0, group:state.groupId, mode:state.mode === 'real' ? 'Envoi réel' : 'Simulation',
+        filling:fillingLabel(state.filling), period:state.period, startedAt:state.startedAt })
+    }
+    return runs.get(id)
+  }
+
+  function markIntervention(id, run, issue) {
+    run.intervention = true
+    run.issue = issue
+    record(run, 'intervention')
+    lifecycle(id, run, 'intervention')
+  }
+
+  function scheduleResume(id, state, attempt = 1) {
+    const run = savedRun(id, state)
+    if (attempt > 5) {
+      cancelRetry(run)
+      markIntervention(id, run, 'Reprise interrompue après plusieurs tentatives. Vérifie WhatsApp et le profil.')
+      return
+    }
+    run.retrying = true
+    run.retryAttempt = attempt
+    const delay = 1000 * 2 ** (attempt - 1)
+    run.retryAt = Date.now() + delay
+    record(run, 'retrying')
+    lifecycle(id, run, 'retrying', { attempt, nextAt:run.retryAt })
+    run.retryTimer = setTimeout(() => {
+      void serialize(id, async () => {
+        if (!run.retrying || runs.get(id) !== run) return
+        cancelRetry(run)
+        const latest = await readDashboardState(directory(id)).catch(() => null)
+        if (!latest?.enabled || !latest.intended || run.stopping || closing) return
+        if (latest.mode === 'real' && !latest.allowReal) {
+          markIntervention(id, run, 'Autorisation de reprise en envoi réel désactivée.')
+          return
+        }
+        if (!await start(id, latest.mode, { ...latest, attempt })) scheduleResume(id, latest, attempt + 1)
+      }).catch(() => markIntervention(id, run, 'Impossible de reprendre le profil. Vérifie les fichiers locaux.'))
+    }, delay)
+  }
+
+  async function deleteAccount(id) {
+    if (!validUserId(id)) throw problem(400, 'Le compte principal ne peut pas être supprimé.')
+    if (runs.get(id)?.child || runs.get(id)?.retrying || deleting.has(id)) throw problem(409, 'Arrête ce compte avant de le supprimer.')
+    deleting.add(id)
+    let release
+    const users = resolve('users')
+    const target = join(users, id)
+    const staged = join(users, '.suppression-' + randomUUID())
+    try {
+      if (!(await lstat(users)).isDirectory() || !(await lstat(target)).isDirectory()) {
+        throw problem(404, 'Compte introuvable.')
+      }
+      try { release = await lockAccount(target) }
+      catch (error) {
+        if (error.cause?.code === 'EADDRINUSE') throw problem(409, 'Arrête ce compte dans son autre fenêtre avant de le supprimer.')
+        throw error
+      }
+      await rename(target, staged)
+      try { await removeTelegramBindings(process.cwd(), id) }
+      catch (error) {
+        await rename(staged, target)
+        throw error
+      }
+      runs.delete(id)
+      try { await rm(staged, { recursive:true, maxRetries:5 }) }
+      catch { throw problem(500, 'Compte retiré. Certains fichiers restent dans ' + staged + '.') }
+    } finally {
+      if (release) await release()
+      deleting.delete(id)
+    }
   }
 
   const server = createServer(async (req, res) => {
@@ -226,59 +405,122 @@ export function createAdmin() {
         const [name, type] = assets.get(req.url)
         return reply(200, await readFile(new URL('./admin/' + name, import.meta.url)), type)
       }
-      if (req.method === 'GET' && req.url === '/api/accounts') return reply(200, await Promise.all((await ids()).map(snapshot)))
-      const match = /^\/api\/accounts\/(@main|[a-z0-9_-]+)\/(start|stop)$/.exec(req.url)
+      if (req.method === 'GET' && req.url === '/api/accounts') {
+        const accounts = await Promise.all((await ids()).map(snapshot))
+        return reply(200, accounts.filter(Boolean))
+      }
+      const match = /^\/api\/accounts\/(@main|[a-z0-9_-]+)\/(start|stop|delete|configure)$/.exec(req.url)
       if (req.method !== 'POST' || (!match && req.url !== '/api/accounts')) return reply(404, 'Commande inconnue.')
       if (req.headers.origin !== 'http://' + host || req.headers['x-admin-action'] !== '1') return reply(403, 'Origine refusée.')
       const data = await parameters(req)
       if (!match) {
-        if (configuring) return reply(409, 'Une création est déjà en cours.')
+        if (configuring || deleting.has(data.id)) return reply(409, 'Une modification est déjà en cours.')
         configuring = true
         try { await createAccount(data) } finally { configuring = false }
         return reply(201, true)
       }
       const [, id, action] = match
       if (!(await ids()).includes(id)) return reply(404, 'Compte introuvable.')
+      if (action === 'delete') {
+        await deleteAccount(id)
+        return reply(200, true)
+      }
       if (action === 'start') {
         const { mode = 'simulation' } = data
         if (!['simulation', 'real'].includes(mode)) return reply(400, 'Mode de lancement invalide.')
         let bot
-        try { bot = await sharedTelegram(process.cwd(), id) } catch { return reply(400, tokenInstructions) }
+        try { bot = await telegramForProfile(process.cwd(), id) } catch { return reply(400, tokenInstructions) }
         if (!bot) return reply(400, tokenInstructions)
-        if (!(await start(id, mode))) return reply(409, 'Ce compte est déjà occupé.')
-      } else if (!stop(runs.get(id))) return reply(409, 'Aucun compte à arrêter ici.')
+        if (!(await serialize(id, () => start(id, mode)))) return reply(409, 'Ce compte est déjà occupé.')
+      } else if (action === 'configure') {
+        if (typeof data.enabled !== 'boolean' || typeof data.allowReal !== 'boolean') return reply(400, 'Réglages invalides.')
+        await serialize(id, async () => {
+          const state = await readDashboardState(directory(id))
+          const run = runs.get(id)
+          const ready = run?.child && run.listening && !run.stopping && isChatId(run.group) &&
+            ['Automatique (IA)', 'Manuel'].includes(run.filling)
+          const intended = data.enabled && (state.intended || (ready && (run.mode !== 'Envoi réel' || data.allowReal)))
+          await writeDashboardState(directory(id), { ...state, enabled:data.enabled, allowReal:data.allowReal,
+            ...(ready && { mode:run.mode === 'Envoi réel' ? 'real' : 'simulation',
+              filling:run.filling === 'Manuel' ? 'manual' : 'auto', groupId:run.group,
+              period:run.period, startedAt:run.startedAt }), intended:Boolean(intended) })
+          if (!data.enabled && run?.retrying) cancelRetry(run)
+        })
+      } else if (!await serialize(id, () => stop(id))) return reply(409, 'Aucun compte à arrêter ici.')
       reply(202, true)
     } catch (error) {
       reply(error.status || 500, error.status ? error.message : 'Impossible de lire les comptes ou de lancer la commande.')
     }
   })
-  let commands
+  let commands, startup, closed
   async function acceptCommands() {
     try {
       const bot = await sharedTelegram(process.cwd())
       if (!bot) return
-      await listenForProfileCommands(bot, commandListener.signal, async id => {
+      const owners = listenForProfileCommands(bot, commandListener.signal, async id => {
         if (!(await ids()).includes(id)) {
           return 'Associe d’abord ton profil à cette discussion depuis le tableau de bord.'
         }
-        if (!(await start(id, 'simulation'))) return 'Le bot est déjà démarré pour ce profil.'
+        if (!(await serialize(id, () => start(id, 'simulation')))) return 'Le bot est déjà démarré pour ce profil.'
       })
+      const supervisor = listenForMasterCommands(bot, commandListener.signal, async () => {
+        const states = await Promise.all((await ids()).map(async id => {
+          const account = await snapshot(id).catch(() => ({ id, state:'État temporairement indisponible' }))
+          if (!account) return null
+          return { account:account.id, status:account.state, details:account.active ? account.mode : undefined }
+        }))
+        return states.filter(Boolean)
+      })
+      const commandFailed = () => {
+        if (!commandListener.signal.aborted) console.error('Écoute Telegram interrompue. Vérifie le bot et la connexion.')
+      }
+      await Promise.all([owners.catch(commandFailed), supervisor.catch(commandFailed)])
     } catch {
       if (!commandListener.signal.aborted) console.error('Commandes Telegram indisponibles. Vérifie .secrets/telegram.env et la connexion.')
     }
   }
-  server.once('listening', () => { commands = acceptCommands() })
-  return { server, async close() {
-    closing = true
-    commandListener.abort()
-    const stopped = [commands]
-    for (const run of runs.values()) {
-      if (run.child) stopped.push(new Promise(resolve => run.child.once('close', resolve)))
-      stop(run)
+  async function resumeSaved() {
+    for (const id of await ids()) {
+      if (closing) break
+      await serialize(id, async () => {
+        if (runs.has(id) || closing) return
+        const state = await readDashboardState(directory(id))
+        if (!state.enabled || !state.intended) return
+        if (state.mode === 'real' && !state.allowReal) {
+          markIntervention(id, savedRun(id, state), 'La reprise en envoi réel doit être autorisée à nouveau.')
+          return
+        }
+        if (!state.groupId || !state.filling || !state.period || state.startedAt <= 0) {
+          markIntervention(id, savedRun(id, state), 'Configuration de reprise incomplète. Démarre le profil depuis le tableau de bord.')
+          return
+        }
+        const bot = await telegramForProfile(process.cwd(), id).catch(() => null)
+        if (closing) return
+        if (!bot) markIntervention(id, savedRun(id, state), tokenInstructions)
+        else if (!await start(id, state.mode, state) && !closing) scheduleResume(id, state)
+      }).catch(() => {
+        if (!closing) console.error('Reprise indisponible · ' + id)
+      })
     }
-    stopped.push(new Promise(resolve => server.close(resolve)))
-    await Promise.all(stopped)
-    await Promise.all(endingNotices)
+  }
+  server.once('listening', () => {
+    commands = acceptCommands()
+    startup = resumeSaved().catch(() => { if (!closing) console.error('Impossible de charger les reprises enregistrées.') })
+  })
+  return { server, close() {
+    closed ??= (async () => {
+      closing = true
+      commandListener.abort()
+      const stopped = [commands, startup, new Promise(resolve => server.close(resolve))]
+      for (const [id, run] of runs) {
+        stopped.push(run.finished, serialize(id, () => stop(id, { clearIntent:false })))
+      }
+      await Promise.all(stopped)
+      await Promise.all(operations.values())
+      await Promise.all(endingNotices)
+      await master.settled()
+    })()
+    return closed
   } }
 }
 

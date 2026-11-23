@@ -96,7 +96,7 @@ function render() {
     let row = rows.get(account.id)
     if (!row) {
       row = el('rows').insertRow()
-      for (let i = 0; i < 7; i++) row.insertCell()
+      for (let i = 0; i < 8; i++) row.insertCell()
       const name = node('button', 'name', account.name)
       name.onclick = () => {
         selected = account.id
@@ -109,7 +109,25 @@ function render() {
       mode.onchange = render
       row.cells[2].append(mode, node('span', '', 'Externe'))
       row.cells[4].append(node('span', 'state', ''), invitationControls(account.name))
-      row.cells[6].append(node('button', 'action', ''))
+      const settings = node('div', 'resume-settings', '')
+      for (const [key, label] of [['resumeEnabled', 'Reprise auto'], ['allowReal', 'Autoriser la reprise en réel']]) {
+        const choice = document.createElement('label')
+        const input = document.createElement('input')
+        input.type = 'checkbox'
+        input.setAttribute('aria-label', label + ' · ' + account.name)
+        input.onchange = () => configure(account, key, input.checked)
+        choice.append(input, document.createTextNode(label))
+        settings.append(choice)
+      }
+      row.cells[6].append(settings)
+      const actions = node('div', 'account-actions', '')
+      actions.append(node('button', 'action', ''))
+      if (account.id !== '@main') {
+        const remove = node('button', 'action danger', 'Supprimer')
+        remove.setAttribute('aria-label', 'Supprimer · ' + account.name)
+        actions.append(remove)
+      }
+      row.cells[7].append(actions)
       rows.set(account.id, row)
     }
     row.cells[1].textContent = account.group || 'À choisir'
@@ -133,13 +151,28 @@ function render() {
     const event = account.history.at(-1)
     row.cells[5].textContent = event?.label ?? '—'
     if (event) row.cells[5].append(node('span', 'time', clock.format(event.at)))
-    const action = row.cells[6].firstChild
+    const [resume, allowReal] = row.cells[6].firstChild.querySelectorAll('input')
+    resume.checked = account.resumeEnabled
+    allowReal.checked = account.allowReal
+    resume.disabled = !live || pending.has(account.id)
+    allowReal.disabled = !live || pending.has(account.id)
+    const [action, remove] = row.cells[7].firstChild.children
     const realStart = !account.active && !account.external && mode.value === 'real'
     action.textContent = account.active ? 'Arrêter' : realStart ? 'Démarrer en réel' : 'Démarrer'
     action.className = realStart ? 'action real' : 'action'
     action.setAttribute('aria-label', action.textContent + ' · ' + account.name)
     action.disabled = !live || pending.has(account.id) || account.stopping || account.external
-    action.onclick = () => command(account, mode.value)
+    action.onclick = () => command(account, account.active ? 'stop' : 'start', { mode:mode.value })
+    if (remove) {
+      remove.disabled = action.disabled || account.active
+      remove.title = account.active || account.external ? 'Arrête ce compte avant de le supprimer.' : ''
+      remove.onclick = () => {
+        if (window.confirm('Supprimer le compte « ' + account.name + ' » du tableau de bord ?\n\n' +
+            'Sa fiche, ses sessions locales, son historique d’envoi et sa liaison Telegram seront effacés.')) {
+          void command(account, 'delete')
+        }
+      }
+    }
     if (detail.open && selected === account.id) showDetail(account)
   }
   for (const [id, row] of rows) {
@@ -170,13 +203,23 @@ async function refresh() {
   render()
 }
 
-async function command(account, mode) {
+async function configure(account, key, value) {
+  const data = { enabled:key === 'resumeEnabled' ? value : account.resumeEnabled,
+    allowReal:key === 'allowReal' ? value : account.allowReal }
+  pending.add(account.id)
+  render()
+  try { await post('/api/accounts/' + account.id + '/configure', data) }
+  catch (error) { el('error').textContent = account.name + ' · ' + error.message }
+  finally { await refresh(); pending.delete(account.id); render() }
+}
+
+async function command(account, action, data = {}) {
   pending.add(account.id)
   el('error').textContent = ''
   render()
   try {
-    const action = account.active ? 'stop' : 'start'
-    await post('/api/accounts/' + account.id + '/' + action, account.active ? {} : { mode })
+    await post('/api/accounts/' + account.id + '/' + action, data)
+    if (action === 'delete') el('notice').textContent = 'Compte ' + account.name + ' supprimé.'
   } catch (error) {
     el('error').textContent = account.name + ' · ' + error.message
   } finally {

@@ -20,6 +20,32 @@ async function tryLock(directory) {
 
 const bindingsFile = bot => join(bot.directory, 'bindings', 'accounts.json')
 
+async function withBindingsLock(directory, work, signal) {
+  let release
+  while (!(release = await tryLock(directory))) await delay(60, undefined, { signal })
+  try { return await work() } finally { await release() }
+}
+
+export async function removeTelegramBindings(root, account) {
+  const secrets = join(root, '.secrets')
+  let entries
+  try { entries = await readdir(secrets, { withFileTypes:true }) }
+  catch (error) { if (error.code === 'ENOENT') return; throw error }
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !/^bot-\d+$/.test(entry.name)) continue
+    const directory = join(secrets, entry.name, 'bindings')
+    const file = bindingsFile({ directory:join(secrets, entry.name) })
+    try {
+      await withBindingsLock(directory, async () => {
+        const bindings = await readJson(file, {})
+        if (!Object.hasOwn(bindings, account)) return
+        delete bindings[account]
+        await writeJson(file, bindings)
+      })
+    } catch (error) { if (error.code !== 'ENOENT') throw error }
+  }
+}
+
 export async function profilesForChat(bot, chatId) {
   const bindings = await readJson(bindingsFile(bot), {})
   return Object.keys(bindings).filter(account => bindings[account] === chatId)
@@ -38,9 +64,7 @@ export async function boundChat(bot, chatId, signal) {
     return chat
   }
   await mkdir(directory, { recursive:true, mode:0o700 })
-  let release
-  while (!(release = await tryLock(directory))) await delay(60, undefined, { signal })
-  try {
+  return withBindingsLock(directory, async () => {
     const bindings = await readJson(file, {})
     if (Object.entries(bindings).some(([id, chat]) => id !== bot.account && chat === chatId)) {
       throw Error('Cette discussion Telegram est déjà liée à un autre compte.')
@@ -49,13 +73,14 @@ export async function boundChat(bot, chatId, signal) {
     bindings[bot.account] = chatId
     await writeJson(file, bindings)
     return chatId
-  } finally { await release() }
+  }, signal)
 }
 
 function route(update) {
   const message = update.message
   if (message?.chat?.type === 'private') {
     if (message.from?.id === message.chat.id && /^\/connecter(?:\s|$)/.test(message.text)) return 'commands'
+    if (/^\/(?:etat|monid)(?:\s|$)/.test(message.text ?? '')) return 'master-status'
     const start = /^\/start ([a-f0-9]{24})$/.exec(message.text)
     if (start) return 'link-' + start[1]
     if (message.reply_to_message && /^\d+$/.test(message.chat.id)) return 'chat-' + message.chat.id
@@ -89,7 +114,7 @@ export async function withInbox(bot, key, poll, signal, work) {
   const directory = join(bot.directory, 'inbox')
   await mkdir(directory, { recursive:true, mode:0o700 })
   for (const name of await readdir(directory)) {
-    const match = /^(?:commands|(?:owner|chat)-\d+|link-[a-f0-9]{24})_(\d+)_\w+$/.exec(name)
+    const match = /^(?:commands|master-status|(?:owner|chat)-\d+|link-[a-f0-9]{24})_(\d+)_\w+$/.exec(name)
     if (!match) continue
     try { process.kill(Number(match[1]), 0) } catch (error) {
       if (error.code === 'ESRCH') await rm(join(directory, name), { recursive:true, force:true })

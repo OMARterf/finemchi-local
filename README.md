@@ -26,14 +26,14 @@ Si un formulaire exige un compte Google, lance `npm.cmd start -- --google` pour 
 
 Ouvre le tableau de bord local. Il retrouve le compte principal et les profils du dossier `users`. Pour ajouter un profil, clique sur **Nouveau compte** et saisis son identifiant. Le bot te demandera quelle discussion écouter sur Telegram. [Tableau de bord local](http://127.0.0.1:4317)
 
-Dans le tableau de bord, choisis le mode d’envoi. Le propriétaire du compte choisit le mode de remplissage dans sa discussion privée Telegram à chaque lancement.
+Dans le tableau de bord, choisis le mode d’envoi. Le propriétaire du compte choisit le mode de remplissage dans sa discussion privée Telegram à chaque démarrage manuel.
 
 | Réglage | Options |
 | --- | --- |
 | Envoi | **Simulation** laisse le formulaire rempli dans Chrome. **Envoi réel** le soumet après vérification des réponses et attend la confirmation de Google. |
 | Remplissage | **Manuel** reprend les données connues et pose les questions restantes sur Telegram. **Automatique (IA)** utilise la fiche et les préférences du compte. Pour un libellé inconnu, le modèle Ollama de la fiche ou, à défaut, la clé DeepSeek configurée peut identifier le champ correspondant. Une réponse obligatoire introuvable interrompt le formulaire. |
 
-Clique sur **Démarrer** ou **Démarrer en réel**. À la première liaison, clique sur **Copier le lien** sur la ligne du compte et transmets-le à son propriétaire. L’étudiant ouvre le lien et appuie sur **Démarrer** dans Telegram. Le bot lui propose **Manuel** et **Automatique (IA)**. Le tableau de bord affiche son choix. Aux lancements suivants, le bot pose la question directement dans la discussion déjà liée.
+Clique sur **Démarrer** ou **Démarrer en réel**. À la première liaison, clique sur **Copier le lien** sur la ligne du compte et transmets-le à son propriétaire. L’étudiant ouvre le lien et appuie sur **Démarrer** dans Telegram. Le bot lui propose **Manuel** et **Automatique (IA)**. Le tableau de bord affiche son choix. Aux démarrages manuels suivants, le bot pose la question directement dans la discussion déjà liée.
 
 Sur Windows, le tableau de bord ouvre une fenêtre Chrome WhatsApp Web pour le profil. Pour lancer WhatsApp Web en arrière-plan, définis `WHATSAPP_HEADLESS=1` avant de démarrer le tableau de bord. Si le compte doit être lié, appuie sur **Connecter WhatsApp** dans Telegram, puis réponds avec le numéro international. Le bot envoie le code d’association et les instructions dans la discussion privée du profil. Une session déjà connectée passe au choix de la discussion.
 
@@ -52,11 +52,29 @@ Utilise un profil distinct par numéro WhatsApp. Chaque profil conserve sa sessi
 
 **En écoute** apparaît quand la discussion est prête. La table affiche son ID WhatsApp. Clique sur le nom du compte pour suivre la liaison, l’attente sur Telegram et le résultat. **Arrêter** ferme uniquement ce compte. Un compte lancé depuis le terminal apparaît comme **Ouvert ailleurs** et se contrôle depuis son terminal.
 
+Pour retirer un profil ajouté, arrête-le, clique sur **Supprimer** sur sa ligne et confirme. Sa fiche, ses sessions locales, son historique d’envoi et ses liaisons Telegram sont effacés. Le compte principal reste disponible.
+
 Fermer ou actualiser l’onglet laisse les comptes tourner. Ctrl+C dans le terminal du gestionnaire arrête les comptes qu’il pilote. Le journal conserve les 80 derniers événements de chaque compte pendant la vie du gestionnaire.
 
 Quand un profil du tableau de bord s’arrête ou se termine sur erreur, le bot prévient sa discussion privée Telegram.
 
 `npm.cmd run admin` et `npm.cmd run profils` ouvrent aussi ce tableau de bord. Les fiches, les sessions et l’historique des envois sont propres à chaque profil.
+
+### Reprendre l’écoute après une coupure
+
+Active **Reprise auto** pour le profil dans le tableau de bord. Démarre-le une première fois et attends **En écoute**. Le tableau de bord réutilisera ensuite la discussion, le mode de remplissage et la session enregistrés. Pour reprendre une écoute en **Envoi réel**, coche aussi **Autoriser la reprise en réel** sur ce profil. Une écoute en simulation redémarre en simulation.
+
+Utilise **Arrêter** pour désactiver la reprise du lancement en cours. Après avoir fermé le tableau de bord, relance-le avec `npm.cmd start` pour reprendre les profils qui étaient encore en écoute. Si une session expire ou qu’une configuration manque, vérifie le profil et démarre-le manuellement.
+
+Lors d’une reprise, le bot traite les liens en attente et cherche les liens manqués parmi les 50 derniers messages de la discussion active. Le tableau de bord et le compte maître signalent un historique incomplet. Un démarrage manuel ouvre une nouvelle période de surveillance. Vérifie les envois marqués **À vérifier** dans Google Forms. Le marqueur local empêche une deuxième tentative automatique.
+
+### Superviser les profils depuis Telegram
+
+1. Ouvre le bot dans Telegram avec le compte de supervision et envoie `/monid` pendant que le tableau de bord tourne.
+2. Ajoute `TELEGRAM_MASTER_CHAT_ID=123456789` à `.secrets/telegram.env`, en remplaçant le nombre par l’identifiant retourné, puis relance le tableau de bord.
+3. Envoie `/etat` pour consulter tous les profils, `/etat alice` pour un profil nommé ou `/etat @main` pour le compte principal.
+
+Le compte maître reçoit les alertes d’arrêt volontaire, d’interruption persistante, d’intervention requise et de retour en écoute. Le tableau de bord et la connexion Telegram doivent être disponibles pour envoyer ces alertes. Les commandes de supervision permettent de consulter l’état des profils.
 
 ## Récupérer le projet sur un autre PC
 

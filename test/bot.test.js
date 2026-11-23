@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { EventEmitter } from 'node:events'
@@ -410,13 +410,15 @@ const enableMemberChoices = '<script>setTimeout(() => document.querySelectorAll(
 
 test('Chrome remplit, simule, confirme et déduplique avec des réponses réseau locales', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'stages-test-'))
+  const ambiguousDirectory = await mkdtemp(join(tmpdir(), 'stages-ambiguous-test-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
+  t.after(() => rm(ambiguousDirectory, { recursive: true, force: true }))
   const browser = await puppeteer.launch({ channel: 'chrome', headless: true, args: ['--disable-background-networking'] })
   t.after(() => browser.close())
   const page = await browser.newPage()
   await page.setRequestInterception(true)
   const membershipUrl = url.replace('/test/', '/membership/')
-  let posts = 0
+  let posts = 0, ambiguous = false
   page.on('request', req => {
     if (req.url() === short)
       return req.respond({ status: 302, headers: { location: url } })
@@ -426,9 +428,10 @@ test('Chrome remplit, simule, confirme et déduplique avec des réponses réseau
       return req.respond({ contentType: 'text/html; charset=utf-8', body: memberFixture + enableMemberChoices + '</html>' })
     if (req.url() === membershipUrl + '?disabled')
       return req.respond({ contentType: 'text/html; charset=utf-8', body: memberFixture + '</html>' })
-    if (req.url() === url.replace('viewform', 'formResponse') && req.method() === 'POST') {
+    if (req.method() === 'POST') {
       posts++
-      return req.respond({ contentType: 'text/html', body: '<div class="vHW8K">Confirmation</div>' })
+      const body = ambiguous ? '<p id="indisponible">Réponse indisponible</p>' : '<div class="vHW8K">Confirmation</div>'
+      return req.respond({ contentType: 'text/html', body })
     }
     return req.abort()
   })
@@ -452,13 +455,19 @@ test('Chrome remplit, simule, confirme et déduplique avec des réponses réseau
   assert.equal(posts, 0)
   assert.match(await run(profile, true), /Google Forms a confirmé l’envoi/)
   assert.match(await run(profile, true, link), /Formulaire déjà envoyé/)
-  const [marker] = await readdir(directory)
-  await writeFile(join(directory, marker), JSON.stringify({ status: 'à vérifier' }))
-  assert.match(await run(profile, true, link), /Envoi précédent à vérifier[\s\S]*avant de réessayer/)
-  assert.equal(posts, 1)
+  ambiguous = true
+  const waitForFunction = page.waitForFunction.bind(page)
+  const confirmation = t.mock.method(page, 'waitForFunction', (fn, options, ...args) =>
+    waitForFunction(fn, fn.name === 'showsConfirmation' ? { ...options, timeout:1000 } : options, ...args))
+  await assert.rejects(processForm(page, url, profile, { directory:ambiguousDirectory, submit:true }, Date.now()), /confirmation de Google Forms n’a pas été reçue/)
+  await page.waitForSelector('#indisponible')
+  confirmation.mock.restore()
+  assert.equal(posts, 2)
+  assert.match(await processForm(page, url, profile, { directory:ambiguousDirectory, submit:true }, Date.now()), /Envoi précédent à vérifier[\s\S]*avant de réessayer/)
+  assert.equal(posts, 2, 'un marqueur ambigu empêche toute nouvelle requête POST')
   const member = { ...profile, fields: [{ labels: ['Vous êtes'], value: 'Ancien membre' }] }
   assert.match(await run(member, false, membershipUrl), /Simulation terminée/)
   assert.equal(await page.$eval('[role=radio][aria-checked=true]', el => el.dataset.value), 'Ancien membre')
   await assert.rejects(run(member, false, membershipUrl + '?disabled'), /choix sont désactivés dans Google Forms[\s\S]*Vous êtes/)
-  assert.equal(posts, 1)
+  assert.equal(posts, 2)
 })

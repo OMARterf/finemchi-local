@@ -3,6 +3,7 @@ node_modules/
 .secrets/
 profile.json
 profile.json.*.tmp
+.dashboard-state.json*
 .sessions/
 users/
 .wwebjs_cache/
