@@ -58,17 +58,20 @@ const setupQuestions = [
   { labels: ['Numéro de téléphone', 'Téléphone', 'N° de téléphone'] },
   { labels: ['Vous êtes', 'Statut de membre', 'Type de membre'], label: 'Statut de membre', options: ['Nouveau membre', 'Ancien membre'] },
   { labels: ['Année universitaire', 'Année d’études', 'Année d’étude'], options: ['1A', '2A', '3A', '4A', '5A', '6A', '7A'] },
-  { labels: ['Université', 'Université d’origine'], label: 'Université (par exemple FMPR, UM6SS, UIR ou UIASS)' }
+  { labels: ['Université', 'Université d’origine'], label: 'Dans quelle université étudies-tu ?\nIndique par exemple FMPR, UM6SS, UIR ou UIASS.' }
 ]
 
 const countryRanks = [
   'premier', 'deuxième', 'troisième', 'quatrième', 'cinquième',
   'sixième', 'septième', 'huitième', 'neuvième', 'dixième'
 ]
-const countryInstructions = 'Plus de pays ? Tape « continent » pour afficher les zones, saisis directement un nom de zone (ex. « Asie ») ou tape « passer » pour terminer.'
+const countryInstructions = [
+  'Pour passer au classement des continents, écris « continent » ou le nom d’une zone, par exemple « Asie ».',
+  'Pour terminer avec les pays déjà choisis, écris « passer ».'
+].join('\n')
 
 function rankingLine(label, values) {
-  return label + ' · ' + (values.join(' > ') || 'aucun choix')
+  return label + ' : ' + (values.join(' > ') || 'aucun choix')
 }
 
 export async function saveProfile(filename, profile) {
@@ -88,11 +91,12 @@ export async function completeProfile(profile, filename, ask, { notify, ...valid
     const field = profile.fields.find(matches)
     if (field && field.value !== '') continue
 
-    const question = { label, options, required: true, selected: [] }
-    const title = 'Préparation du profil · réponse enregistrée pour les prochains formulaires'
+    const question = { label: label + '\n\nTa réponse sera enregistrée dans ton profil pour les prochains formulaires.',
+      options, required: true, selected: [] }
+    const title = 'Compléter ton profil'
     let answer = await ask(question, title)
     while (!hasText(answer) || (options.length && !options.includes(answer))) {
-      answer = await ask(question, title + '\nRéponse invalide. Réessaie.')
+      answer = await ask({ ...question, notice: 'Réponse invalide. Réessaie.' }, title)
     }
 
     // Relire la fiche après l’attente pour conserver les modifications faites pendant la question.
@@ -137,7 +141,8 @@ export async function completeProfile(profile, filename, ask, { notify, ...valid
     }
     const title = 'Classement des pays'
     if (profile.destination?.countries && !profile.destination.draft) {
-      const action = await prompt('Ton classement enregistré\n' + rankingLine('Pays', draft.map(countryName)),
+      const action = await prompt(rankingLine('Pays enregistrés', draft.map(countryName)) +
+        '\n\nTu peux confirmer cet ordre, ajouter un pays ou reprendre depuis le début.',
         title, ['Confirmer', 'Ajouter un pays', 'Recommencer'])
       if (action === 'Confirmer') await confirmCountries()
       else {
@@ -147,13 +152,13 @@ export async function completeProfile(profile, filename, ask, { notify, ...valid
     }
     let notice
     while (!profile.destination?.confirmed) {
-      const rank = countryRanks[draft.length] ?? (draft.length + 1) + 'ᵉ'
+      const rank = countryRanks[draft.length] ?? (draft.length + 1) + 'e'
       const answer = await prompt([
-        'Quel est ton ' + rank + ' choix de pays ?',
-        rankingLine('Pays', draft.map(countryName)),
         notice,
+        'Quel est ton ' + rank + ' choix de pays ?',
+        rankingLine('Pays ajoutés', draft.map(countryName)),
         countryInstructions
-      ].filter(Boolean).join('\n'), title)
+      ].filter(Boolean).join('\n\n'), title)
       const action = answer === null ? 'passer' : normalize(answer)
       if (action === 'passer') {
         await confirmCountries(action)
@@ -167,10 +172,11 @@ export async function completeProfile(profile, filename, ask, { notify, ...valid
       }
       const code = countryCode(answer)
       if (!code || draft.includes(code)) {
-        notice = code ? countryName(code) + ' figure déjà dans ton classement.' : 'Pays non reconnu. Écris un seul nom de pays.'
+        notice = code ? countryName(code) + ' figure déjà dans ton classement. Choisis un autre pays.' :
+          'Pays non reconnu. Vérifie l’orthographe et écris un seul nom de pays.'
         continue
       }
-      const confirmed = await prompt('Tu confirmes « ' + countryName(code) + ' » en position ' + (draft.length + 1) + ' ?',
+      const confirmed = await prompt('Confirmer « ' + countryName(code) + ' » en position ' + (draft.length + 1) + ' ?',
         title, ['Confirmer', 'Corriger'])
       if (confirmed !== 'Confirmer') {
         notice = undefined
@@ -190,18 +196,20 @@ export async function completeProfile(profile, filename, ask, { notify, ...valid
       const available = continents.flatMap((continent, index) =>
         draft.includes(continent) ? [] : [(index + 1) + '. ' + continent])
       const answer = await prompt([
-        rankingLine('Pays', (profile.destination.countries ?? []).map(countryName)),
-        rankingLine('Continents', draft),
-        previous?.length && rankingLine('Ancien ordre', previous),
         notice,
-        ...available,
-        'Envoie un nom ou un numéro. Tu peux aussi envoyer plusieurs choix dans l’ordre (3 > 2 > 1) ou taper « passer » pour terminer.'
-      ].filter(Boolean).join('\n'), title)
+        [
+          rankingLine('Pays ajoutés', (profile.destination.countries ?? []).map(countryName)),
+          rankingLine('Continents ajoutés', draft),
+          previous?.length && rankingLine('Ancien classement', previous)
+        ].filter(Boolean).join('\n'),
+        'Zones disponibles\n' + available.join('\n'),
+        'Indique le nom ou le numéro de ta prochaine zone. Pour classer plusieurs zones en une fois, écris leurs numéros dans l’ordre, par exemple « 3 > 2 > 1 ».\nPour terminer, écris « passer ».'
+      ].filter(Boolean).join('\n\n'), title)
       let choices
       try {
         choices = parseContinents(answer)
         const duplicate = choices.find(choice => draft.includes(choice))
-        if (duplicate) throw Error(duplicate + ' figure déjà dans ton classement.')
+        if (duplicate) throw Error(duplicate + ' figure déjà dans ton classement. Choisis une zone encore disponible.')
       } catch (error) {
         notice = error.message
         continue
@@ -217,7 +225,7 @@ export async function completeProfile(profile, filename, ask, { notify, ...valid
   }
   if (destinationNeedsSetup && notify) {
     await notify([
-      'Classement de destination enregistré',
+      'Classement des destinations enregistré\n',
       rankingLine('Pays', (profile.destination.countries ?? []).map(countryName)),
       rankingLine('Continents', profile.destination.continents)
     ].join('\n'))

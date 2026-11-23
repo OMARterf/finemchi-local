@@ -55,13 +55,13 @@ export function findContinent(name) {
 export function parseContinents(text) {
   if (text === null || normalize(text) === 'passer') return []
   const entries = text.split(/[,;>\n]+/).map(entry => entry.trim()).filter(Boolean)
-  if (!entries.length) throw Error('Indique au moins un nom ou tape « passer ».')
+  if (!entries.length) throw Error('Indique au moins une zone de la liste ou écris « passer ».')
   const result = new Set()
   for (const entry of entries) {
     if (normalize(entry) === 'europe') throw Error('Pour l’Europe, choisis « Europe de l’Est » ou « Europe de l’Ouest ».')
     const value = /^\d+$/.test(entry) ? continents[Number(entry) - 1] : findContinent(entry)
-    if (!value) throw Error('Nom non reconnu dans le classement : ' + entry)
-    if (result.has(value)) throw Error('Zone citée deux fois : ' + value)
+    if (!value) throw Error('Je ne reconnais pas « ' + entry + ' ». Utilise un nom ou un numéro de la liste.')
+    if (result.has(value)) throw Error('Tu as indiqué « ' + value + ' » deux fois. Garde chaque zone une seule fois dans ta réponse.')
     result.add(value)
   }
   return [...result]

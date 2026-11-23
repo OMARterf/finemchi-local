@@ -97,7 +97,7 @@ test('lie uniquement le chat privé avec le code local puis lui adresse une aler
   const chat = await telegramChat(token)
   assert.equal(chat, '333')
   await notifyTelegram(token, chat)
-  assert.deepEqual(alertes, [{ chat_id: '333', text: 'Formulaire Google reçu ✅' }])
+  assert.deepEqual(alertes, [{ chat_id: '333', text: 'Nouveau formulaire Google détecté sur WhatsApp.' }])
 })
 
 test('un lot simultané est distribué aux bons comptes avec un seul lecteur', async t => {
@@ -159,7 +159,7 @@ test('chaque discussion ne peut démarrer que son propre profil', async t => {
   assert.deepEqual(started, ['alice', 'perso'])
   assert.equal(replies.length, 2)
   assert.equal(replies[0].chat_id, '333')
-  assert.match(replies[0].text, /Utilise \/connecter/)
+  assert.match(replies[0].text, /envoie \/connecter/)
 })
 
 test('la question Telegram attend une réponse privée à la demande courante et redemande un choix invalide', async t => {
@@ -193,8 +193,8 @@ test('la question Telegram attend une réponse privée à la demande courante et
   const q = { label: 'Créneau ?', required: true, options: ['Matin', 'Soir'], selected: [] }
   const ask = question => askTelegram(token, '333', question, 'Stage', new AbortController().signal)
   assert.equal(await ask(q), 'Soir')
-  assert.match(prompts[0], /Créneau \?[\s\S]*2\. Soir/)
-  assert.match(prompts[1], /invalide/)
+  assert.equal(prompts[0], 'Stage\n\nCréneau ?\n\n1. Matin\n2. Soir\n\nRéponds à ce message avec le numéro de ton choix.')
+  assert.match(prompts[1], /Choix invalide[\s\S]*Créneau \?\n\n1\. Matin\n2\. Soir/)
   assert.equal(await ask({ ...q, options: [], required: false }), null)
   assert.equal(await ask({
     label:'Quel est ton premier choix de pays ?\nTape « continent » ou « passer ».',

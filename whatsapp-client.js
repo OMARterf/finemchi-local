@@ -9,6 +9,8 @@ const countrySelector = '[data-testid="phone-number-country-selector"]'
 const countrySearch = '[data-testid="search-input"]'
 const editNumber = '[data-testid="link_device_phone_code_edit_number_link"]'
 
+export class WhatsAppError extends Error {}
+
 // Cette fonction s’exécute dans Chrome. Les deux variantes du bouton existent dans WhatsApp Web.
 function findPhoneButton() {
   const candidates = document.querySelectorAll('button, [role="button"], a, [data-testid="link_device_qr_phone_number_link"]')
@@ -124,7 +126,7 @@ export class WhatsAppClient extends whatsapp.Client {
         /(?:connecter|associer).*numéro de téléphone|(?:log in|link).*phone number/i.test(element.innerText))) return 'login'
     }, { timeout: 60000, signal }, { login:phoneLink, chats:chatList, input:phoneInput, edit:editNumber }).catch(error => {
       if (error.name !== 'TimeoutError') throw error
-      throw Error('La fenêtre WhatsApp Web n’a affiché ni la connexion ni les discussions en une minute. Vérifie son contenu et la connexion Internet.')
+      throw new WhatsAppError('WhatsApp Web n’a pas chargé l’écran de connexion ou les discussions. Vérifie la fenêtre WhatsApp Web et la connexion Internet sur le PC.')
     })
     const state = await screen.jsonValue()
     const screens = { connected:'discussions', number:'saisie du numéro', edit:'modification du numéro', login:'choix du mode de connexion' }
@@ -186,14 +188,14 @@ async function confirmPhoneLink(client, page, options, diagnostic) {
     invalid: 'WhatsApp signale un numéro invalide. Vérifie le numéro et son indicatif.',
     wait: 'WhatsApp demande de patienter. Respecte le délai indiqué avant de demander un autre code.',
     unavailable: 'WhatsApp signale un problème de connexion ou d’association. Vérifie la connexion et les appareils connectés sur ton téléphone.',
-    noCode: 'L’écran de liaison est affiché, mais le bot n’a pas pu confirmer le code après 45 secondes.',
-    stillOnNumber: 'Après le clic sur Suivant, le champ du numéro est toujours affiché et le bot n’a reconnu aucune réponse de WhatsApp.',
-    unknown: 'Après le clic sur Suivant, le bot n’a pas reconnu l’écran affiché par WhatsApp dans les 45 secondes.'
+    noCode: 'Le bot n’a pas pu lire le code de liaison après 45 secondes. Vérifie la fenêtre WhatsApp Web, puis relance le compte.',
+    stillOnNumber: 'WhatsApp Web est resté sur l’écran de saisie du numéro. Vérifie le numéro et son indicatif, puis relance le compte.',
+    unknown: 'Le bot n’a pas pu lire l’écran de liaison WhatsApp. Vérifie la fenêtre WhatsApp Web sur le PC.'
   }
   if (result.state !== 'accepted') {
     diagnostic('Lecture du code interrompue · ' + result.state +
       (result.diagnostics ? ' · ' + JSON.stringify(result.diagnostics) : '.'))
-    const error = Error(messages[result.state])
+    const error = new WhatsAppError(messages[result.state])
     error.whatsAppState = result.state
     throw error
   }
@@ -208,7 +210,7 @@ async function submitPhoneNumber(page, phoneNumber, options) {
     } catch (cause) {
       options.signal.throwIfAborted()
       if (cause.name === 'AbortError') throw cause
-      const error = Error('WhatsApp Web : impossible d’accéder au champ du numéro. La demande de code n’a pas été envoyée.', { cause })
+      const error = new WhatsAppError('Le champ du numéro est inaccessible dans WhatsApp Web. La demande de code n’a pas été envoyée. Vérifie la fenêtre WhatsApp Web sur le PC.', { cause })
       error.whatsAppState = 'phoneInputUnavailable'
       throw error
     }
@@ -223,7 +225,7 @@ async function submitPhoneNumber(page, phoneNumber, options) {
   await input.press('End')
   await input.type(phoneNumber.slice(prefix.length))
   const exactNumber = await input.evaluate(field => field.value.replace(/\D/g, ''))
-  if (exactNumber !== phoneNumber) throw Error('Vérifie le format international du numéro WhatsApp indiqué.')
+  if (exactNumber !== phoneNumber) throw new WhatsAppError('Le numéro saisi dans WhatsApp Web a changé. Vérifie ton numéro et son indicatif avant de relancer le compte.')
 
   options.signal.throwIfAborted()
   await page.locator(() => [...document.querySelectorAll('button, [role="button"]')].find(button => {
@@ -258,24 +260,25 @@ async function selectWhatsAppCountry(page, phoneNumber, options) {
       options, phoneInput, prefix)
     return prefix
   }
-  throw Error('WhatsApp Web n’a pas reconnu l’indicatif du numéro.')
+  throw new WhatsAppError('WhatsApp Web n’a pas reconnu l’indicatif du numéro. Vérifie l’indicatif du pays, puis relance le compte.')
 }
 
 export async function askWhatsAppNumber(userLabel, ask, signal) {
   const title = 'Connexion WhatsApp · ' + userLabel
   await ask({
-    label: 'Connecter ce profil ouvrira une session de ton compte WhatsApp sur le PC qui héberge le bot. Ce PC pourra accéder à tes discussions. Appuie si tu veux associer ce PC à ton compte.',
+    label: 'Le PC qui héberge le bot sera ajouté à tes appareils connectés. Il pourra accéder à tes discussions WhatsApp.\n\nAppuie sur « Connecter WhatsApp » pour continuer.',
     button: 'Connecter WhatsApp', options: [], required: true, selected: []
   }, title, signal)
   const question = {
-    label: 'Quel est le numéro de ton compte WhatsApp au format international ? Exemple pour le Maroc : +212…',
+    label: 'Quel numéro utilises-tu sur WhatsApp ?',
+    replyHint: 'Réponds à ce message avec l’indicatif du pays et ton numéro, par exemple +212 6 XX XX XX XX.',
     options: [], required: true, selected: []
   }
   let number
   while (!number) {
     const answer = await ask(question, title, signal)
     number = internationalNumber(answer)
-    if (!number) question.label = 'Numéro invalide. Réponds avec l’indicatif du pays suivi du numéro WhatsApp.'
+    if (!number) question.label = 'Numéro invalide. Vérifie le numéro et son indicatif.'
   }
 
   signal.throwIfAborted()
@@ -288,16 +291,19 @@ function internationalNumber(answer) {
 }
 
 export async function sendWhatsAppCode(code, userLabel, notify, signal) {
-  if (!/^[A-Z0-9]{4}-?[A-Z0-9]{4}$/i.test(code)) throw Error('WhatsApp Web a renvoyé un code de liaison invalide.')
-  await notify(
-    'Code de liaison WhatsApp pour « ' + userLabel + ' » : ' + code +
-    '\n\n1. Ouvre WhatsApp sur ton téléphone.' +
-    '\n2. Sur Android, appuie sur Menu (⋮). Sur iPhone, appuie sur Paramètres.' +
-    '\n3. Ouvre Appareils connectés, puis appuie sur Connecter un appareil.' +
-    '\n4. Appuie sur « Connecter plutôt avec un numéro de téléphone » et saisis le code ci-dessus dans WhatsApp.' +
-    '\n\nUne fois le code accepté, le PC du bot se connecte à ton compte.',
-    signal
-  )
+  if (!/^[A-Z0-9]{4}-?[A-Z0-9]{4}$/i.test(code)) {
+    throw new WhatsAppError('Le code fourni par WhatsApp Web est invalide. Relance le compte pour obtenir un nouveau code.')
+  }
+  await notify([
+    'Code de liaison WhatsApp · ' + userLabel,
+    code,
+    [
+      '1. Ouvre WhatsApp sur ton téléphone.',
+      '2. Sur Android, ouvre le menu en haut à droite. Sur iPhone, ouvre « Paramètres ».',
+      '3. Ouvre « Appareils connectés », puis « Connecter un appareil ».',
+      '4. Appuie sur « Connecter plutôt avec un numéro de téléphone », puis saisis le code dans WhatsApp.'
+    ].join('\n')
+  ].join('\n\n'), signal)
 }
 
 export async function askGroupInTerminal({ label, options }, _title, signal) {
@@ -325,14 +331,15 @@ export async function selectWhatsAppChat(session, savedId, ask, signal, { byName
     const saved = await session.getChatById(savedId).catch(() => null)
     if (isChatId(saved?.id?._serialized)) return saved
   }
-  const title = 'WhatsApp connecté'
+  const title = 'Discussion à surveiller sur WhatsApp'
   const question = { options: [], required: true, selected: [] }
   const query = byName ? await ask({ ...question,
-    label: 'Quel groupe ou quelle conversation privée veux-tu écouter pour les formulaires ? Réponds avec son nom.'
+    label: 'Dans quelle discussion le bot doit-il chercher les formulaires ?',
+    replyHint: 'Réponds à ce message avec le nom d’un groupe ou d’une conversation privée.'
   }, title, signal) : ''
   signal.throwIfAborted()
   const chats = (await session.getChats()).filter(chat => isChatId(chat.id?._serialized))
-  if (!chats.length) throw Error('Aucun groupe ni conversation privée disponible sur ce compte WhatsApp.')
+  if (!chats.length) throw new WhatsAppError('Aucune discussion disponible sur ce compte WhatsApp. Vérifie que tes discussions apparaissent dans WhatsApp Web.')
   const names = chats.map(chat => chat.name?.replace(/\s+/g, ' ').trim() || chat.id._serialized.split('@')[0])
   const keys = names.map(normalize)
   const counts = new Map()
@@ -342,19 +349,19 @@ export async function selectWhatsAppChat(session, savedId, ask, signal, { byName
     const suffix = counts.get(keys[i]) > 1 ? ' (' + chats[i].id._serialized + ')' : ''
     return kind + ' · ' + name + suffix
   })
-  let label = 'Choisis la discussion à écouter.'
+  let label = 'Choisis la discussion où le bot cherchera les formulaires.'
   if (byName) {
     const key = normalize(query)
     const exact = chats.filter((_, i) => key ? keys[i] === key : names[i] === query.trim())
     const matches = exact.length || !key ? exact : chats.filter((_, i) => keys[i].includes(key))
     if (matches.length === 1) {
-      const choice = await ask({ ...question, label: 'J’ai trouvé « ' + labels[chats.indexOf(matches[0])] +
-        ' ». Tu confirmes ? Appuie sur un bouton ou réponds à ce message par oui ou non.',
+      const choice = await ask({ ...question, label: 'Surveiller « ' + labels[chats.indexOf(matches[0])] +
+        ' » ?\n\nSélectionne « Oui » pour confirmer ou « Non » pour afficher la liste. Tu peux aussi répondre par oui ou non.',
         buttons: ['Oui', 'Non'], acceptButtonReply: true }, title, signal)
       if (choice === 'Oui') return matches[0]
     } else {
-      label = matches.length ? 'Plusieurs discussions correspondent. Choisis dans la liste.' :
-        'Aucune correspondance. Choisis dans la liste des discussions du compte.'
+      label = matches.length ? 'Plusieurs discussions correspondent à ce nom. Choisis-en une dans la liste.' :
+        'Je n’ai trouvé aucune discussion avec ce nom. Choisis-en une dans la liste.'
     }
   }
   const index = await ask({ ...question, label, options: labels, returnIndex: true }, title, signal)

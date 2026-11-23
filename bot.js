@@ -3,13 +3,13 @@ import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import puppeteer from 'puppeteer'
 import whatsapp from 'whatsapp-web.js'
-import { WhatsAppClient, PhoneNumberAuth, askWhatsAppNumber, sendWhatsAppCode, selectWhatsAppChat, alternateChatId, askGroupInTerminal } from './whatsapp-client.js'
+import { WhatsAppClient, WhatsAppError, PhoneNumberAuth, askWhatsAppNumber, sendWhatsAppCode, selectWhatsAppChat, alternateChatId, askGroupInTerminal } from './whatsapp-client.js'
 import { launchOptions, prepareUserDirectory, tabScript } from './users.js'
 import { lockAccount } from './account-lock.js'
 import { completeProfile, isChatId, saveProfile, validate } from './profile.js'
 import { readDeepSeekConfig } from './decisions.js'
 import { linksFromMessage } from './messages.js'
-import { processForm } from './forms.js'
+import { FormError, processForm } from './forms.js'
 import { sharedTelegram, tokenInstructions, linkTelegram, notifyTelegram, askTelegram } from './telegram.js'
 
 const chrome = { channel: 'chrome', headless: false }
@@ -17,7 +17,7 @@ const submissionDirectory = '.sessions/submissions'
 const profileFile = 'profile.json'
 
 function whatsappStartupError(cause) {
-  return Object.assign(Error('WhatsApp Web n’a pas terminé l’initialisation de l’écoute.', { cause }),
+  return Object.assign(new WhatsAppError('WhatsApp Web n’a pas fini de se connecter. Vérifie la fenêtre WhatsApp Web sur le PC, puis relance le compte.', { cause }),
     { whatsAppState: 'startupIncomplete' })
 }
 
@@ -75,7 +75,7 @@ async function listenToSession(options, profile, receive, prepareProfileForChat,
     clearTimeout(startupTimeout)
     pairing = true
     report('pairing')
-    pairingTimeout = setTimeout(() => finish(Error('Délai de liaison WhatsApp dépassé. Relancer le bot pour réessayer.')), 300000)
+    pairingTimeout = setTimeout(() => finish(new WhatsAppError('Le délai de connexion a expiré. Relance le compte pour obtenir un nouveau code.')), 300000)
     console.log('En attente de la liaison WhatsApp par numéro sur Telegram.')
     const number = await askWhatsAppNumber(userLabel, telegram.ask, pairingAbort.signal)
     report('readingCode')
@@ -154,7 +154,11 @@ async function listenToSession(options, profile, receive, prepareProfileForChat,
       const chatName = chat.name || chat.id._serialized.split('@')[0]
       console.log('Écoute active dans « %s » (%s%s).', chatName, modeName, manual ? ', réponses manuelles sur Telegram' : '')
       if (telegram) {
-        telegram.notify('Écoute active dans « ' + chatName + ' » (' + userLabel + ', ' + modeName + ').')
+        telegram.notify([
+          'Surveillance WhatsApp active · ' + userLabel,
+          'Le bot cherche les formulaires dans « ' + chatName + ' ».\n' +
+            (mode === '--submit' ? 'Mode : envoi réel.' : 'Mode : simulation. Aucune réponse ne sera envoyée.')
+        ].join('\n\n'))
           .catch(() => console.error('Impossible de confirmer la connexion WhatsApp sur Telegram.'))
       }
       try {
@@ -177,7 +181,7 @@ async function listenToSession(options, profile, receive, prepareProfileForChat,
     const onDisconnect = () => finish('fermeture de WhatsApp Web')
     whatsappBrowser.once('disconnected', onDisconnect)
     if (!whatsappBrowser.connected) onDisconnect()
-  }).catch(error => finish(Error('WhatsApp indisponible : ' + (error.message ?? String(error)), { cause:error })))
+  }).catch(error => finish(new WhatsAppError('Impossible d’ouvrir WhatsApp Web. Vérifie Chrome et la connexion Internet sur le PC.', { cause:error })))
 
   try {
     return await ended
@@ -243,14 +247,22 @@ async function runAccount(options, directory, { report, showTelegramLink, signal
       const delivery = mode === '--submit' ? 'Envoi réel' : 'Simulation'
       if (chooseFilling) {
         const filling = await ask({
-          label: 'Choisis comment remplir tes formulaires.\nManuel · Telegram te demande les réponses manquantes.\nAutomatique (IA) · Le bot utilise ta fiche et peut recourir à l’IA.',
+          label: [
+            mode === '--submit' ? 'Les réponses pourront être envoyées à Google Forms.' : 'Aucune réponse ne sera envoyée à Google Forms.',
+            'Manuel : le bot utilise ta fiche et te pose les questions restantes sur Telegram.',
+            'Automatique (IA) : le bot utilise ta fiche et peut faire appel à l’IA pour compléter les réponses.'
+          ].join('\n\n'),
           options: [], selected: [], required: true, buttons: ['Manuel', 'Automatique (IA)']
         }, 'Mode de remplissage · ' + delivery, signal)
         manual = filling === 'Manuel'
         report('fillingSelected', manual ? 'manual' : 'auto')
       }
-      const filling = manual ? 'manuel' : 'automatique (IA)'
-      await notifyTelegram(sharedBot, chatId, 'Bot démarré pour ' + userLabel + '. ' + delivery + ' · remplissage ' + filling + '.', signal)
+      const filling = manual ? 'Manuel' : 'Automatique (IA)'
+      await notifyTelegram(sharedBot, chatId, [
+        'Bot démarré · ' + userLabel,
+        'Mode : ' + delivery + '\nRemplissage : ' + filling,
+        'Connexion à WhatsApp en cours.'
+      ].join('\n\n'), signal)
         .catch(() => {
           if (signal?.aborted) return
           report('startupNoticeFailed')
@@ -345,7 +357,10 @@ async function runAccount(options, directory, { report, showTelegramLink, signal
           } catch (error) {
             if (stopping) return
             report('formError')
-            result = 'Formulaire interrompu. ' + error.message
+            if (!(error instanceof FormError)) console.error(error.message)
+            const detail = error instanceof FormError ? error.message :
+              'Une erreur est survenue pendant le traitement. Vérifie dans Chrome si la réponse a été envoyée avant de réessayer.'
+            result = 'Formulaire interrompu.\n\n' + detail
           }
           console.log(result)
           if (chatId) await notify(result)
@@ -359,9 +374,13 @@ async function runAccount(options, directory, { report, showTelegramLink, signal
       if (stopping || reason === 'arrêt') break
       if (reason instanceof Error) {
         if (reason.whatsAppState !== 'startupIncomplete' || retryingStartup) {
-          if (telegram) await notify('Connexion WhatsApp interrompue. ' + reason.message)
-            .then(() => report('sessionEndNotified'))
-            .catch(() => {})
+          if (telegram) {
+            const detail = reason instanceof WhatsAppError ? reason.message :
+              'Consulte le tableau de bord pour voir l’état du profil et vérifie WhatsApp Web sur le PC.'
+            await notify('Session interrompue · ' + userLabel + '\n\n' + detail)
+              .then(() => report('sessionEndNotified'))
+              .catch(() => {})
+          }
           throw reason
         }
         retryingStartup = true

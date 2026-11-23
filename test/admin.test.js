@@ -61,7 +61,7 @@ test('le worker personnel remet le code au chat propriétaire puis actualise le 
       }
     })
     assert.match(sent[0], /Mode de remplissage · Simulation/)
-    assert.match(sent[1], /remplissage manuel/)
+    assert.match(sent[1], /Mode : Simulation\nRemplissage : Manuel/)
     assert.match(sent.at(-1), /ABCD1234[\s\S]*Appareils connectés/)
     assert.ok(events.some(([event, value]) => event === 'fillingSelected' && value === 'manual'))
     assert.ok(events.some(([event]) => event === 'codeSent'))
@@ -256,8 +256,8 @@ test('dashboard : comptes isolés, création, liaison et quatre modes de lanceme
           if (process.argv.includes('sara')) return Response.json({ok:true,result:{message_id:4}})
           update = { callback_query:{ id:'filling', from:{id:chat.id}, message:{chat,message_id:4}, data:filling === 'auto' ? 'choice-1' : 'choice-0' } }
         }
-        if (message.text.includes('Réponds avec son nom.')) update = { message:{ chat, text:'discussion de test', reply_to_message:{message_id:2} } }
-        if (message.text.includes('Tu confirmes ?')) update = { callback_query:{ id:'confirm', from:{id:chat.id}, message:{chat,message_id:3}, data:'choice-0' } }
+        if (message.text.includes('Réponds à ce message avec le nom d’un groupe')) update = { message:{ chat, text:'discussion de test', reply_to_message:{message_id:2} } }
+        if (message.text.includes('Sélectionne « Oui » pour confirmer')) update = { callback_query:{ id:'confirm', from:{id:chat.id}, message:{chat,message_id:3}, data:'choice-0' } }
         if (update) {
           const file = join(replies, randomUUID())
           await writeFile(file, JSON.stringify([update]))
@@ -337,8 +337,8 @@ test('dashboard : comptes isolés, création, liaison et quatre modes de lanceme
     await page.exposeFunction('endNoticeCount', () => endingNotices.length)
     await page.waitForFunction(() => window.endNoticeCount().then(count => count === 2), { polling:100 })
     assert.deepEqual(endingNotices.slice().sort((a, b) => a.chat_id.localeCompare(b.chat_id)), [
-      { chat_id:'444', text:'Session terminée pour « alice ».' },
-      { chat_id:'666', text:'Session terminée pour « vide ».' }
+      { chat_id:'444', text:'Bot arrêté · alice\n\nLa surveillance WhatsApp est arrêtée.' },
+      { chat_id:'666', text:'Bot arrêté · vide\n\nLa surveillance WhatsApp est arrêtée.' }
     ])
     assert.equal((await accounts())[0].state, 'En écoute')
     await page.click('#add')
@@ -375,7 +375,7 @@ test('dashboard : comptes isolés, création, liaison et quatre modes de lanceme
     await page.waitForFunction(() => Array.from(document.querySelectorAll('#rows tr'))
       .some(row => row.cells[0].textContent === 'sara' && row.cells[3].textContent === 'Manuel'))
     assert.deepEqual(JSON.parse(await readFile('users/sara/demarrages.jsonl','utf8')), {
-      chat_id:'555', text:'Bot démarré pour sara. Simulation · remplissage manuel.'
+      chat_id:'555', text:'Bot démarré · sara\n\nMode : Simulation\nRemplissage : Manuel\n\nConnexion à WhatsApp en cours.'
     })
     assert.equal(JSON.parse(await readFile('users/alice/demarrages.jsonl','utf8')).chat_id, '444')
     const bindings = JSON.parse(await readFile(join(secure,'bot-999/bindings/accounts.json'),'utf8'))

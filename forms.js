@@ -8,15 +8,17 @@ import { normalize } from './profile.js'
 const formSelector = 'form[action*="/formResponse"]'
 const textSelector = 'textarea, input:not([type]), input[type=text], input[type=email], input[type=number], input[type=tel]'
 
+export class FormError extends Error {}
+
 // Puppeteer exécute cette fonction dans Chrome. Les sélecteurs de Node lui sont passés en arguments.
 function readForm(formSelector, textSelector, waitForOptions = false) {
   const form = document.querySelector(formSelector)
-  if (!form) throw Error('Formulaire fermé, inaccessible ou connexion Google nécessaire.')
+  if (!form) return { error: 'Le formulaire est inaccessible. Ouvre-le dans Chrome pour vérifier qu’il accepte les réponses et que ton compte Google est connecté.' }
 
   const controls = form.querySelectorAll('input:not([type=hidden]), textarea, [role=checkbox], [role=radio], [role=listbox]')
   for (const control of controls) {
     if (!control.closest('[role=listitem]') && control.getClientRects().length > 0) {
-      throw Error('Un champ hors des questions reconnues doit être vérifié dans Chrome.')
+      return { error: 'Le formulaire contient un champ que le bot ne sait pas traiter. Vérifie-le dans Chrome.' }
     }
   }
 
@@ -75,8 +77,13 @@ function readForm(formSelector, textSelector, waitForOptions = false) {
 async function applyAnswer(item, question, answer) {
   if (answer === null) {
     if (question.required || question.selected.length > 0) {
-      if (question.optionsDisabled) throw Error('Choix désactivés dans Google Forms · ' + question.label)
-      throw Error('Réponse à préciser dans la fiche : ' + question.label)
+      if (question.optionsDisabled) {
+        throw new FormError('Les choix sont désactivés dans Google Forms pour la question suivante. Vérifie-la dans Chrome.\n\n' + question.label)
+      }
+      if (question.kind === 'unsupported') {
+        throw new FormError('Le bot ne sait pas remplir cette question. Vérifie-la dans Chrome.\n\n' + question.label)
+      }
+      throw new FormError('Le bot n’a pas trouvé de réponse utilisable pour cette question. Vérifie la réponse dans la fiche du profil.\n\n' + question.label)
     }
     return
   }
@@ -94,7 +101,7 @@ async function applyAnswer(item, question, answer) {
   }
 
   if (question.selector === '[role=checkbox]' && question.selected.length > 0) {
-    throw Error('Cases précochées à vérifier : ' + question.label)
+    throw new FormError('Des cases sont déjà cochées pour cette question. Vérifie-les dans Chrome.\n\n' + question.label)
   }
   if (question.kind === 'dropdown') {
     const dropdown = await item.$('[role=listbox]')
@@ -108,7 +115,7 @@ async function applyAnswer(item, question, answer) {
     }
   }, question.selector, answer)
   const option = handle.asElement()
-  if (!option) throw Error('Option indisponible : ' + question.label)
+  if (!option) throw new FormError('Le choix prévu est indisponible pour cette question. Vérifie les options dans Chrome.\n\n' + question.label)
   await option.click()
 }
 
@@ -129,13 +136,16 @@ function answersMatch(before, after, answers) {
 
 export async function fill(page, profile, ask, deepseek) {
   const id = formId(page.url())
-  if (!id) throw Error('Le lien ne conduit pas à un formulaire répondant.')
+  if (!id) throw new FormError('Le lien ne permet pas d’ouvrir une page de réponse Google Forms.')
   const action = await page.$eval(formSelector, form => form.action)
-    .catch(() => { throw Error('Formulaire fermé ou connexion Google nécessaire.') })
+    .catch(() => {
+      throw new FormError('Le formulaire est inaccessible. Ouvre-le dans Chrome pour vérifier qu’il accepte les réponses et que ton compte Google est connecté.')
+    })
   const respondentUrl = action.replace(/\/formResponse(?=[/?#]|$)/, '/viewform')
-  if (formId(respondentUrl) !== id) throw Error('Destination d’envoi différente du formulaire attendu.')
+  if (formId(respondentUrl) !== id) throw new FormError('Google Forms indique une adresse d’envoi différente du formulaire ouvert. Vérifie le lien reçu sur WhatsApp.')
 
   let before = await page.evaluate(readForm, formSelector, textSelector)
+  if (before.error) throw new FormError(before.error)
   if (before.questions.some(question => question.optionsDisabled)) {
     // Google Forms peut activer les choix après DOMContentLoaded.
     const ready = await page.waitForFunction(readForm, { polling: 'mutation', timeout: 3000 }, formSelector, textSelector, true)
@@ -149,11 +159,12 @@ export async function fill(page, profile, ask, deepseek) {
     } else {
       before = await page.evaluate(readForm, formSelector, textSelector)
     }
+    if (before.error) throw new FormError(before.error)
   }
   if (profile.formTitle && normalize(before.title) !== normalize(profile.formTitle)) {
-    throw Error('Titre différent du formulaire attendu.')
+    throw new FormError('Le titre du formulaire diffère de celui de la fiche du profil. Vérifie le lien et le titre configuré dans la fiche.')
   }
-  if (before.questions.length === 0) throw Error('Aucune question reconnue.')
+  if (before.questions.length === 0) throw new FormError('Le bot n’a reconnu aucune question. Vérifie le formulaire dans Chrome.')
 
   const handle = await page.evaluateHandle(() => {
     for (const button of document.querySelectorAll('form [role=button], form button')) {
@@ -163,7 +174,7 @@ export async function fill(page, profile, ask, deepseek) {
     }
   })
   const submitButton = handle.asElement()
-  if (!submitButton) throw Error('Bouton Envoyer absent (sections multiples ou langue non prise en charge).')
+  if (!submitButton) throw new FormError('Le bot n’a pas trouvé le bouton « Envoyer ». Vérifie dans Chrome s’il reste une section à remplir.')
 
   const decisionProfile = ask ? { ...profile, model: '' } : profile
   const answers = await Promise.all(before.questions.map(question =>
@@ -175,24 +186,24 @@ export async function fill(page, profile, ask, deepseek) {
       await applyAnswer(item, question, answers[index])
       continue
     }
-    let heading = before.title
+    let prompt = question
     do {
-      const answer = await ask(question, heading)
+      const answer = await ask(prompt, before.title || 'Formulaire Google')
       if (answer === null && answers[index] !== null && question.kind === 'text') {
         await applyAnswer(item, question, '')
       }
       answers[index] = answer
       await applyAnswer(item, question, answers[index])
-      heading = before.title + '\nGoogle Forms demande de corriger cette réponse.'
+      prompt = { ...question, notice: 'Google Forms signale que ta réponse est invalide. Vérifie le format demandé et réessaie.' }
     } while (answers[index] !== null && await item.$('[aria-invalid=true], input:invalid, textarea:invalid'))
   }
 
   const after = await page.evaluate(readForm, formSelector, textSelector)
-  if (formId(page.url()) !== id || !answersMatch(before, after, answers)) {
-    throw Error('Les valeurs affichées ne correspondent pas à la fiche.')
+  if (after.error || formId(page.url()) !== id || !answersMatch(before, after, answers)) {
+    throw new FormError('Les réponses affichées ne correspondent pas aux réponses prévues. Vérifie le formulaire dans Chrome.')
   }
   if (await page.$('form [aria-invalid=true], form input:invalid, form textarea:invalid')) {
-    throw Error('Google Forms signale une réponse invalide.')
+    throw new FormError('Google Forms signale une réponse invalide. Vérifie les champs signalés dans Chrome.')
   }
   return submitButton
 }
@@ -207,7 +218,7 @@ function showsConfirmation(formSelector) {
 export async function processForm(page, url, profile, { submit, directory, ask, deepseek, signal, report = () => {} }, receivedAtMs) {
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20000 })
   const id = formId(page.url())
-  if (!id) throw Error('Formulaire fermé ou connexion nécessaire. Vérifier la fenêtre Google.')
+  if (!id) throw new FormError('Le formulaire est inaccessible. Ouvre-le dans Chrome pour vérifier le lien et la connexion à ton compte Google.')
   report('opened')
   const filename = createHash('sha256').update(id).digest('hex') + '.json'
   const marker = join(directory, filename)
@@ -216,7 +227,8 @@ export async function processForm(page, url, profile, { submit, directory, ask, 
     let confirmed = false
     try { confirmed = JSON.parse(saved)?.status === 'confirmé' } catch {}
     report(confirmed ? 'reserved' : 'uncertain')
-    return 'Formulaire déjà traité ou envoi à vérifier.'
+    return confirmed ? 'Formulaire déjà envoyé. Google Forms a confirmé l’envoi précédent.' :
+      'Envoi précédent à vérifier.\n\nVérifie dans Google Forms si la réponse a été enregistrée avant de réessayer.'
   } catch (error) {
     if (error.code !== 'ENOENT') throw error
   }
@@ -225,7 +237,7 @@ export async function processForm(page, url, profile, { submit, directory, ask, 
   console.log('Formulaire rempli en %d ms depuis la réception locale.', Date.now() - receivedAtMs)
   if (!submit) {
     report('simulated')
-    return 'Simulation terminée, formulaire visible dans Chrome.'
+    return 'Simulation terminée.\n\nLe formulaire est rempli dans Chrome. Aucune réponse n’a été envoyée.'
   }
 
   // Réserver avant le clic empêche un second envoi si la connexion tombe après le premier.
@@ -236,7 +248,7 @@ export async function processForm(page, url, profile, { submit, directory, ask, 
   } catch (error) {
     if (error.code === 'EEXIST') {
       report('reserved')
-      return 'Envoi déjà réservé.'
+      return 'Une tentative d’envoi existe déjà pour ce formulaire.\n\nVérifie dans Google Forms si la réponse a été enregistrée avant de réessayer.'
     }
     throw error
   }
@@ -246,10 +258,10 @@ export async function processForm(page, url, profile, { submit, directory, ask, 
     await page.waitForFunction(showsConfirmation, { timeout: 15000, polling: 'mutation' }, formSelector)
   } catch {
     report('uncertain')
-    throw Error('Envoi incertain. Vérifier Google avant toute nouvelle tentative.')
+    throw new FormError('La confirmation de Google Forms n’a pas été reçue. Vérifie si la réponse a été enregistrée avant de réessayer.')
   }
   const confirmed = { status: 'confirmé', at: new Date() }
   await writeFile(marker, JSON.stringify(confirmed))
   report('confirmed')
-  return 'Réponse confirmée en ' + (Date.now() - receivedAtMs) + ' ms depuis la réception locale.'
+  return 'Google Forms a confirmé l’envoi.\n\nDélai entre la détection du lien et la confirmation : ' + (Date.now() - receivedAtMs) + ' ms.'
 }

@@ -191,8 +191,8 @@ export function createAdmin() {
       else if (!run.issue) record(run, 'failed')
       if (!child.pid || run.occupied || run.endNotified) return
       const profile = id === '@main' ? 'Compte principal' : id
-      const text = stopped ? 'Session terminée pour « ' + profile + ' ».' :
-        'Session interrompue pour « ' + profile + ' ». Vérifie le tableau de bord.'
+      const text = stopped ? 'Bot arrêté · ' + profile + '\n\nLa surveillance WhatsApp est arrêtée.' :
+        'Session interrompue · ' + profile + '\n\nConsulte le tableau de bord pour voir l’état du profil.'
       const notice = sharedTelegram(process.cwd(), id).then(async bot => {
         if (!bot) return
         const chatId = await telegramChat(bot)
@@ -259,9 +259,9 @@ export function createAdmin() {
       if (!bot) return
       await listenForProfileCommands(bot, commandListener.signal, async id => {
         if (!(await ids()).includes(id)) {
-          return 'Ce profil doit d’abord être lié à ta discussion depuis le dashboard.'
+          return 'Associe d’abord ton profil à cette discussion depuis le tableau de bord.'
         }
-        if (!(await start(id, 'simulation'))) return 'Ce profil est déjà en cours de fonctionnement.'
+        if (!(await start(id, 'simulation'))) return 'Le bot est déjà démarré pour ce profil.'
       })
     } catch {
       if (!commandListener.signal.aborted) console.error('Commandes Telegram indisponibles. Vérifie .secrets/telegram.env et la connexion.')

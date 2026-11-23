@@ -52,11 +52,11 @@ export async function listenForProfileCommands(bot, signal, startProfile) {
         const profiles = await profilesForChat(bot, chatId)
         if (!profiles.length) continue
         const command = /^\/connecter(?:\s+(@main|[a-z0-9][a-z0-9_-]{0,39}))?$/.exec(message.text?.trim())
-        let reply = 'Utilise /connecter dans la discussion privée liée à ton profil.'
-        if (profiles.length !== 1) reply = 'Cette discussion est liée à plusieurs anciens profils. Donne à chaque profil sa propre discussion depuis le PC.'
+        let reply = 'Pour démarrer le profil lié à cette discussion, envoie /connecter.'
+        if (profiles.length !== 1) reply = 'Plusieurs profils sont liés à cette discussion.\n\nDepuis le tableau de bord, associe chaque profil à une discussion privée distincte.'
         else if (command && (!command[1] || command[1] === profiles[0])) {
           try { reply = await startProfile(profiles[0]) }
-          catch { reply = 'Impossible de démarrer ce profil. Vérifie son état dans le dashboard.' }
+          catch { reply = 'Le profil n’a pas démarré. Vérifie son état dans le tableau de bord.' }
         }
         if (reply) await notifyTelegram(bot, chatId, reply, signal)
           .catch(() => signal.throwIfAborted())
@@ -95,7 +95,7 @@ export async function linkTelegram(bot, { showLink, signal } = {}) {
   }
 }
 
-export function notifyTelegram(bot, chatId, text = 'Formulaire Google reçu ✅', signal) {
+export function notifyTelegram(bot, chatId, text = 'Nouveau formulaire Google détecté sur WhatsApp.', signal) {
   return callTelegram(bot, 'sendMessage', { chat_id: chatId, text }, signal)
 }
 
@@ -104,27 +104,27 @@ export async function askTelegram(bot, chatId, question, title, signal) {
 }
 
 async function askInChat(bot, chatId, question, title, signal, next) {
-  const lines = [title, question.label, ...question.options.map((label, i) => (i + 1) + '. ' + label)]
-  const instruction = question.options.length ? 'Réponds à ce message avec le numéro du choix.' : 'Réponds à ce message avec ton texte.'
-  if (!question.button && !question.buttons) lines.push(instruction)
-  if (!question.required && !question.selected.length && question.showSkipHint !== false) {
-    lines.push('Tu peux aussi répondre /passer.')
-  }
-  let text = lines.join('\n')
-  // Telegram limite chaque message à 4096 caractères. Garder la demande de réponse sur le dernier.
-  while (text.length > 4096) {
-    const split = text.lastIndexOf('\n', 4095)
-    const end = split > 0 ? split : 4095
-    await callTelegram(bot, 'sendMessage', { chat_id: chatId, text: text.slice(0, end) }, signal)
-    text = text.slice(end).trimStart()
-  }
-  let promptId
+  const options = question.options.map((label, i) => (i + 1) + '. ' + label).join('\n')
+  const canSkip = !question.required && !question.selected.length
   const buttons = question.button
     ? [{ text: question.button, callback_data: 'connect-whatsapp' }]
     : question.buttons?.map((text, i) => ({ text, callback_data: 'choice-' + i }))
+  const instructions = [
+    !buttons && (options ? 'Réponds à ce message avec le numéro de ton choix.' : question.replyHint ?? 'Réponds à ce message.'),
+    canSkip && question.showSkipHint !== false && 'Pour passer cette question, réponds /passer.'
+  ].filter(Boolean).join('\n')
   const replyMarkup = buttons ? { inline_keyboard: buttons.map(button => [button]) } : { force_reply: true }
+  let promptId, notice
   while (true) {
     if (promptId === undefined) {
+      let text = [title, notice ?? question.notice, question.label, options, instructions].filter(Boolean).join('\n\n')
+      // Telegram limite chaque message à 4096 caractères. La réponse est attendue sur le dernier.
+      while (text.length > 4096) {
+        const split = text.lastIndexOf('\n', 4095)
+        const end = split > 0 ? split : 4095
+        await callTelegram(bot, 'sendMessage', { chat_id: chatId, text: text.slice(0, end) }, signal)
+        text = text.slice(end).trimStart()
+      }
       const prompt = await callTelegram(bot, 'sendMessage', {
         chat_id: chatId, text, reply_markup: replyMarkup
       }, signal)
@@ -153,15 +153,18 @@ async function askInChat(bot, chatId, question, title, signal, next) {
           message.reply_to_message?.message_id !== promptId) continue
       const answer = message.text?.trim()
       if (answer === '/passer') {
-        if (!question.required && !question.selected.length) return null
+        if (canSkip) return null
+        notice = 'Une réponse est nécessaire pour continuer.'
       } else if (answer) {
         if (!question.options.length) return answer
         if (/^[1-9]\d*$/.test(answer) && Number(answer) <= question.options.length) {
           const index = Number(answer) - 1
           return question.returnIndex ? index : question.options[index]
         }
+        notice = 'Choix invalide.'
+      } else {
+        notice = 'Ta réponse doit contenir du texte.'
       }
-      text = 'Réponse invalide. ' + instruction
       promptId = undefined
       break
     }

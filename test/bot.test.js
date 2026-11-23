@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { EventEmitter } from 'node:events'
@@ -105,8 +105,8 @@ test('la page de connexion WhatsApp demande un numéro puis lit le code dans Chr
     ['Trop de tentatives. Réessayez plus tard.', /demande de patienter/],
     ['Numéro de téléphone invalide.', /numéro invalide/],
     ['Vérifiez votre connexion Internet.', /problème de connexion/],
-    ['Saisissez le code sur le téléphone', /écran de liaison est affiché/],
-    ['', /champ du numéro est toujours affiché/]
+    ['Saisissez le code sur le téléphone', /n’a pas pu lire le code de liaison après 45 secondes/],
+    ['', /resté sur l’écran de saisie du numéro/]
   ]) {
     await page.goto(loginUrl)
     await page.evaluate(text => {
@@ -236,7 +236,7 @@ test('la préparation enregistre les réponses au fur et à mesure et reprend ap
   await writeFile(filename, JSON.stringify(initial))
   const interrupted = Error('Arrêt du listener')
   await assert.rejects(completeProfile(initial, filename, async ({ label }) => {
-    if (label === 'Numéro de téléphone') return '0600000000'
+    if (label.startsWith('Numéro de téléphone\n')) return '0600000000'
     throw interrupted
   }), interrupted)
   const saved = await load()
@@ -250,28 +250,29 @@ test('la préparation enregistre les réponses au fur et à mesure et reprend ap
     if (label.startsWith('Quel est ton')) {
       assert.equal(title, 'Classement des pays')
       assert.equal(showSkipHint, false)
-      assert.match(label, /« continent ».*« passer »/)
+      assert.match(label, /« continent »[\s\S]*« passer »/)
       return countries.shift()
     }
     if (buttons) {
-      assert.match(label, /Tu confirmes « .+ » en position \d+ \?/)
+      assert.match(label, /Confirmer « .+ » en position \d+ \?/)
       assert.deepEqual(buttons, ['Confirmer', 'Corriger'])
       return 'Confirmer'
     }
     if (title === 'Classement des continents') return continents.shift()
     return options.at(-1) ?? 'FMPR'
   }, { notify: text => summaries.push(text) })
-  assert.deepEqual(prompts.slice(0, 3), ['Statut de membre', 'Année universitaire', 'Université (par exemple FMPR, UM6SS, UIR ou UIASS)'])
+  assert.deepEqual(prompts.slice(0, 3).map(label => label.split('\n')[0]),
+    ['Statut de membre', 'Année universitaire', 'Dans quelle université étudies-tu ?'])
   const countryPrompts = prompts.filter(label => label.startsWith('Quel est ton'))
   assert.match(countryPrompts[0], /^Quel est ton premier choix de pays/)
-  assert.match(countryPrompts[1], /^Quel est ton deuxième choix de pays[^\n]*\nPays · Japon/)
+  assert.match(countryPrompts[1], /^Quel est ton deuxième choix de pays \?\n\nPays ajoutés : Japon/)
   assert.match(countryPrompts[6], /^Quel est ton septième choix de pays/)
-  assert.match(countryPrompts[7], /Pays · Japon > Espagne > Portugal > France > Italie > Maroc > Chili/)
-  assert.match(prompts.at(-3), /Continents · Europe de l’Ouest\n/)
+  assert.match(countryPrompts[7], /Pays ajoutés : Japon > Espagne > Portugal > France > Italie > Maroc > Chili/)
+  assert.match(prompts.at(-3), /Continents ajoutés : Europe de l’Ouest\n/)
   assert.doesNotMatch(prompts.at(-3), /3\. Europe de l’Ouest/)
   assert.match(prompts.at(-2), /Europe de l’Ouest figure déjà dans ton classement/)
-  assert.match(prompts.at(-1), /Continents · Europe de l’Ouest > Asie/)
-  assert.deepEqual(summaries, ['Classement de destination enregistré\nPays · Japon > Espagne > Portugal > France > Italie > Maroc > Chili\nContinents · Europe de l’Ouest > Asie'])
+  assert.match(prompts.at(-1), /Continents ajoutés : Europe de l’Ouest > Asie/)
+  assert.deepEqual(summaries, ['Classement des destinations enregistré\n\nPays : Japon > Espagne > Portugal > France > Italie > Maroc > Chili\nContinents : Europe de l’Ouest > Asie'])
   assert.deepEqual(completed.destination, { confirmed: true, countries: ['JP', 'ES', 'PT', 'FR', 'IT', 'MA', 'CL'], continents: ['Europe de l’Ouest', 'Asie'] })
   assert.deepEqual(completed, await load())
   assert.equal(await decide({ label: 'Vous êtes', kind: 'choice', options: ['Ancien membre'] }, completed), 'Ancien membre')
@@ -332,8 +333,8 @@ test('la préparation enregistre les réponses au fur et à mesure et reprend ap
         return firstAnswer
       }
       assert.equal(title, 'Classement des continents')
-      assert.match(label, /Pays · Maroc > France/)
-      assert.ok(label.includes('Continents · ' + (expectedDraft[0] ?? 'aucun choix')))
+      assert.match(label, /Pays ajoutés : Maroc > France/)
+      assert.ok(label.includes('Continents ajoutés : ' + (expectedDraft[0] ?? 'aucun choix')))
       if (firstAnswer === 'europe') assert.match(label, /choisis « Europe de l’Est » ou « Europe de l’Ouest »/)
       throw interrupted
     }), interrupted)
@@ -433,10 +434,10 @@ test('Chrome remplit, simule, confirme et déduplique avec des réponses réseau
   })
   const run = (p, submit, link = url) => processForm(page, link, p, { directory, submit }, Date.now())
   const [link] = linksFromMessage(message, profile, 100000)
-  assert.match(await run(profile, false, link), /Simulation terminée/)
+  assert.match(await run(profile, false, link), /Simulation terminée[\s\S]*Aucune réponse n’a été envoyée/)
   assert.equal(await page.$eval('input', el => el.value), 'Exemple')
-  await assert.rejects(run({ ...profile, formTitle: 'Autre' }, true), /Titre différent/)
-  await assert.rejects(run({ ...profile, fields: profile.fields.slice(1) }, true), /préciser/)
+  await assert.rejects(run({ ...profile, formTitle: 'Autre' }, true), /Le titre du formulaire diffère/)
+  await assert.rejects(run({ ...profile, fields: profile.fields.slice(1) }, true), /n’a pas trouvé de réponse utilisable[\s\S]*Nom/)
   const prompts = []
   const ask = async (question, title) => {
     assert.equal(title, 'Stages été')
@@ -449,12 +450,15 @@ test('Chrome remplit, simule, confirme et déduplique avec des réponses réseau
   assert.deepEqual(prompts, ['Nom', 'Période'])
   assert.equal(await page.$eval('input', el => el.value), 'Nom saisi dans Telegram')
   assert.equal(posts, 0)
-  assert.match(await run(profile, true), /Réponse confirmée/)
-  assert.match(await run(profile, true, link), /déjà traité/)
+  assert.match(await run(profile, true), /Google Forms a confirmé l’envoi/)
+  assert.match(await run(profile, true, link), /Formulaire déjà envoyé/)
+  const [marker] = await readdir(directory)
+  await writeFile(join(directory, marker), JSON.stringify({ status: 'à vérifier' }))
+  assert.match(await run(profile, true, link), /Envoi précédent à vérifier[\s\S]*avant de réessayer/)
   assert.equal(posts, 1)
   const member = { ...profile, fields: [{ labels: ['Vous êtes'], value: 'Ancien membre' }] }
   assert.match(await run(member, false, membershipUrl), /Simulation terminée/)
   assert.equal(await page.$eval('[role=radio][aria-checked=true]', el => el.dataset.value), 'Ancien membre')
-  await assert.rejects(run(member, false, membershipUrl + '?disabled'), /Choix désactivés dans Google Forms · Vous êtes/)
+  await assert.rejects(run(member, false, membershipUrl + '?disabled'), /choix sont désactivés dans Google Forms[\s\S]*Vous êtes/)
   assert.equal(posts, 1)
 })
