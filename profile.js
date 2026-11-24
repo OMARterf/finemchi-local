@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import { readFile, rename, unlink, writeFile } from 'node:fs/promises'
 
-import { normalize } from './text.js'
+import { isEmailAddress, isEmailLabel, normalize } from './text.js'
 import { continents, countryCode, countryName, findContinent, parseContinents, validateDestination } from './destinations.js'
 export { normalize }
 
-export const exampleProfileEmail = 'camille@example.org'
+export function isProfileEmail(value) {
+  return isEmailAddress(value) && value.toLowerCase() !== 'camille@example.org'
+}
 
 function hasText(value) {
   return typeof value === 'string' && normalize(value).length > 0
@@ -66,6 +68,21 @@ export function validate(profile, { requireGroup = true } = {}) {
 }
 const familyName = { labels: ['Nom', 'Nom de famille', 'Last name'], label: 'Nom de famille' }
 const givenName = { labels: ['Prénom', 'First name'] }
+const emailQuestion = { labels: ['Adresse e-mail', 'Email'] }
+
+function emailValue(field) {
+  const value = field?.value ?? field?.ranked?.[0]
+  return isProfileEmail(value) ? value : null
+}
+
+function emailField(fields) {
+  const matches = fields.filter(field => field.labels.some(isEmailLabel))
+  return matches.find(field => emailValue(field)) ?? matches[0]
+}
+
+export function profileEmail(fields) {
+  return emailValue(emailField(fields))
+}
 
 function fieldForLabels(fields, labels) {
   const aliases = labels.map(normalize)
@@ -91,6 +108,7 @@ function clearExampleNames(profile) {
 const setupQuestions = [
   familyName,
   givenName,
+  emailQuestion,
   { labels: ['Numéro de téléphone', 'Téléphone', 'N° de téléphone'] },
   { labels: ['Vous êtes', 'Statut de membre', 'Type de membre'], label: 'Statut de membre', options: ['Nouveau membre', 'Ancien membre'] },
   { labels: ['Année universitaire', 'Année d’études', 'Année d’étude'], options: ['1A', '2A', '3A', '4A', '5A', '6A', '7A'] },
@@ -120,31 +138,47 @@ export async function saveProfile(filename, profile) {
   }
 }
 
-export async function completeProfile(profile, filename, ask, { notify, ...validationOptions } = {}) {
+export async function completeProfile(profile, filename, ask, { notify, review = false, ...validationOptions } = {}) {
   profile = clearExampleNames(profile)
-  for (const { labels, label = labels[0], options = [] } of setupQuestions) {
-    const field = fieldForLabels(profile.fields, labels)
-    if (field && field.value !== '') continue
+  const load = async () => clearExampleNames(validate(JSON.parse(await readFile(filename, 'utf8')), validationOptions))
+  async function saveAnswer(setup, editing = false) {
+    const { labels, label = labels[0], options = [] } = setup
+    const isEmail = setup === emailQuestion
+    const find = fields => isEmail ? emailField(fields) : fieldForLabels(fields, labels)
+    const answered = field => isEmail ? Boolean(emailValue(field)) : Boolean(field && field.value !== '')
+    const field = find(profile.fields)
+    if (!editing && answered(field)) return
 
-    const question = { label: label + '\n\nTa réponse sera enregistrée dans ton profil pour les prochains formulaires.',
-      options, required: true, selected: [] }
-    const title = 'Compléter ton profil'
-    let answer = await ask(question, title)
-    while (!hasText(answer) || (options.length && !options.includes(answer))) {
-      answer = await ask({ ...question, notice: 'Réponse invalide. Réessaie.' }, title)
+    const previous = editing ? field?.value ?? field?.ranked?.join(' > ') : undefined
+    const question = { label: [label, previous && 'Réponse enregistrée · ' + previous,
+      'Ta réponse sera enregistrée dans ton profil pour les prochains formulaires.'].filter(Boolean).join('\n\n'),
+      options, required: !editing, selected: [] }
+    const title = editing ? 'Corriger ton profil' : 'Compléter ton profil'
+    let notice
+    let answer
+    while (true) {
+      answer = (await ask({ ...question, notice }, title))?.trim()
+      if (answer === undefined && editing) return
+      if (isEmail ? isProfileEmail(answer) : hasText(answer) && (!options.length || options.includes(answer))) break
+      notice = isEmail ? 'Adresse invalide. Saisis une adresse e-mail valide.' : 'Réponse invalide. Réessaie.'
     }
 
     // Relire la fiche après l’attente pour conserver les modifications faites pendant la question.
-    profile = clearExampleNames(validate(JSON.parse(await readFile(filename, 'utf8')), validationOptions))
-    const current = fieldForLabels(profile.fields, labels)
-    if (current && current.value !== '') continue
-    const entry = current ?? { labels }
+    profile = await load()
+    const current = find(profile.fields)
+    if (!editing && answered(current)) return
+    if (editing && JSON.stringify(current) !== JSON.stringify(field)) {
+      throw Error('La réponse a été modifiée ailleurs. Rouvre la fiche pour la corriger.')
+    }
+    const { ranked, ifUnavailable, ...entry } = current ?? { labels }
     entry.value = answer
     if (labels === familyName.labels || labels === givenName.labels) entry.confirmed = true
-    if (!current) profile.fields.push(entry)
+    if (current) profile.fields[profile.fields.indexOf(current)] = entry
+    else profile.fields.push(entry)
 
     await saveProfile(filename, profile)
   }
+  for (const question of setupQuestions) await saveAnswer(question)
   async function saveDestination(destination) {
     const latest = validate(JSON.parse(await readFile(filename, 'utf8')), validationOptions)
     if (JSON.stringify(profile.destination) !== JSON.stringify(latest.destination)) {
@@ -157,6 +191,17 @@ export async function completeProfile(profile, filename, ask, { notify, ...valid
   const prompt = (label, title, buttons) => ask({
     label, options: [], selected: [], required: Boolean(buttons), buttons, showSkipHint: false
   }, title)
+
+  if (review) {
+    const buttons = setupQuestions.map(({ labels, label = labels[0] }) => label.split('\n')[0])
+    while (true) {
+      const selection = await prompt('Choisis une réponse à corriger ou ferme la fiche.', 'Ta fiche Telegram', [...buttons, 'Fermer'])
+      const question = setupQuestions[buttons.indexOf(selection)]
+      if (!question) break
+      await saveAnswer(question, true)
+    }
+    return profile
+  }
 
   const destinationNeedsSetup = !profile.destination?.confirmed ||
     !profile.destination.continents || profile.destination.continents.includes('Europe')

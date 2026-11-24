@@ -304,6 +304,7 @@ export async function sendWhatsAppCode(code, userLabel, notify, signal) {
       '4. Appuie sur « Connecter plutôt avec un numéro de téléphone », puis saisis le code dans WhatsApp.'
     ].join('\n')
   ].join('\n\n'), signal)
+  await notify(code, signal)
 }
 
 export async function askGroupInTerminal({ label, options }, _title, signal) {

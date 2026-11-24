@@ -31,7 +31,6 @@ test('la simulation locale répare un ancien groupId puis reprend le même group
             const number = await this.authStrategy.askNumber()
             if (number !== '212600000000') throw Error('Réponse Telegram inattendue')
             this.emit('code', 'ABCD1234')
-            setImmediate(() => process.emit('SIGTERM'))
           } catch (error) { this.emit('pairing_error', error) }
           return
         }
@@ -73,6 +72,10 @@ test('la simulation locale répare un ancien groupId puis reprend le même group
         if (promptId === 3 && !['ABCD1234', 'Android', 'iPhone', 'Appareils connectés', 'saisis le code'].every(part => body.text.includes(part))) {
           throw Error('Le message du code doit contenir les instructions')
         }
+        if (promptId === 4) {
+          if (body.text !== 'ABCD1234') throw Error('Le deuxième message doit contenir uniquement le code')
+          setImmediate(() => process.emit('SIGTERM'))
+        }
         console.log(body.text)
         result = { message_id: ++promptId }
       } else if (url.endsWith('/getUpdates')) {
@@ -87,6 +90,7 @@ test('la simulation locale répare un ancien groupId puis reprend le même group
   const pairing = simulate('', telegramApi, { TEST_PAIRING: '1', TELEGRAM_BOT_TOKEN: '123:test' })
   assert.match(pairing, /Connexion WhatsApp · omar[\s\S]*Quel numéro utilises-tu sur WhatsApp/)
   assert.match(pairing, /Code de liaison WhatsApp · omar\n\nABCD1234/)
+  assert.match(pairing, /saisis le code dans WhatsApp\.\r?\nABCD1234(?:\r?\n|$)/)
 })
 
 test('le point d’entrée accepte aussi une liaison Telegram seule', async t => {

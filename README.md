@@ -22,6 +22,18 @@ Si un formulaire exige un compte Google, lance `npm.cmd start -- --google` pour 
 
 ## Utiliser plusieurs comptes sur le même PC
 
+### Premier essai : lien prérempli sur Telegram
+
+Arrête d’abord le profil s’il tourne dans le tableau de bord, puis lance depuis le dossier du projet :
+
+```powershell
+npm.cmd start -- --prefill --manual
+```
+
+Ajoute `--user alice` pour un profil nommé. La liaison Telegram habituelle est nécessaire. Le bot utilise la fiche et pose les questions restantes sur Telegram. Publie ensuite un lien vers un formulaire contrôlé dans la discussion WhatsApp choisie. Le bot remplit le formulaire, construit un lien prérempli, le rouvre pour vérifier les réponses et le transmet dans la discussion privée du profil. Il ne clique jamais sur « Envoyer » dans ce mode.
+
+Ouvre le lien reçu dans Opera ou ton navigateur habituel, vérifie les réponses et effectue l’envoi. Le lien contient les réponses : garde-le privé. Un CAPTCHA reste possible. Le bot ne peut pas constater cet envoi manuel ni empêcher un deuxième envoi manuel ; vérifie les réponses avant de réutiliser le lien ou de passer en envoi automatique. Les champs non reconnus et les liens trop longs pour Telegram interrompent le traitement sans soumission. Ce premier mode se lance uniquement en ligne de commande ; les boutons du tableau de bord conservent leurs modes habituels.
+
 ### Tableau de bord administrateur
 
 Ouvre le tableau de bord local. Il retrouve le compte principal et les profils du dossier `users`. Pour ajouter un profil, clique sur **Nouveau compte** et saisis son identifiant. Tu peux saisir plusieurs IDs WhatsApp séparés par des virgules, ou sélectionner les discussions sur Telegram. [Tableau de bord local](http://127.0.0.1:4317)
@@ -48,7 +60,11 @@ Tous les profils utilisent le bot configuré dans `.secrets/telegram.env`. Chaqu
 
 5. Deux secondes après que WhatsApp est prêt, réponds dans Telegram avec le nom du groupe ou du contact. La recherche ignore les différences d’accents, de casse et de ponctuation. Appuie sur **Oui** ou réponds « oui » à la proposition pour écouter cette discussion. Avec **Non**, un nom ambigu ou un nom introuvable, tu reçois la liste numérotée des groupes et conversations privées de ce compte. Réponds avec le numéro de ton choix.
 
-6. Appuie sur **Ajouter** pour écouter une autre discussion, puis sur **Terminer** pour enregistrer la liste. Au démarrage suivant, **Conserver** reprend la liste et **Modifier** permet de la refaire.
+6. Appuie sur **Ajouter** pour écouter une autre discussion, puis sur **Terminer** pour enregistrer la liste. Au démarrage suivant, Telegram affiche les noms enregistrés. **Conserver** reprend la liste et **Modifier** permet de la refaire.
+
+Telegram te demande les réponses manquantes de ta fiche au démarrage manuel, dont ton adresse e-mail. Le bot réutilise cette adresse pour les champs comme « Mail », « Adresse e-mail » et « Gmail ». Pour une ancienne fiche sans e-mail, renseigne-le une fois avant la prochaine reprise automatique.
+
+Pour compléter ou corriger ta fiche, arrête l’écoute du profil en laissant le tableau de bord ouvert, puis envoie `/profil` dans sa discussion privée. Après les questions manquantes, choisis la réponse à corriger. Appuie sur **Fermer** quand tu as terminé, puis envoie `/connecter` pour reprendre en simulation.
 
 Utilise un profil distinct par numéro WhatsApp. Chaque profil conserve sa session et sa liste de discussions. Une reconnexion automatique reprend cette liste si les discussions sont disponibles. Tu peux aussi définir `groupIds` dans la fiche, par exemple `["123456789@g.us", "987654321@g.us"]`. Une ancienne fiche avec `groupId` fonctionne toujours.
 
@@ -120,7 +136,7 @@ Le bot pose les questions de profil encore sans réponse avant d’activer l’�
    ```
 
 4. Sur la ligne du profil à l’arrêt, ouvre **Essai**, renseigne les trois champs, clique sur **Enregistrer**, puis sur **Lancer l’essai**. Le propriétaire déjà lié à Telegram peut aussi envoyer `/essai` dans sa discussion privée.
-5. Dans Telegram, complète la fiche si nécessaire, indique l’adresse de réception, ouvre l’invitation WhatsApp et appuie sur **J’ai rejoint**. Le lien est alors publié dans le groupe. Après la confirmation Google Forms, l’e-mail contient le lien et les réponses saisies. Reviens sur Telegram pour choisir **Valider les réponses** ou **À corriger**.
+5. Dans Telegram, complète la fiche si nécessaire, confirme l’adresse de réception ou choisis-en une autre, ouvre l’invitation WhatsApp et appuie sur **J’ai rejoint**. Le lien est alors publié dans le groupe. Après la confirmation Google Forms, l’e-mail contient le lien et les réponses saisies. Reviens sur Telegram pour choisir **Valider les réponses** ou **À corriger**.
 
 L’essai utilise la session du profil. Il se termine une fois le résultat connu. Les traces d’envoi d’essai sont séparées de celles de l’écoute habituelle. Si le tableau de bord affiche **Formulaire envoyé · e-mail à vérifier**, la réponse est déjà enregistrée dans Google Forms. Vérifie l’expéditeur et la réception avant de refaire un essai.
 

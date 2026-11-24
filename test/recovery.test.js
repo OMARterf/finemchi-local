@@ -30,6 +30,7 @@ test('la reprise rattrape plusieurs groupes et permet un nouvel ajout par Telegr
     groupId, formTitle:'', model:'',
     fields:[
       { labels:['Prénom'], value:'Alice' },
+      { labels:['Email'], value:'alice@example.org' },
       { labels:['Numéro de téléphone', 'Téléphone', 'N° de téléphone'], value:'0600000000' },
       { labels:['Vous êtes', 'Statut de membre', 'Type de membre'], value:'Ancien membre' },
       { labels:['Année universitaire', 'Année d’études', 'Année d’étude'], value:'4A' },

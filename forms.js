@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { decide } from './decisions.js'
 import { formId } from './messages.js'
 import { normalize } from './profile.js'
+import { isEmailAddress, isEmailQuestion } from './text.js'
 
 const formSelector = 'form[action*="/formResponse"]'
 const textSelector = 'textarea, input:not([type]), input[type=text], input[type=email], input[type=number], input[type=tel]'
@@ -68,7 +69,9 @@ function readForm(formSelector, textSelector, waitForOptions = false) {
         if (value) selected.add(value)
       }
     }
-    questions.push({ label, required, kind, selector, options: Array.from(options), selected: Array.from(selected), optionsDisabled })
+    const collectsEmail = kind === 'text' &&
+      (textFields[0].name === 'emailAddress' || (!label && textFields[0].type === 'email'))
+    questions.push({ label, required, kind, selector, options: Array.from(options), selected: Array.from(selected), optionsDisabled, collectsEmail })
   }
   const title = document.querySelector('[role=heading][aria-level="1"], h1')?.innerText ?? ''
   return { title, questions }
@@ -207,22 +210,34 @@ export async function fill(page, profile, ask, deepseek, capture) {
   const answers = await Promise.all(before.questions.map(question =>
     decide(question, decisionProfile, undefined, ask ? undefined : deepseek, before.questions)))
   const items = await page.$$(formSelector + ' [role=listitem]')
+  const emailRequired = before.questions.some(question => isEmailQuestion(question) && (question.required || question.selected.length))
+  let emailAnswer
   for (const [index, question] of before.questions.entries()) {
     const item = items[index]
+    const email = isEmailQuestion(question)
+    if (email && emailAnswer !== undefined) {
+      answers[index] = emailAnswer
+      await applyAnswer(page, item, question, emailAnswer)
+      continue
+    }
     if (!ask || answers[index] !== null || question.kind === 'unsupported') {
       await applyAnswer(page, item, question, answers[index])
       continue
     }
-    let prompt = question
+    let prompt = email ? { ...question, label: 'Adresse e-mail', required: emailRequired } : question
     do {
-      const answer = await ask(prompt, before.title || 'Formulaire Google')
+      let answer = await ask(prompt, before.title || 'Formulaire Google')
+      while (email && (answer === null ? emailRequired : !isEmailAddress(answer))) {
+        answer = await ask({ ...prompt, notice: 'Saisis une adresse e-mail valide.' }, before.title || 'Formulaire Google')
+      }
       if (answer === null && answers[index] !== null && question.kind === 'text') {
         await applyAnswer(page, item, question, '')
       }
       answers[index] = answer
       await applyAnswer(page, item, question, answers[index])
-      prompt = { ...question, notice: 'Google Forms signale que ta réponse est invalide. Vérifie le format demandé et réessaie.' }
+      prompt = { ...prompt, notice: 'Google Forms signale que ta réponse est invalide. Vérifie le format demandé et réessaie.' }
     } while (answers[index] !== null && await item.$('[aria-invalid=true], input:invalid, textarea:invalid'))
+    if (email) emailAnswer = answers[index]
   }
 
   const after = await page.evaluate(readForm, formSelector, textSelector)
@@ -243,7 +258,44 @@ function showsConfirmation(formSelector) {
   return document.querySelector('.vHW8K') !== null || recorded.test(document.body.innerText)
 }
 
-export async function processForm(page, url, profile, { submit, directory, ask, deepseek, signal, expectedFormId, onConfirmedAnswers, report = () => {} }, receivedAtMs) {
+export async function prefilledUrl(page) {
+  const result = await page.evaluate((formSelector, textSelector) => {
+    const form = document.querySelector(formSelector)
+    const url = new URL(form.action)
+    url.pathname = url.pathname.replace(/\/formResponse\/?$/, '/viewform')
+    url.search = ''
+    url.hash = ''
+    url.searchParams.set('usp', 'pp_url')
+    for (const item of form.querySelectorAll('[role=listitem]')) {
+      const text = item.querySelector(textSelector)
+      const values = text ? (text.value ? [text.value] : []) :
+        [...item.querySelectorAll('[aria-checked=true], [aria-selected=true]')].map(option =>
+          option.dataset.value ?? option.dataset.answerValue ?? option.getAttribute('aria-label'))
+      if (!values.length) continue
+      const names = [...item.querySelectorAll('[name]')].map(input => input.name)
+      let key = names.map(name => /^(entry\.\d+)(?:_sentinel)?$/.exec(name)?.[1]).find(Boolean)
+      if (!key && text?.name === 'emailAddress') key = 'emailAddress'
+      if (!key) {
+        const raw = item.getAttribute('data-params')
+        try {
+          const data = JSON.parse(raw?.startsWith('%.@.') ? '[' + raw.slice(4) : raw)
+          const entries = data?.[0]?.[4]
+          if (entries?.length === 1 && Number.isSafeInteger(entries[0][0])) key = 'entry.' + entries[0][0]
+        } catch {}
+      }
+      if (!key || values.some(value => typeof value !== 'string')) return { error:true }
+      for (const value of values) url.searchParams.append(key, value)
+    }
+    return { url:url.href }
+  }, formSelector, textSelector)
+  if (result.error || formId(result.url) !== formId(page.url())) {
+    throw new FormError('Impossible de créer un lien prérempli fiable pour ces champs. Aucune réponse n’a été envoyée.')
+  }
+  return result.url
+}
+
+export async function processForm(page, url, profile, { submit, directory, ask, deepseek, signal, expectedFormId, onConfirmedAnswers, deliverPrefill, report = () => {} }, receivedAtMs) {
+  if (deliverPrefill && submit) throw new FormError('Le lien prérempli est incompatible avec l’envoi automatique.')
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20000 })
   const id = formId(page.url())
   if (!id) throw new FormError('Le formulaire est inaccessible. Ouvre-le dans Chrome pour vérifier le lien et la connexion à ton compte Google.')
@@ -266,6 +318,21 @@ export async function processForm(page, url, profile, { submit, directory, ask, 
   let capturedAnswers
   const button = await fill(page, profile, ask, deepseek, answers => { capturedAnswers = answers })
   console.log('Formulaire rempli en %d ms depuis la réception locale.', Date.now() - receivedAtMs)
+  if (deliverPrefill) {
+    signal?.throwIfAborted()
+    const link = await prefilledUrl(page)
+    const expected = await page.evaluate(readForm, formSelector, textSelector)
+    await page.goto(link, { waitUntil:'domcontentloaded', timeout:20000 })
+    const reopened = await page.evaluate(readForm, formSelector, textSelector)
+    if (reopened.error || formId(page.url()) !== id ||
+        !answersMatch(expected, reopened, expected.questions.map(question => question.selected[0] ?? null))) {
+      throw new FormError('Le lien prérempli ne restitue pas toutes les réponses. Aucun lien n’a été transmis et aucune réponse n’a été envoyée.')
+    }
+    signal?.throwIfAborted()
+    await deliverPrefill(link)
+    report('prefilled')
+    return 'Lien prérempli transmis sur Telegram. Envoi manuel à effectuer dans ton navigateur. Le bot ne peut pas confirmer cet envoi.'
+  }
   if (!submit) {
     report('simulated')
     return 'Simulation terminée.\n\nLe formulaire est rempli dans Chrome. Aucune réponse n’a été envoyée.'

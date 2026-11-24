@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { formId } from './messages.js'
-import { exampleProfileEmail, isGroupId } from './profile.js'
+import { isGroupId, isProfileEmail, profileEmail } from './profile.js'
 import { isEmailLabel } from './text.js'
 import { processForm } from './forms.js'
 
@@ -26,7 +26,6 @@ export function isProfileTestMessage(message) {
 }
 
 function serialized(id) { return typeof id === 'string' ? id : id?._serialized ?? id?.$1 }
-function isEmail(value) { return typeof value === 'string' && value !== exampleProfileEmail && /^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/.test(value) && value.length <= 254 }
 function prompt(label, buttons) {
   return { label, ...(buttons?.length && { buttons }), options:[], selected:[], required:true, showSkipHint:false }
 }
@@ -68,23 +67,22 @@ export async function runProfileTest({ config, accountDirectory, session, page, 
   if (![serialized(info?.id), serialized(info?.gid)].includes(test.groupId)) {
     throw new ProfileTestError('L’invitation ne correspond pas au groupe d’essai configuré.')
   }
-  const emailField = profile.fields.find(field => field.labels.some(isEmailLabel))
-  let email = emailField?.value ?? ''
-  const question = prompt('Indique ou confirme l’adresse e-mail où recevoir les réponses de cet essai.' + (isEmail(email) ? '\n\nAdresse de la fiche : ' + email : ''), isEmail(email) ? ['Confirmer cette adresse', 'Saisir une autre adresse'] : [])
+  const savedEmail = profileEmail(profile.fields)
+  const question = prompt('Indique ou confirme l’adresse e-mail où recevoir les réponses de cet essai.' + (savedEmail ? '\n\nAdresse de la fiche : ' + savedEmail : ''), savedEmail ? ['Confirmer cette adresse', 'Saisir une autre adresse'] : [])
   let answer = await ask(question, 'Adresse e-mail de l’essai', signal)
-  if (answer === 'Confirmer cette adresse' && isEmail(email)) answer = email
+  if (answer === 'Confirmer cette adresse' && savedEmail) answer = savedEmail
   else if (answer === 'Saisir une autre adresse') answer = await ask(prompt('Saisis l’adresse e-mail pour cet essai.'), 'Adresse e-mail de l’essai', signal)
-  while (!isEmail(answer)) {
+  while (!isProfileEmail(answer)) {
     signal?.throwIfAborted()
     answer = await ask(prompt('Adresse invalide. Saisis une adresse e-mail valide.'), 'Adresse e-mail de l’essai', signal)
   }
-  email = answer.trim()
+  const email = answer
   const fields = profile.fields.map(field => {
     if (!field.labels.some(isEmailLabel)) return field
     const { ranked, ifUnavailable, ...fixedField } = field
     return { ...fixedField, value: email }
   })
-  if (!emailField) fields.push({ labels: ['Adresse e-mail', 'Email'], value: email })
+  if (!profileEmail(fields)) fields.push({ labels: ['Adresse e-mail', 'Email'], value: email })
   report('invitation')
   await notify('Rejoins le groupe WhatsApp privé pour ton essai :\n' + test.inviteUrl, signal)
   const joined = await ask(prompt('As-tu rejoint le groupe privé ?', ['J’ai rejoint', 'Annuler']), 'Essai du profil', signal)

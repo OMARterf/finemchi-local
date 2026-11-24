@@ -12,7 +12,7 @@ import { readDeepSeekConfig } from './decisions.js'
 import { linksFromMessage } from './messages.js'
 import { createLinkJournal } from './link-journal.js'
 import { FormError, processForm } from './forms.js'
-import { sharedTelegram, tokenInstructions, linkTelegram, notifyTelegram, askTelegram, telegramChat, listenForGroupRequests } from './telegram.js'
+import { sharedTelegram, tokenInstructions, linkTelegram, notifyTelegram, notifyPrefilledForm, askTelegram, telegramChat, listenForGroupRequests } from './telegram.js'
 import { isProfileTestMessage, ProfileTestError, runProfileTest } from './profile-test-flow.js'
 import { readProfileTestConfig, readProfileTestEmail } from './profile-test-settings.js'
 
@@ -215,12 +215,19 @@ async function listenToSession(options, profile, receive, prepareProfileForChat,
       if (telegram && (pairing || options.chooseChat)) await delay(2000, undefined, { signal:lifecycle.signal })
       const savedIds = normalizeGroupIds(dashboard?.resume ? dashboard : profile)
       let useSaved = dashboard?.resume || (!pairing && !options.chooseChat && savedIds.length)
-      if (!useSaved && savedIds.length && telegram && !pairing) {
-        const choice = await telegram.ask({ label:'Discussions enregistrées : ' + savedIds.join(', ') + '\n\nConserver cette liste ou la modifier ?', options:[], selected:[], required:true, buttons:['Conserver', 'Modifier'] }, 'Discussions WhatsApp', lifecycle.signal)
+      const confirmSaved = !useSaved && savedIds.length && telegram && !pairing
+      const savedChats = useSaved || confirmSaved
+        ? await Promise.all(savedIds.map(id => session.getChatById(id).catch(() => null))) : []
+      if (confirmSaved) {
+        const names = savedChats.map(chat => !chat ? 'Discussion indisponible' :
+          chat.name?.replace(/\s+/g, ' ').trim() || 'Discussion sans nom')
+        const choice = await telegram.ask({ label:'Discussions enregistrées\n' + names.map(name => '• ' + name).join('\n') +
+          '\n\nConserver cette liste ou la modifier ?', options:[], selected:[], required:true,
+          buttons:['Conserver', 'Modifier'] }, 'Discussions WhatsApp', lifecycle.signal)
         useSaved = choice === 'Conserver'
       }
       if (useSaved) {
-        chats = await Promise.all(savedIds.map(id => session.getChatById(id).catch(() => null)))
+        chats = savedChats
         const available = chats.every((chat, i) => isChatId(chat?.id?._serialized) &&
           (!dashboard?.resume || chat.id._serialized === savedIds[i]))
         if (!available && dashboard?.resume) {
@@ -248,13 +255,13 @@ async function listenToSession(options, profile, receive, prepareProfileForChat,
       lifecycle.signal.throwIfAborted()
       active = true
       report('listening', chats.map(chat => chat.id._serialized))
-      const modeName = mode === '--submit' ? 'envoi automatique' : 'simulation'
+      const modeName = options.prefill ? 'lien prérempli sur Telegram' : mode === '--submit' ? 'envoi automatique' : 'simulation'
       const names = () => chats.map(chat => '« ' + (chat.name || chat.id._serialized.split('@')[0]) + ' »').join(', ')
       console.log('Écoute active dans %s (%s%s).', names(), modeName, manual ? ', réponses manuelles sur Telegram' : '')
       if (telegram) {
         const notifyListening = () => telegram.notify(['Surveillance WhatsApp active · ' + userLabel,
           'Le bot cherche les formulaires dans ' + names() + '.\n' +
-            (mode === '--submit' ? 'Mode : envoi réel.' : 'Mode : simulation. Aucune réponse ne sera envoyée.'),
+            (options.prefill ? 'Mode : lien prérempli sur Telegram. Tu effectues l’envoi dans ton navigateur.' : mode === '--submit' ? 'Mode : envoi réel.' : 'Mode : simulation. Aucune réponse ne sera envoyée.'),
           'Pour ajouter un groupe WhatsApp, envoie /ajoutergroupe dans cette discussion.'].join('\n\n'), lifecycle.signal)
         groupRequests = telegram.groups(lifecycle.signal, async signal => {
           try {
@@ -376,7 +383,7 @@ async function runAccount(options, directory, { report, showTelegramLink, signal
     if (profileTest && normalizeGroupIds(profile).includes(profileTest.groupId)) {
       throw new ProfileTestError('Retire le groupe d’essai des discussions en écoute.')
     }
-    if (!sharedBot && (resume || remote || manual || chooseFilling)) {
+    if (!sharedBot && (resume || remote || manual || chooseFilling || options.prefill)) {
       if (resume) throw new ResumeError(tokenInstructions)
       report('setup')
       throw Error(tokenInstructions)
@@ -389,7 +396,7 @@ async function runAccount(options, directory, { report, showTelegramLink, signal
         }
       } else chatId = await link()
       report('telegramReady')
-      const delivery = mode === '--submit' ? 'Envoi réel' : 'Simulation'
+      const delivery = options.prefill ? 'Lien prérempli sur Telegram · envoi manuel' : mode === '--submit' ? 'Envoi réel' : 'Simulation'
       if (chooseFilling && !resume) {
         const filling = await ask({
           label: [
@@ -549,6 +556,7 @@ async function runAccount(options, directory, { report, showTelegramLink, signal
     }
 
     const run = { submit: mode === '--submit', directory: submissionDirectory, deepseek, report, signal: shutdown.signal }
+    if (options.prefill) run.deliverPrefill = url => notifyPrefilledForm(sharedBot, chatId, url, shutdown.signal)
     if (manual) run.ask = ask
     const seenLinks = new Set()
 

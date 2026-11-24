@@ -44,6 +44,7 @@ test('envoie les réponses vérifiées et permet un nouvel essai isolé', async 
       <div role="listitem"><div role="heading">Adresse e-mail *</div><input type="email" name="emailAddress" required></div>
       <div role="listitem"><div role="heading">Email *</div><input name="email" required></div>
       <div role="listitem"><div role="heading">Mail *</div><input name="mail" required></div>
+      <div role="listitem"><div role="heading">Adresse Gmail *</div><input name="gmail" required></div>
       <button>Envoyer</button></form>` })
     if (req.method() === 'POST') { posts++; return req.respond({ contentType: 'text/html', body: '<div class="vHW8K">Confirmation</div>' }) }
     return req.abort()
@@ -68,11 +69,16 @@ test('envoie les réponses vérifiées et permet un nouvel essai isolé', async 
     messages.push(JSON.parse(request.body))
     return new Response('{}', { status: messages.length === 3 ? 503 : 200 })
   })
+  let typed = 0
   const ask = async (question, title) => {
     if (title === 'Essai du profil') return 'J’ai rejoint'
     if (title === 'Résultat de l’essai') return 'Valider les réponses'
-    if (question.buttons?.includes('Saisir une autre adresse')) return 'Saisir une autre adresse'
+    if (question.buttons?.includes('Saisir une autre adresse')) {
+      assert.match(question.label, /Adresse de la fiche : old@example.org/)
+      return posts === 1 ? 'Confirmer cette adresse' : 'Saisir une autre adresse'
+    }
     assert.equal(question.buttons, undefined, 'Telegram doit ouvrir une saisie de texte')
+    typed++
     return 'new@example.org'
   }
   const args = { config, accountDirectory: directory, session, page, profile: { fields: [
@@ -81,10 +87,12 @@ test('envoie les réponses vérifiées et permet un nouvel essai isolé', async 
   assert.equal((await runProfileTest(args)).status, 'validated')
   assert.equal((await runProfileTest(args)).status, 'validated')
   assert.equal(posts, 2)
-  assert.deepEqual(messages.map(message => message.to), [['new@example.org'], ['new@example.org']])
+  assert.equal(typed, 1, 'la deuxième tentative reprend directement la fiche')
+  assert.deepEqual(messages.map(message => message.to), [['new@example.org'], ['old@example.org']])
   assert.match(messages[0].text, /Email : new@example.org/)
   assert.match(messages[0].text, /Adresse e-mail : new@example.org/)
   assert.match(messages[0].text, /Mail : new@example.org/)
+  assert.match(messages[0].text, /Adresse Gmail : new@example.org/)
   assert.doesNotMatch(messages[0].text, /old@example.org/)
   assert.doesNotMatch(messages[0].text, /other@example.org/)
   assert.deepEqual(await runProfileTest(args), { status: 'email_failed', submitted: true })

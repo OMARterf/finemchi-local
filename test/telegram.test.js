@@ -382,7 +382,9 @@ test('WhatsApp Web réutilise la session et passe directement au code Telegram q
   assert.equal(prompts.length, 0)
   await session.inject()
   await notified
+  assert.equal(notices.length, 2)
   assert.match(notices[0], /ABCD1234[\s\S]*Android[\s\S]*iPhone[\s\S]*Appareils connectés[\s\S]*Connecter plutôt avec un numéro de téléphone/)
+  assert.equal(notices[1], 'ABCD1234')
   assert.match(prompts[2].text, /Numéro invalide/)
   assert.equal(await selectWhatsAppChat(session, '', ask, signal), expected)
   assert.match(prompts[3].text, /2\. Groupe · Stages \(456@g.us\)/)

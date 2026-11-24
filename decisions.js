@@ -1,6 +1,6 @@
-import { exampleProfileEmail, normalize, profileNameFields } from './profile.js'
+import { normalize, profileEmail, profileNameFields } from './profile.js'
 import { chooseDestination, countryCode, isDestinationLabel } from './destinations.js'
-import { isEmailLabel } from './text.js'
+import { isEmailQuestion } from './text.js'
 import { readFile } from 'node:fs/promises'
 import util from 'node:util'
 
@@ -145,6 +145,7 @@ function memberStatus(value) {
 
 export async function decide(question, profile, choose = pick, deepseek, questions = []) {
   if (question.kind === 'unsupported') return null
+  if (isEmailQuestion(question)) return profileEmail(profile.fields)
   const label = normalize(question.label)
   const exact = profile.fields.find(field => field.labels.some(alias => normalize(alias) === label))
   const destination = profile.destination
@@ -164,10 +165,6 @@ export async function decide(question, profile, choose = pick, deepseek, questio
     const saved = savedValue(exact)
     const name = label.match(orderedName)
     if (name) return formatOrderedName(question, questions, profile.fields, name, saved)
-    if (isEmailLabel(label)) {
-      if (saved && saved !== exampleProfileEmail) return saved
-      return readSavedValue(profile.fields.filter(field => savedValue(field) !== exampleProfileEmail), isEmailLabel)
-    }
     const international = moroccanPhoneLabel(question.label)
     const position = questions.indexOf(question)
     const previous = questions[position - 1]

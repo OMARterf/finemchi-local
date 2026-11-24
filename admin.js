@@ -5,8 +5,8 @@ import { lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { listUsers, validUserId } from './users.js'
-import { isChatId, normalizeGroupIds, validate } from './profile.js'
-import { sharedTelegram, tokenInstructions, listenForMasterCommands, listenForProfileCommands, telegramChat, notifyTelegram, notifyTelegramMaster } from './telegram.js'
+import { completeProfile, isChatId, normalizeGroupIds, validate } from './profile.js'
+import { askTelegram, sharedTelegram, tokenInstructions, listenForMasterCommands, listenForProfileCommands, telegramChat, notifyTelegram, notifyTelegramMaster } from './telegram.js'
 import { masterAlerts } from './master-alerts.js'
 import { accountInUse, lockAccount } from './account-lock.js'
 import { removeTelegramBindings } from './telegram-inbox.js'
@@ -551,6 +551,28 @@ export function createAdmin({ onLifecycle = () => {}, forkWorker = fork, telegra
         if (!(await ids()).includes(id)) return 'Associe d’abord ton profil depuis le tableau de bord.'
         try { await startTest(id) }
         catch (error) { if (error.status) return error.message; throw error }
+      }, async (id, chatId) => {
+        if (!(await ids()).includes(id)) return 'Associe d’abord ton profil depuis le tableau de bord.'
+        const release = await serialize(id, async () => {
+          if (runs.get(id)?.child || runs.get(id)?.retrying || deleting.has(id) || closing) return
+          try { return await lockAccount(directory(id)) }
+          catch (error) { if (error.cause?.code !== 'EADDRINUSE') throw error }
+        })
+        if (!release) return 'Arrête l’écoute du compte ou ferme la fiche déjà ouverte, puis renvoie /profil.'
+        const deadline = AbortSignal.timeout(300000)
+        const signal = AbortSignal.any([commandListener.signal, deadline])
+        try {
+          const filename = join(directory(id), 'profile.json')
+          const options = { requireGroup:false }
+          const profile = validate(JSON.parse(await readFile(filename, 'utf8')), options)
+          const name = id === '@main' ? 'Compte principal' : id
+          await completeProfile(profile, filename, (question, title) =>
+            askTelegram(bot, chatId, question, title + ' · ' + name, signal), { ...options, review:true })
+          return 'Fiche enregistrée. Envoie /connecter pour reprendre l’écoute.'
+        } catch (error) {
+          if (deadline.aborted) return 'La fiche a expiré. Les réponses déjà enregistrées sont conservées. Envoie /profil pour continuer.'
+          throw error
+        } finally { await release() }
       })
       const supervisor = listenForMasterCommands(bot, commandListener.signal, async () => {
         const states = await Promise.all((await ids()).map(async id => {

@@ -116,7 +116,8 @@ test('le worker personnel remet le code au chat propriétaire puis actualise le 
     })
     assert.match(sent[0], /Mode de remplissage · Simulation/)
     assert.match(sent[1], /Mode : Simulation\nRemplissage : Manuel/)
-    assert.match(sent.at(-1), /ABCD1234[\s\S]*Appareils connectés/)
+    assert.match(sent.at(-2), /ABCD1234[\s\S]*Appareils connectés/)
+    assert.equal(sent.at(-1), 'ABCD1234')
     assert.ok(events.some(([event, value]) => event === 'fillingSelected' && value === 'manual'))
     assert.ok(events.some(([event]) => event === 'codeSent'))
     assert.doesNotMatch(JSON.stringify(events), /ABCD1234|212600000001/)
@@ -235,8 +236,9 @@ test('dashboard : comptes isolés, création, liaison et quatre modes de lanceme
   try {
     process.chdir(temp)
     const profile = { groupId: '123@g.us', destination: { countries: [], continents: ['Afrique'], confirmed: true },
-      fields: ['Nom', 'Prénom', 'Téléphone', 'Vous êtes', 'Année universitaire', 'Université']
-        .map(label => ({ labels: [label], value: 'Donnée privée de test' })) }
+      fields: [...['Nom', 'Prénom', 'Téléphone', 'Vous êtes', 'Année universitaire', 'Université']
+        .map(label => ({ labels: [label], value: 'Donnée privée de test' })),
+        { labels:['Gmail'], value:'initial@example.org' }] }
     for (const [directory, token] of [['.', '111'], ['users/alice', '222']]) {
       await mkdir(join(directory, '.sessions'), { recursive: true })
       await writeFile(join(directory, 'profile.json'), JSON.stringify(profile))
@@ -310,8 +312,11 @@ test('dashboard : comptes isolés, création, liaison et quatre modes de lanceme
           if (process.argv.includes('sara')) return Response.json({ok:true,result:{message_id:4}})
           update = { callback_query:{ id:'filling', from:{id:chat.id}, message:{chat,message_id:4}, data:filling === 'auto' ? 'choice-1' : 'choice-0' } }
         }
-        if (message.text.includes('Conserver cette liste')) update = { callback_query:{ id:'groups', from:{id:chat.id},
-          message:{chat,message_id:5}, data:process.argv.includes('alice') ? 'choice-1' : 'choice-0' } }
+        if (message.text.includes('Conserver cette liste')) {
+          await writeFile('discussions.txt', message.text)
+          update = { callback_query:{ id:'groups', from:{id:chat.id},
+            message:{chat,message_id:5}, data:process.argv.includes('alice') ? 'choice-1' : 'choice-0' } }
+        }
         if (message.text.includes('Ajouter une discussion ou terminer')) update = { callback_query:{ id:'groups-done', from:{id:chat.id},
           message:{chat,message_id:6}, data:'choice-1' } }
         if (message.text.includes('Réponds à ce message avec le nom d’un groupe')) update = { message:{ chat, text:'discussion de test', reply_to_message:{message_id:2} } }
@@ -330,13 +335,28 @@ test('dashboard : comptes isolés, création, liaison et quatre modes de lanceme
     await new Promise(resolve => admin.server.listen(0, '127.0.0.1', resolve))
     const base = 'http://127.0.0.1:' + admin.server.address().port
     const nativeFetch = globalThis.fetch
-    const endingNotices = []
-    t.mock.method(globalThis, 'fetch', (url, opts) => {
+    const endingNotices = [], reviewPrompts = []
+    t.mock.method(globalThis, 'fetch', async (url, opts) => {
       if (url === 'https://api.telegram.org/bot999:shared/getUpdates') return pollFixture(replies, opts)
       if (url === 'https://api.telegram.org/bot999:shared/sendMessage') {
-        endingNotices.push(JSON.parse(opts.body))
-        return Response.json({ ok:true, result:{} })
+        const outgoing = JSON.parse(opts.body)
+        if (!outgoing.reply_markup) {
+          endingNotices.push(outgoing)
+          return Response.json({ ok:true, result:{} })
+        }
+        const chat = { type:'private', id:Number(outgoing.chat_id) }
+        const message_id = 20 + reviewPrompts.push(outgoing)
+        const menu = outgoing.reply_markup.inline_keyboard?.flat()
+        const answer = menu?.find(button => button.text === (message_id === 21 ? 'Adresse e-mail' : 'Fermer'))
+        const update = answer ? { callback_query:{ id:'review-' + message_id, from:{id:chat.id},
+          message:{chat,message_id}, data:answer.callback_data } } :
+          { message:{ chat, reply_to_message:{message_id}, text:'corrige@example.org' } }
+        const filename = join(replies, 'review-' + message_id)
+        await writeFile(filename, JSON.stringify([update]))
+        await rename(filename, filename + '.json')
+        return Response.json({ ok:true, result:{message_id} })
       }
+      if (url === 'https://api.telegram.org/bot999:shared/answerCallbackQuery') return Response.json({ ok:true, result:true })
       assert.ok(url.startsWith(base))
       return nativeFetch(url, opts)
     })
@@ -360,12 +380,15 @@ test('dashboard : comptes isolés, création, liaison et quatre modes de lanceme
     browser = await puppeteer.launch({ channel:'chrome', headless:true })
     const page = await browser.newPage()
     await page.goto(base)
-    await page.click('[aria-label="Démarrer · Compte principal"]')
-    await page.click('[aria-label="Démarrer · alice"]')
+    await page.locator('[aria-label="Démarrer · Compte principal"]').click()
+    await page.locator('[aria-label="Démarrer · alice"]').click()
     await page.exposeFunction('aliceFormWaiting', () => access('users/alice/question-formulaire.txt').then(() => true, () => false))
     await page.waitForFunction(() => document.querySelector('#rows').textContent.includes('Simulation terminée') &&
       document.querySelector('#rows').textContent.includes('Réponse attendue sur Telegram'))
     await page.waitForFunction(() => window.aliceFormWaiting(), { polling:100 })
+    const names = await readFile('users/alice/discussions.txt', 'utf8')
+    assert.match(names, /Discussions enregistrées\s+• Discussion de test/)
+    assert.doesNotMatch(names, /@g\.us/)
     const intendedAlice = (await accounts()).find(account => account.id === 'alice')
     assert.equal(intendedAlice.resumeEnabled, true)
     assert.equal(intendedAlice.intended, true)
@@ -408,6 +431,15 @@ test('dashboard : comptes isolés, création, liaison et quatre modes de lanceme
       { chat_id:'444', text:'Bot arrêté · alice\n\nLa surveillance WhatsApp est arrêtée.' },
       { chat_id:'666', text:'Bot arrêté · vide\n\nLa surveillance WhatsApp est arrêtée.' }
     ])
+    await writeFile(join(replies,'review.tmp'), JSON.stringify([{ message:{from:{id:444},chat:{id:444,type:'private'},
+      date:Math.floor(Date.now()/1000),text:'/profil'} }]))
+    await rename(join(replies,'review.tmp'), join(replies,'review.json'))
+    await page.waitForFunction(() => window.endNoticeCount().then(count => count === 3), { polling:100 })
+    assert.match(endingNotices.at(-1).text, /Fiche enregistrée/)
+    assert.deepEqual(reviewPrompts.map(item => item.chat_id), ['444', '444', '444'])
+    assert.match(reviewPrompts[1].text, /Adresse e-mail[\s\S]*initial@example.org/)
+    assert.equal(JSON.parse(await readFile('users/alice/profile.json','utf8')).fields.at(-1).value, 'corrige@example.org')
+    assert.equal(JSON.parse(await readFile('users/vide/profile.json','utf8')).fields.at(-1).value, 'initial@example.org')
     assert.equal((await accounts())[0].state, 'En écoute')
     await page.click('#add')
     await page.type('[name=id]', 'sara')

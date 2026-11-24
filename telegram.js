@@ -56,7 +56,8 @@ async function sendTelegramText(bot, chatId, text, signal) {
   if (text) await callTelegram(bot, 'sendMessage', { chat_id:chatId, text }, signal)
 }
 
-export async function listenForProfileCommands(bot, signal, startProfile, testProfile) {
+export async function listenForProfileCommands(bot, signal, startProfile, testProfile, editProfile) {
+  const edits = new Set()
   await inbox(bot, 'commands', signal, async next => {
     while (true) {
       for (const { message } of await next()) {
@@ -78,11 +79,19 @@ export async function listenForProfileCommands(bot, signal, startProfile, testPr
           try { reply = await testProfile(profiles[0]) }
           catch { reply = 'L’essai n’a pas démarré. Vérifie son état dans le tableau de bord.' }
         }
+        else if (message.text?.trim() === '/profil' && editProfile) {
+          const edit = Promise.resolve().then(() => editProfile(profiles[0], chatId))
+            .catch(() => 'Impossible d’ouvrir la fiche. Vérifie le profil dans le tableau de bord.')
+            .then(text => text && notifyTelegram(bot, chatId, text, signal)).catch(() => {})
+          edits.add(edit)
+          void edit.then(() => edits.delete(edit))
+          continue
+        }
         if (reply) await notifyTelegram(bot, chatId, reply, signal)
           .catch(() => signal.throwIfAborted())
       }
     }
-  })
+  }).finally(() => Promise.all(edits))
 }
 
 export async function listenForMasterCommands(bot, signal, getStatuses) {
@@ -181,6 +190,12 @@ export async function linkTelegram(bot, { showLink, signal } = {}) {
 
 export function notifyTelegram(bot, chatId, text = 'Nouveau formulaire Google détecté sur WhatsApp.', signal) {
   return callTelegram(bot, 'sendMessage', { chat_id: chatId, text }, signal)
+}
+
+export function notifyPrefilledForm(bot, chatId, url, signal) {
+  const text = 'Formulaire prérempli · à envoyer manuellement\n\nOuvre ce lien dans Opera ou ton navigateur habituel, vérifie les réponses puis clique sur « Envoyer ».\n\nCe lien contient tes réponses : garde-le privé.\n\n' + url
+  if (text.length > 4096) throw Error('Le lien prérempli est trop long pour Telegram. Aucune réponse n’a été envoyée.')
+  return callTelegram(bot, 'sendMessage', { chat_id:chatId, text, link_preview_options:{ is_disabled:true } }, signal)
 }
 
 export async function askTelegram(bot, chatId, question, title, signal) {

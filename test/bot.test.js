@@ -229,6 +229,11 @@ test('associe les variantes du formulaire à la fiche en conservant les formats 
     ['Adresse e-mail', 'test@example.org'],
     ['email', 'test@example.org'],
     ['mail', 'test@example.org'],
+    ['Gmail', 'test@example.org'],
+    ['Adresse Gmail', 'test@example.org'],
+    ['Quelle est votre adresse email ?', 'test@example.org'],
+    ['Confirmez votre courriel', 'test@example.org'],
+    ['Adresse e-mail du responsable', null],
     ['Statut de membre', 'nouveau', ['nouveau', 'ancien membre']],
     ['Pays', 'Maroc'],
     ['Pays de destination (choix unique)', 'Maroc', ['Côte d’Ivoire', 'Maroc']],
@@ -245,6 +250,9 @@ test('associe les variantes du formulaire à la fiche en conservant les formats 
   assert.equal(await decide(questions[7], { fields: [{ labels:['Email'], value:'camille@example.org' }] }), null)
   const oldEmail = { fields: [{ labels:['Adresse e-mail'], value:'camille@example.org' }, { labels:['Mail'], value:'test@example.org' }] }
   assert.equal(await decide(questions[7], oldEmail), 'test@example.org')
+  assert.equal(await decide({ label:'Gmail', kind:'text', options:[] }, {
+    fields: [{ labels:['Adresse e-mail'], value:'test@example.org' }, { labels:['Gmail'], value:'old@example.org' }]
+  }), 'test@example.org')
   const oldProfile = { fields: [{ labels:['Nom et prénom'], value:'El Mansouri Léa-Marie' }] }
   assert.equal(await decide(questions[0], oldProfile), 'El Mansouri Léa-Marie')
   assert.equal(await decide(questions[2], oldProfile), null, 'un nom composé ne doit pas être scindé au hasard')
@@ -294,6 +302,7 @@ test('la préparation enregistre les réponses au fur et à mesure et reprend ap
   const completed = await completeProfile(saved, filename, async ({ label, options, buttons, showSkipHint }, title) => {
     prompts.push(label)
     if (label.startsWith('Prénom\n')) return 'Léa-Marie'
+    if (label.startsWith('Adresse e-mail\n')) return 'lea@example.org'
     if (label.startsWith('Numéro de téléphone\n')) return '0600000000'
     if (label.startsWith('Quel est ton')) {
       assert.equal(title, 'Classement des pays')
@@ -309,8 +318,8 @@ test('la préparation enregistre les réponses au fur et à mesure et reprend ap
     if (title === 'Classement des continents') return continents.shift()
     return options.at(-1) ?? 'FMPR'
   }, { notify: text => summaries.push(text) })
-  assert.deepEqual(prompts.slice(0, 5).map(label => label.split('\n')[0]),
-    ['Prénom', 'Numéro de téléphone', 'Statut de membre', 'Année universitaire', 'Dans quelle université étudies-tu ?'])
+  assert.deepEqual(prompts.slice(0, 6).map(label => label.split('\n')[0]),
+    ['Prénom', 'Adresse e-mail', 'Numéro de téléphone', 'Statut de membre', 'Année universitaire', 'Dans quelle université étudies-tu ?'])
   assert.equal(completed.fields[1].value, '0600000000')
   assert.equal(await decide({ label:'Nom complet', kind:'text', options:[] }, completed), 'Léa-Marie El Mansouri')
   const countryPrompts = prompts.filter(label => label.startsWith('Quel est ton'))
@@ -327,6 +336,23 @@ test('la préparation enregistre les réponses au fur et à mesure et reprend ap
   assert.deepEqual(completed, await load())
   assert.equal(await decide({ label: 'Vous êtes', kind: 'choice', options: ['Ancien membre'] }, completed), 'Ancien membre')
   assert.equal(await completeProfile(completed, filename, () => assert.fail('Fiche déjà complète')), completed)
+
+  const invalidEmail = { ...completed, fields: completed.fields.map(field =>
+    field.labels.includes('Email') ? { labels: ['Gmail'], value: 'camille@example.org' } : field) }
+  await writeFile(filename, JSON.stringify(invalidEmail))
+  const reviewReplies = ['adresse incomplète', 'lea@example.org', 'Adresse e-mail', 'nouvelle@example.org', 'Nom de famille', null, 'Fermer']
+  const reviewed = await completeProfile(invalidEmail, filename, async ({ label, notice }, title) => {
+    if (reviewReplies[0] === 'lea@example.org') assert.match(notice, /Adresse invalide/)
+    if (reviewReplies[0] === 'nouvelle@example.org') {
+      assert.equal(title, 'Corriger ton profil')
+      assert.match(label, /Réponse enregistrée · lea@example.org/)
+    }
+    assert.ok(reviewReplies.length, 'la fiche doit se fermer')
+    return reviewReplies.shift()
+  }, { review:true })
+  assert.equal(reviewed.fields.find(field => field.labels.includes('Gmail')).value, 'nouvelle@example.org')
+  assert.equal(await decide({ label:'Nom complet', kind:'text', options:[] }, reviewed), 'Léa-Marie El Mansouri')
+  assert.deepEqual(reviewed, await load())
 
   const legacy = { ...completed, destination: { countries: ['JP'], continents: ['Europe', 'Asie'] } }
   await writeFile(filename, JSON.stringify(legacy))
@@ -490,6 +516,7 @@ test('Chrome remplit, simule, confirme et déduplique avec des réponses réseau
   const page = await browser.newPage()
   await page.setRequestInterception(true)
   const membershipUrl = url.replace('/test/', '/membership/')
+  const emailUrl = url.replace('/test/', '/email/')
   let posts = 0, ambiguous = false
   page.on('request', req => {
     if (req.url() === short)
@@ -500,6 +527,14 @@ test('Chrome remplit, simule, confirme et déduplique avec des réponses réseau
       return req.respond({ contentType: 'text/html; charset=utf-8', body: memberFixture + enableMemberChoices + '</html>' })
     if (req.url() === membershipUrl + '?disabled')
       return req.respond({ contentType: 'text/html; charset=utf-8', body: memberFixture + '</html>' })
+    if (req.url() === emailUrl) {
+      return req.respond({ contentType:'text/html; charset=utf-8', body:
+        '<h1>Courriel</h1><form method="post" action="./formResponse">' +
+        '<div role="listitem"><div role="heading">Mail</div><input></div>' +
+        '<div role="listitem"><div role="heading">Adresse Gmail *</div><input required></div>' +
+        '<div role="listitem"><div role="heading">Contact *</div><input required type="email" name="emailAddress"></div>' +
+        '<button>Envoyer</button></form>' })
+    }
     if (req.method() === 'POST') {
       posts++
       const body = ambiguous ? '<p id="indisponible">Réponse indisponible</p>' : '<div class="vHW8K">Confirmation</div>'
@@ -541,6 +576,20 @@ test('Chrome remplit, simule, confirme et déduplique avec des réponses réseau
   assert.match(await run(member, false, membershipUrl), /Simulation terminée/)
   assert.equal(await page.$eval('[role=radio][aria-checked=true]', el => el.dataset.value), 'Ancien membre')
   await assert.rejects(run(member, false, membershipUrl + '?disabled'), /choix sont désactivés dans Google Forms[\s\S]*Vous êtes/)
+  const enteredEmail = 'participant@example.org'
+  const askEmail = t.mock.fn(({ label, required }) => {
+    assert.equal(label, 'Adresse e-mail')
+    assert.equal(required, true)
+    return enteredEmail
+  })
+  const formProfile = { ...profile, formTitle: '' }
+  await processForm(page, emailUrl, formProfile, { directory, submit:false, ask:askEmail }, Date.now())
+  assert.equal(askEmail.mock.callCount(), 1)
+  assert.deepEqual(await page.$$eval('input', inputs => inputs.map(input => input.value)), Array(3).fill(enteredEmail))
+  const savedEmail = 'fiche@example.org'
+  await processForm(page, emailUrl, { ...formProfile, fields:[{ labels:['Courriel'], value:savedEmail }] },
+    { directory, submit:false, ask:() => assert.fail('Le courriel de la fiche doit être réutilisé') }, Date.now())
+  assert.deepEqual(await page.$$eval('input', inputs => inputs.map(input => input.value)), Array(3).fill(savedEmail))
   assert.equal(posts, 2)
 })
 

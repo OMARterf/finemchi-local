@@ -13,7 +13,7 @@ export function launchOptions(args) {
     return { ...launchOptions(['--user', args[1], '--remote', '--choose-filling']), onboard: true }
   }
   let user, mode
-  let manual = false, remote = false, chooseFilling = false
+  let manual = false, remote = false, chooseFilling = false, prefill = false
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]
     if (arg === '--user' && !user) {
@@ -21,6 +21,8 @@ export function launchOptions(args) {
       if (!validUserId(user)) {
         throw Error('Donner un identifiant après --user, par exemple --user alice (minuscules, chiffres, - ou _).')
       }
+    } else if (arg === '--prefill' && !prefill) {
+      prefill = true
     } else if (arg === '--manual' && !manual) {
       manual = true
     } else if (arg === '--choose-filling' && !chooseFilling) {
@@ -38,7 +40,8 @@ export function launchOptions(args) {
     throw Error('--choose-filling fonctionne en simulation ou avec --submit, sans --manual.')
   }
   if (remote && mode && mode !== '--submit') throw Error('--remote fonctionne en simulation ou avec --submit.')
-  return { user, mode: mode ?? 'simulation', manual, remote, ...(chooseFilling && { chooseFilling }) }
+  if (prefill && mode) throw Error('--prefill fonctionne sans --submit ni autre mode : aucun envoi automatique.')
+  return { user, mode: mode ?? 'simulation', manual, remote, ...(chooseFilling && { chooseFilling }), ...(prefill && { prefill }) }
 }
 
 export async function listUsers() {
