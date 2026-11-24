@@ -266,7 +266,7 @@ async function selectWhatsAppCountry(page, phoneNumber, options) {
 export async function askWhatsAppNumber(userLabel, ask, signal) {
   const title = 'Connexion WhatsApp · ' + userLabel
   await ask({
-    label: 'Ta session WhatsApp sera ouverte sur notre serveur, dans un espace isolé et sécurisé. Le bot pourra lire tes discussions.',
+    label: 'La session WhatsApp sera ouverte dans un espace isolé et sécurisé. Le bot surveillera uniquement les groupes WhatsApp sélectionnés.',
     button: 'Connecter WhatsApp', options: [], required: true, selected: []
   }, title, signal)
   const question = {
