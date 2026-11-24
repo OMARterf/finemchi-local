@@ -266,7 +266,7 @@ async function selectWhatsAppCountry(page, phoneNumber, options) {
 export async function askWhatsAppNumber(userLabel, ask, signal) {
   const title = 'Connexion WhatsApp · ' + userLabel
   await ask({
-    label: 'Le PC qui héberge le bot sera ajouté à tes appareils connectés. Il pourra accéder à tes discussions WhatsApp.\n\nAppuie sur « Connecter WhatsApp » pour continuer.',
+    label: 'Ta session WhatsApp sera ouverte sur notre serveur, dans un espace isolé et sécurisé. Le bot pourra lire tes discussions.',
     button: 'Connecter WhatsApp', options: [], required: true, selected: []
   }, title, signal)
   const question = {
@@ -326,20 +326,22 @@ export async function askGroupInTerminal({ label, options }, _title, signal) {
   }
 }
 
-export async function selectWhatsAppChat(session, savedId, ask, signal, { byName = false } = {}) {
-  if (isChatId(savedId)) {
+export async function selectWhatsAppChat(session, savedId, ask, signal, { byName = false, groupsOnly = false } = {}) {
+  const allowed = groupsOnly ? isGroupId : isChatId
+  if (allowed(savedId)) {
     const saved = await session.getChatById(savedId).catch(() => null)
-    if (isChatId(saved?.id?._serialized)) return saved
+    if (allowed(saved?.id?._serialized)) return saved
   }
-  const title = 'Discussion à surveiller sur WhatsApp'
+  const title = groupsOnly ? 'Groupe à ajouter à l’écoute WhatsApp' : 'Discussion à surveiller sur WhatsApp'
   const question = { options: [], required: true, selected: [] }
   const query = byName ? await ask({ ...question,
-    label: 'Dans quelle discussion le bot doit-il chercher les formulaires ?',
-    replyHint: 'Réponds à ce message avec le nom d’un groupe ou d’une conversation privée.'
+    label: groupsOnly ? 'Quel groupe veux-tu ajouter ?' : 'Dans quelle discussion le bot doit-il chercher les formulaires ?',
+    replyHint: groupsOnly ? 'Réponds à ce message avec le nom du groupe WhatsApp.' : 'Réponds à ce message avec le nom d’un groupe ou d’une conversation privée.'
   }, title, signal) : ''
   signal.throwIfAborted()
-  const chats = (await session.getChats()).filter(chat => isChatId(chat.id?._serialized))
-  if (!chats.length) throw new WhatsAppError('Aucune discussion disponible sur ce compte WhatsApp. Vérifie que tes discussions apparaissent dans WhatsApp Web.')
+  const chats = (await session.getChats()).filter(chat => allowed(chat.id?._serialized))
+  if (!chats.length) throw new WhatsAppError(groupsOnly ? 'Aucun groupe WhatsApp disponible. Rejoins d’abord le groupe dans WhatsApp.' :
+    'Aucune discussion disponible sur ce compte WhatsApp. Vérifie que tes discussions apparaissent dans WhatsApp Web.')
   const names = chats.map(chat => chat.name?.replace(/\s+/g, ' ').trim() || chat.id._serialized.split('@')[0])
   const keys = names.map(normalize)
   const counts = new Map()

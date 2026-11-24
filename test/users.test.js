@@ -168,6 +168,6 @@ test('deux utilisateurs simultanés ont des fiches, des cookies et des onglets i
   } finally {
     for (const browser of browsers) if (browser.connected) await browser.close()
     process.chdir(cwd)
-    await rm(temp, { recursive: true, force: true })
+    await rm(temp, { recursive: true, force: true, maxRetries: 5 })
   }
 })

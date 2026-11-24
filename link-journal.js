@@ -43,7 +43,7 @@ export function createLinkJournal(directory) {
 
   return {
     settled: () => writes,
-    async begin({ period, startedAt, conversationId, mode, resume }) {
+    async begin({ period, startedAt, conversationId, conversationIds = [conversationId], mode, resume }) {
       if (!period || !Number.isSafeInteger(startedAt) || !conversationId || !mode) {
         throw Error('Période, discussion et mode requis pour le journal.')
       }
@@ -51,12 +51,14 @@ export function createLinkJournal(directory) {
       const journal = await update(journal => {
         if (!resume) {
           previousPendingCount = journal?.pending.length ?? 0
-          return { version:1, id:period, conversationId, mode, startedAt, checkpoint:startedAt, pending:[], completed:[] }
+          return { version:1, id:period, conversationId, mode, startedAt, checkpoint:startedAt, checkpoints:Object.fromEntries(conversationIds.map(id => [id, startedAt])), conversationIds, pending:[], completed:[] }
         }
         const current = active(journal, period)
-        if (current.startedAt !== startedAt || current.conversationId !== conversationId || current.mode !== mode) {
+        if (current.startedAt !== startedAt || JSON.stringify(current.conversationIds ?? [current.conversationId]) !== JSON.stringify(conversationIds) || current.mode !== mode) {
           throw Error('La reprise du journal ne correspond pas à la période active.')
         }
+        current.conversationIds ??= [current.conversationId]
+        current.checkpoints ??= { [current.conversationId]:current.checkpoint }
         // Les marqueurs Forms protègent les envois interrompus après la réservation.
         for (const item of current.pending) item.status = 'queued'
         return journal
@@ -67,7 +69,21 @@ export function createLinkJournal(directory) {
       const journal = await read()
       return journal?.id === period ? journal : null
     },
-    async observe(period, messages, checkpoint) {
+    async addConversation(period, conversationId, startedAt) {
+      return update(journal => {
+        const current = active(journal, period)
+        current.conversationIds ??= [current.conversationId]
+        current.checkpoints ??= { [current.conversationId]:current.checkpoint }
+        current.conversationStarts ??= {}
+        if (!current.conversationIds.includes(conversationId)) {
+          current.conversationIds.push(conversationId)
+          current.checkpoints[conversationId] = startedAt
+          current.conversationStarts[conversationId] = startedAt
+        }
+        return journal
+      })
+    },
+    async observe(period, messages, checkpoint, conversationId) {
       return update(journal => {
         const current = active(journal, period)
         const keys = new Set([
@@ -82,7 +98,11 @@ export function createLinkJournal(directory) {
             current.pending.push({ messageId:message.messageId, url, observedAt:message.observedAt, status:'queued' })
           }
         }
-        current.checkpoint = Math.max(current.checkpoint ?? 0, checkpoint)
+        if (conversationId) {
+          current.checkpoints ??= { [current.conversationId]:current.checkpoint }
+          current.checkpoints[conversationId] = Math.max(current.checkpoints[conversationId] ?? 0, checkpoint)
+          current.checkpoint = Math.min(...Object.values(current.checkpoints))
+        } else current.checkpoint = Math.max(current.checkpoint ?? 0, checkpoint)
         return journal
       })
     },

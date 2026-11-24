@@ -79,7 +79,10 @@ export async function boundChat(bot, chatId, signal) {
 function route(update) {
   const message = update.message
   if (message?.chat?.type === 'private') {
-    if (message.from?.id === message.chat.id && /^\/connecter(?:\s|$)/.test(message.text)) return 'commands'
+    if (message.from?.id === message.chat.id && /^\/(?:connecter|essai)(?:\s|$)/.test(message.text)) return 'commands'
+    if (message.from?.id === message.chat.id && /^\d+$/.test(message.chat.id) && message.text?.trim() === '/ajoutergroupe') {
+      return 'groups-' + message.chat.id
+    }
     if (/^\/(?:etat|monid)(?:\s|$)/.test(message.text ?? '')) return 'master-status'
     const start = /^\/start ([a-f0-9]{24})$/.exec(message.text)
     if (start) return 'link-' + start[1]
@@ -114,7 +117,7 @@ export async function withInbox(bot, key, poll, signal, work) {
   const directory = join(bot.directory, 'inbox')
   await mkdir(directory, { recursive:true, mode:0o700 })
   for (const name of await readdir(directory)) {
-    const match = /^(?:commands|master-status|(?:owner|chat)-\d+|link-[a-f0-9]{24})_(\d+)_\w+$/.exec(name)
+    const match = /^(?:commands|master-status|(?:owner|chat|groups)-\d+|link-[a-f0-9]{24})_(\d+)_\w+$/.exec(name)
     if (!match) continue
     try { process.kill(Number(match[1]), 0) } catch (error) {
       if (error.code === 'ESRCH') await rm(join(directory, name), { recursive:true, force:true })

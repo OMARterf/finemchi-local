@@ -235,7 +235,7 @@ test('dashboard : comptes isolés, création, liaison et quatre modes de lanceme
   try {
     process.chdir(temp)
     const profile = { groupId: '123@g.us', destination: { countries: [], continents: ['Afrique'], confirmed: true },
-      fields: ['Nom complet', 'Téléphone', 'Vous êtes', 'Année universitaire', 'Université']
+      fields: ['Nom', 'Prénom', 'Téléphone', 'Vous êtes', 'Année universitaire', 'Université']
         .map(label => ({ labels: [label], value: 'Donnée privée de test' })) }
     for (const [directory, token] of [['.', '111'], ['users/alice', '222']]) {
       await mkdir(join(directory, '.sessions'), { recursive: true })
@@ -310,6 +310,10 @@ test('dashboard : comptes isolés, création, liaison et quatre modes de lanceme
           if (process.argv.includes('sara')) return Response.json({ok:true,result:{message_id:4}})
           update = { callback_query:{ id:'filling', from:{id:chat.id}, message:{chat,message_id:4}, data:filling === 'auto' ? 'choice-1' : 'choice-0' } }
         }
+        if (message.text.includes('Conserver cette liste')) update = { callback_query:{ id:'groups', from:{id:chat.id},
+          message:{chat,message_id:5}, data:process.argv.includes('alice') ? 'choice-1' : 'choice-0' } }
+        if (message.text.includes('Ajouter une discussion ou terminer')) update = { callback_query:{ id:'groups-done', from:{id:chat.id},
+          message:{chat,message_id:6}, data:'choice-1' } }
         if (message.text.includes('Réponds à ce message avec le nom d’un groupe')) update = { message:{ chat, text:'discussion de test', reply_to_message:{message_id:2} } }
         if (message.text.includes('Sélectionne « Oui » pour confirmer')) update = { callback_query:{ id:'confirm', from:{id:chat.id}, message:{chat,message_id:3}, data:'choice-0' } }
         if (update) {
@@ -358,8 +362,10 @@ test('dashboard : comptes isolés, création, liaison et quatre modes de lanceme
     await page.goto(base)
     await page.click('[aria-label="Démarrer · Compte principal"]')
     await page.click('[aria-label="Démarrer · alice"]')
+    await page.exposeFunction('aliceFormWaiting', () => access('users/alice/question-formulaire.txt').then(() => true, () => false))
     await page.waitForFunction(() => document.querySelector('#rows').textContent.includes('Simulation terminée') &&
       document.querySelector('#rows').textContent.includes('Réponse attendue sur Telegram'))
+    await page.waitForFunction(() => window.aliceFormWaiting(), { polling:100 })
     const intendedAlice = (await accounts()).find(account => account.id === 'alice')
     assert.equal(intendedAlice.resumeEnabled, true)
     assert.equal(intendedAlice.intended, true)

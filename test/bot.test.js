@@ -190,11 +190,10 @@ test('un lien seul suffit dans le bon groupe, même avec une ancienne fiche', ()
   assert.throws(() => validate({ ...profile, fields: [...profile.fields, profile.fields[0]] }))
 })
 
-test('les cinq questions génériques utilisent uniquement la réponse personnelle configurée', async () => {
+test('les autres questions génériques utilisent uniquement la réponse personnelle configurée', async () => {
   const template = JSON.parse(await readFile(new URL('../profile.example.json', import.meta.url), 'utf8'))
   const configured = validate({ ...template, groupId: '123@g.us', model: 'test' })
   const questions = [
-    ['Nom et Prénom :', 'Camille Test'],
     ['Numéro de téléphone :', '0600000000'],
     ['Vous êtes :', 'Ancien membre', ['Nouveau membre', 'Ancien membre']],
     ['Année universitaire :', '4A', ['1A', '4A']],
@@ -208,6 +207,50 @@ test('les cinq questions génériques utilisent uniquement la réponse personnel
     field.value = answer
     assert.equal(await decide(question, configured, noAI), answer)
   }
+})
+
+test('associe les variantes du formulaire à la fiche en conservant les formats demandés', async () => {
+  const configured = { fields: [
+    { labels: ['Nom'], value: 'El Mansouri' },
+    { labels: ['Prénom'], value: 'Léa-Marie' },
+    { labels: ['Nom complet', 'Nom et prénom'], value: 'Ancienne valeur' },
+    { labels: ['Numéro de téléphone'], value: '06 00 00 00 00' },
+    { labels: ['Adresse e-mail'], value: 'test@example.org' },
+    { labels: ['Vous êtes'], value: 'Nouveau membre' }
+  ], destination: { countries: ['MA', 'CI'], continents: [] } }
+  const cases = [
+    ['Nom Prénom', 'El Mansouri Léa-Marie'],
+    ['Nom et\u00a0 Prénom', 'El Mansouri Léa-Marie'],
+    ['Prénom Nom', 'Léa-Marie El Mansouri'],
+    ['prénom nom', 'léa-marie el mansouri'],
+    ['numero telephone', '06 00 00 00 00'],
+    ['numero', '06 00 00 00 00'],
+    ['numéro +212', '+212600000000'],
+    ['Adresse e-mail', 'test@example.org'],
+    ['email', 'test@example.org'],
+    ['mail', 'test@example.org'],
+    ['Statut de membre', 'nouveau', ['nouveau', 'ancien membre']],
+    ['Pays', 'Maroc'],
+    ['Pays de destination (choix unique)', 'Maroc', ['Côte d’Ivoire', 'Maroc']],
+    ['Pays de destination (liste déroulante)', 'MA – Maroc', ['Ivory Coast', 'MA – Maroc'], 'dropdown']
+  ]
+  const questions = cases.map(([label, , options, kind]) => ({ label, options: options ?? [], kind: kind ?? (options ? 'choice' : 'text') }))
+  const noAI = () => assert.fail('Les réponses doivent être calculées à partir de la fiche')
+  for (const [index, question] of questions.entries()) {
+    assert.equal(await decide(question, configured, noAI, undefined, questions), cases[index][1], question.label)
+  }
+  assert.equal(await decide(questions[5], configured), null, 'un numéro isolé reste ambigu')
+  assert.equal(await decide(questions[3], configured), 'Léa-Marie El Mansouri', 'un seul libellé en minuscules ne dicte pas la casse')
+  assert.equal(await decide(questions[6], { fields: [{ labels:['Téléphone'], value:'+33600000000' }] }), null)
+  assert.equal(await decide(questions[7], { fields: [{ labels:['Email'], value:'camille@example.org' }] }), null)
+  const oldEmail = { fields: [{ labels:['Adresse e-mail'], value:'camille@example.org' }, { labels:['Mail'], value:'test@example.org' }] }
+  assert.equal(await decide(questions[7], oldEmail), 'test@example.org')
+  const oldProfile = { fields: [{ labels:['Nom et prénom'], value:'El Mansouri Léa-Marie' }] }
+  assert.equal(await decide(questions[0], oldProfile), 'El Mansouri Léa-Marie')
+  assert.equal(await decide(questions[2], oldProfile), null, 'un nom composé ne doit pas être scindé au hasard')
+  assert.equal(await decide({ label:'Nom complet', kind:'text', options:[] }, configured), 'Léa-Marie El Mansouri')
+  const coastFirst = { ...configured, destination: { countries: ['CI', 'MA'], continents: [] } }
+  assert.equal(await decide(questions.at(-1), coastFirst), 'Ivory Coast')
 })
 
 test('le modèle intervient seulement si une décision reste à prendre', async () => {
@@ -231,22 +274,27 @@ test('la préparation enregistre les réponses au fur et à mesure et reprend ap
   const initial = { ...profile, fields: [
     { labels: ['Nom complet'], value: 'Camille Test' },
     { labels: ['Téléphone'], value: '' },
+    { labels: ['Prénom'], value: 'Camille' },
     ...profile.fields
   ] }
   await writeFile(filename, JSON.stringify(initial))
   const interrupted = Error('Arrêt du listener')
   await assert.rejects(completeProfile(initial, filename, async ({ label }) => {
-    if (label.startsWith('Numéro de téléphone\n')) return '0600000000'
+    if (label.startsWith('Nom de famille\n')) return 'El Mansouri'
+    assert.match(label, /^Prénom\n/)
     throw interrupted
   }), interrupted)
   const saved = await load()
-  assert.equal(saved.fields[1].value, '0600000000')
+  assert.equal(saved.fields.find(field => field.labels.includes('Nom')).value, 'El Mansouri')
+  assert.equal(saved.fields.find(field => field.labels.includes('Prénom')).value, '')
 
   const prompts = [], summaries = []
   const countries = ['Japon', 'Espagne', 'Portugal', 'France', 'Italie', 'Maroc', 'Chili', 'continent']
   const continents = ['3', '3', 'Asie', 'passer']
   const completed = await completeProfile(saved, filename, async ({ label, options, buttons, showSkipHint }, title) => {
     prompts.push(label)
+    if (label.startsWith('Prénom\n')) return 'Léa-Marie'
+    if (label.startsWith('Numéro de téléphone\n')) return '0600000000'
     if (label.startsWith('Quel est ton')) {
       assert.equal(title, 'Classement des pays')
       assert.equal(showSkipHint, false)
@@ -261,8 +309,10 @@ test('la préparation enregistre les réponses au fur et à mesure et reprend ap
     if (title === 'Classement des continents') return continents.shift()
     return options.at(-1) ?? 'FMPR'
   }, { notify: text => summaries.push(text) })
-  assert.deepEqual(prompts.slice(0, 3).map(label => label.split('\n')[0]),
-    ['Statut de membre', 'Année universitaire', 'Dans quelle université étudies-tu ?'])
+  assert.deepEqual(prompts.slice(0, 5).map(label => label.split('\n')[0]),
+    ['Prénom', 'Numéro de téléphone', 'Statut de membre', 'Année universitaire', 'Dans quelle université étudies-tu ?'])
+  assert.equal(completed.fields[1].value, '0600000000')
+  assert.equal(await decide({ label:'Nom complet', kind:'text', options:[] }, completed), 'Léa-Marie El Mansouri')
   const countryPrompts = prompts.filter(label => label.startsWith('Quel est ton'))
   assert.match(countryPrompts[0], /^Quel est ton premier choix de pays/)
   assert.match(countryPrompts[1], /^Quel est ton deuxième choix de pays \?\n\nPays ajoutés : Japon/)
@@ -342,6 +392,17 @@ test('la préparation enregistre les réponses au fur et à mesure et reprend ap
     assert.deepEqual(saved.destination.countries, ['MA', 'FR'])
     assert.deepEqual(saved.destination.continentDraft ?? [], expectedDraft)
   }
+
+  const sampleNames = { ...completed, fields: completed.fields.map(field => {
+    if (field.labels.includes('Nom')) return { labels: field.labels, value: '' }
+    if (field.labels.includes('Prénom')) return { labels: field.labels, value: '' }
+    return field
+  }) }
+  await writeFile(filename, JSON.stringify(sampleNames))
+  const answers = ['Exemple', 'Camille']
+  const confirmed = await completeProfile(sampleNames, filename, () => answers.shift())
+  assert.equal(await decide({ label:'Prénom Nom', kind:'text', options:[] }, confirmed), 'Camille Exemple')
+  await completeProfile(await load(), filename, () => assert.fail('Les noms confirmés restent enregistrés'))
 })
 
 test('le remplissage automatique rapproche les libellés avec DeepSeek et reprend uniquement une valeur du profil', async t => {
@@ -396,7 +457,18 @@ const item = (label, control) => '<div role="listitem"><div role="heading">' + l
 const fixture = '<html><meta charset="utf-8"><h1>Stages été</h1><form method="post" action="./formResponse">' +
   item('Nom', '<input type="text" required name="nom">') +
   item('Pays', '<div role="radio" data-value="Portugal" aria-checked="false" onclick="this.setAttribute(\'aria-checked\',\'true\')">Portugal</div>') +
-  item('Ville', '<div role="listbox" onclick="this.lastElementChild.hidden=false">Ville <div hidden role="option" data-value="Porto" onclick="this.setAttribute(\'aria-selected\',\'true\')">Porto</div></div>') +
+  item('Ville', `<div role="listbox" aria-expanded="false" onclick="
+    if (event.target === this) setTimeout(() => {
+      this.setAttribute('aria-expanded', 'true')
+      this.lastElementChild.hidden = false
+    }, 60)
+    ">Ville
+    <div role="option" data-value="Porto" style="height:0;overflow:hidden">Porto</div>
+    <div hidden role="option" data-value="Porto" onclick="setTimeout(() => {
+      this.setAttribute('aria-selected', 'true')
+      this.parentNode.setAttribute('aria-expanded', 'false')
+    }, 60)">Porto</div>
+  </div>`) +
   item('Période', '<div role="checkbox" data-answer-value="Août" onclick="this.setAttribute(\'aria-checked\',\'true\')">Août</div>') +
   '<button>Envoyer</button></form></html>'
 
@@ -470,4 +542,13 @@ test('Chrome remplit, simule, confirme et déduplique avec des réponses réseau
   assert.equal(await page.$eval('[role=radio][aria-checked=true]', el => el.dataset.value), 'Ancien membre')
   await assert.rejects(run(member, false, membershipUrl + '?disabled'), /choix sont désactivés dans Google Forms[\s\S]*Vous êtes/)
   assert.equal(posts, 2)
+})
+
+
+test('plusieurs discussions sont filtrées sans accepter une discussion étrangère', () => {
+  const multiple = { ...profile, groupIds:['123@g.us', '456@g.us'] }
+  assert.deepEqual(linksFromMessage({ ...message, from:'456@g.us' }, multiple, 100000), [short])
+  assert.deepEqual(linksFromMessage({ ...message, from:'789@g.us' }, multiple, 100000), [])
+  assert.deepEqual(linksFromMessage({ ...message, from:'42@lid' }, multiple, 100000, ['42@lid']), [short])
+  assert.throws(() => validate({ ...multiple, groupIds:['incorrect'] }), /groupIds invalide/)
 })

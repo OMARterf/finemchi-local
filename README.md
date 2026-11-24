@@ -1,6 +1,6 @@
 # Inscriptions aux stages d’été
 
-Le bot écoute le groupe WhatsApp d’un étudiant. À l’arrivée d’un lien Google Forms, il ouvre le formulaire dans Chrome, reporte les données de la fiche et choisit la première destination disponible dans l’ordre indiqué. Il dispose d’un mode simulation pour voir les réponses avant d’activer l’envoi automatique.
+Le bot écoute les discussions WhatsApp choisies par chaque étudiant. À l’arrivée d’un lien Google Forms, il ouvre le formulaire dans Chrome, reporte les données de la fiche et choisit la première destination disponible dans l’ordre indiqué. Il dispose d’un mode simulation pour voir les réponses avant d’activer l’envoi automatique.
 
 Pour suivre une inscription dans le code, de la réception du message au choix du pays, consulte le [guide de lecture pour développeurs Python, Java ou C++](LIRE-LE-CODE.md).
 
@@ -24,7 +24,7 @@ Si un formulaire exige un compte Google, lance `npm.cmd start -- --google` pour 
 
 ### Tableau de bord administrateur
 
-Ouvre le tableau de bord local. Il retrouve le compte principal et les profils du dossier `users`. Pour ajouter un profil, clique sur **Nouveau compte** et saisis son identifiant. Le bot te demandera quelle discussion écouter sur Telegram. [Tableau de bord local](http://127.0.0.1:4317)
+Ouvre le tableau de bord local. Il retrouve le compte principal et les profils du dossier `users`. Pour ajouter un profil, clique sur **Nouveau compte** et saisis son identifiant. Tu peux saisir plusieurs IDs WhatsApp séparés par des virgules, ou sélectionner les discussions sur Telegram. [Tableau de bord local](http://127.0.0.1:4317)
 
 Dans le tableau de bord, choisis le mode d’envoi. Le propriétaire du compte choisit le mode de remplissage dans sa discussion privée Telegram à chaque démarrage manuel.
 
@@ -48,9 +48,13 @@ Tous les profils utilisent le bot configuré dans `.secrets/telegram.env`. Chaqu
 
 5. Deux secondes après que WhatsApp est prêt, réponds dans Telegram avec le nom du groupe ou du contact. La recherche ignore les différences d’accents, de casse et de ponctuation. Appuie sur **Oui** ou réponds « oui » à la proposition pour écouter cette discussion. Avec **Non**, un nom ambigu ou un nom introuvable, tu reçois la liste numérotée des groupes et conversations privées de ce compte. Réponds avec le numéro de ton choix.
 
-Utilise un profil distinct par numéro WhatsApp. Chaque profil conserve sa session et la discussion choisie. Un démarrage à distance te redemande le nom. Une reconnexion automatique reprend la discussion enregistrée si elle est disponible.
+6. Appuie sur **Ajouter** pour écouter une autre discussion, puis sur **Terminer** pour enregistrer la liste. Au démarrage suivant, **Conserver** reprend la liste et **Modifier** permet de la refaire.
 
-**En écoute** apparaît quand la discussion est prête. La table affiche son ID WhatsApp. Clique sur le nom du compte pour suivre la liaison, l’attente sur Telegram et le résultat. **Arrêter** ferme uniquement ce compte. Un compte lancé depuis le terminal apparaît comme **Ouvert ailleurs** et se contrôle depuis son terminal.
+Utilise un profil distinct par numéro WhatsApp. Chaque profil conserve sa session et sa liste de discussions. Une reconnexion automatique reprend cette liste si les discussions sont disponibles. Tu peux aussi définir `groupIds` dans la fiche, par exemple `["123456789@g.us", "987654321@g.us"]`. Une ancienne fiche avec `groupId` fonctionne toujours.
+
+**En écoute** apparaît quand les discussions sont prêtes. La table affiche leurs IDs WhatsApp. Clique sur le nom du compte pour suivre la liaison, l’attente sur Telegram et le résultat. **Arrêter** ferme uniquement ce compte. Un compte lancé depuis le terminal apparaît comme **Ouvert ailleurs** et se contrôle depuis son terminal.
+
+Pour ajouter un groupe pendant l’écoute, envoie `/ajoutergroupe` dans la discussion Telegram privée du profil. Réponds avec le nom d’un groupe WhatsApp que tu as déjà rejoint, puis confirme le choix. Le bot actualise le message de surveillance et le tableau de bord, et détecte les nouveaux liens de ce groupe.
 
 Pour retirer un profil ajouté, arrête-le, clique sur **Supprimer** sur sa ligne et confirme. Sa fiche, ses sessions locales, son historique d’envoi et ses liaisons Telegram sont effacés. Le compte principal reste disponible.
 
@@ -62,11 +66,11 @@ Quand un profil du tableau de bord s’arrête ou se termine sur erreur, le bot 
 
 ### Reprendre l’écoute après une coupure
 
-Active **Reprise auto** pour le profil dans le tableau de bord. Démarre-le une première fois et attends **En écoute**. Le tableau de bord réutilisera ensuite la discussion, le mode de remplissage et la session enregistrés. Pour reprendre une écoute en **Envoi réel**, coche aussi **Autoriser la reprise en réel** sur ce profil. Une écoute en simulation redémarre en simulation.
+Active **Reprise auto** pour le profil dans le tableau de bord. Démarre-le une première fois et attends **En écoute**. Le tableau de bord réutilisera ensuite les discussions, le mode de remplissage et la session enregistrés. Pour reprendre une écoute en **Envoi réel**, coche aussi **Autoriser la reprise en réel** sur ce profil. Une écoute en simulation redémarre en simulation.
 
 Utilise **Arrêter** pour désactiver la reprise du lancement en cours. Après avoir fermé le tableau de bord, relance-le avec `npm.cmd start` pour reprendre les profils qui étaient encore en écoute. Si une session expire ou qu’une configuration manque, vérifie le profil et démarre-le manuellement.
 
-Lors d’une reprise, le bot traite les liens en attente et cherche les liens manqués parmi les 50 derniers messages de la discussion active. Le tableau de bord et le compte maître signalent un historique incomplet. Un démarrage manuel ouvre une nouvelle période de surveillance. Vérifie les envois marqués **À vérifier** dans Google Forms. Le marqueur local empêche une deuxième tentative automatique.
+Lors d’une reprise, le bot traite les liens en attente et cherche les liens manqués parmi les 50 derniers messages de chaque discussion active. Le tableau de bord et le compte maître signalent un historique incomplet. Un démarrage manuel ouvre une nouvelle période de surveillance. Vérifie les envois marqués **À vérifier** dans Google Forms. Le marqueur local empêche une deuxième tentative automatique, même si le formulaire est publié dans plusieurs groupes.
 
 ### Superviser les profils depuis Telegram
 
@@ -104,6 +108,22 @@ Le bot pose les questions de profil encore sans réponse avant d’activer l’�
 
 ## Faire un essai puis activer l’envoi
 
+### Vérifier un profil avec un groupe privé et un récapitulatif par e-mail
+
+1. Crée un groupe WhatsApp privé dédié au profil, avec publication autorisée pour ses membres. Récupère l’invitation et l’ID `@g.us`. Un compte déjà membre peut lister ses groupes avec `npm.cmd run groups -- --user organisateur` si `organisateur` est son profil local.
+2. Crée un Google Form d’essai sur une page, avec les champs à vérifier. Utilise un lien direct qui finit par `/viewform` et autorise plusieurs réponses si tu prévois de refaire l’essai. Les réponses seront enregistrées dans ce formulaire.
+3. Ajoute à `.secrets/test-email.env` les deux lignes ci-dessous, avec une clé d’envoi Resend et une adresse sur un domaine vérifié. Le fichier reste local. [Configuration de l’envoi chez Resend](https://resend.com/docs/api-reference/emails/send-email)
+
+   ```dotenv
+   PROFILE_TEST_RESEND_API_KEY=re_remplacer
+   PROFILE_TEST_EMAIL_FROM=essais@ton-domaine.fr
+   ```
+
+4. Sur la ligne du profil à l’arrêt, ouvre **Essai**, renseigne les trois champs, clique sur **Enregistrer**, puis sur **Lancer l’essai**. Le propriétaire déjà lié à Telegram peut aussi envoyer `/essai` dans sa discussion privée.
+5. Dans Telegram, complète la fiche si nécessaire, indique l’adresse de réception, ouvre l’invitation WhatsApp et appuie sur **J’ai rejoint**. Le lien est alors publié dans le groupe. Après la confirmation Google Forms, l’e-mail contient le lien et les réponses saisies. Reviens sur Telegram pour choisir **Valider les réponses** ou **À corriger**.
+
+L’essai utilise la session du profil. Il se termine une fois le résultat connu. Les traces d’envoi d’essai sont séparées de celles de l’écoute habituelle. Si le tableau de bord affiche **Formulaire envoyé · e-mail à vérifier**, la réponse est déjà enregistrée dans Google Forms. Vérifie l’expéditeur et la réception avant de refaire un essai.
+
 ### Répondre aux questions manquantes sur Telegram
 
 Dans le tableau de bord, démarre le profil en **Simulation**, puis choisis **Manuel** dans Telegram. Dès que le bot confirme **Écoute active** dans Telegram, publie le lien d’essai dans la discussion WhatsApp choisie.
@@ -116,7 +136,7 @@ Garde le programme et la fenêtre Google ouverts pendant l’échange. En simula
 
 Choisis **Automatique (IA)** dans Telegram. En simulation, Chrome affiche les réponses et tu peux les vérifier avant de cliquer sur **Envoyer**. Google peut enregistrer un brouillon pour un compte connecté. [Aide Google Forms](https://support.google.com/docs/answer/2839737)
 
-Le bot tente une reconnexion si WhatsApp Web se déconnecte. À chaque connexion il relit les 50 derniers messages du groupe et traite uniquement ceux reçus depuis le démarrage du programme. Les liens directs et les liens courts `forms.gle` sont pris en charge. Le journal distingue le formulaire rempli de la réponse confirmée par Google. Les durées commencent à la détection locale du message. La confirmation porte sur l’enregistrement de la réponse. L’attribution du pays dépend des organisateurs.
+Le bot tente une reconnexion si WhatsApp Web se déconnecte. À chaque connexion il relit les 50 derniers messages de chaque discussion surveillée et traite uniquement ceux reçus depuis le démarrage du programme. Les liens directs et les liens courts `forms.gle` sont pris en charge. Le journal distingue le formulaire rempli de la réponse confirmée par Google. Les durées commencent à la détection locale du message. La confirmation porte sur l’enregistrement de la réponse. L’attribution du pays dépend des organisateurs.
 
 ## Décisions du modèle
 

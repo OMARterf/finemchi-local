@@ -19,7 +19,7 @@
     <section class="board" aria-labelledby="board-title">
       <header><h2 id="board-title">Comptes</h2><button id="add" class="action" disabled>Nouveau compte</button></header>
       <div class="scroll" tabindex="0" aria-label="Liste des comptes">
-        <table><thead><tr><th>Compte</th><th>ID de la discussion WhatsApp</th><th>Envoi</th><th>Remplissage</th><th>État</th><th>Dernière activité</th><th>Reprise</th><th>Actions</th></tr></thead><tbody id="rows"></tbody></table>
+        <table><thead><tr><th>Compte</th><th>Discussions WhatsApp</th><th>Envoi</th><th>Remplissage</th><th>État</th><th>Dernière activité</th><th>Reprise</th><th>Actions</th></tr></thead><tbody id="rows"></tbody></table>
       </div>
     </section>
     <p id="error" role="alert"></p>
@@ -30,10 +30,23 @@
     <h2 id="create-title">Nouveau compte</h2>
     <form id="create-form">
       <label>Identifiant du compte<input name="id" required pattern="[a-z0-9][a-z0-9_\-]{0,39}" maxlength="40" placeholder="sara"></label>
-      <label>ID de la discussion WhatsApp (facultatif)<input name="groupId" placeholder="123456789@g.us"></label>
-      <small>Au démarrage, choisis le groupe ou la conversation à écouter dans Telegram.</small>
+      <label>IDs des discussions WhatsApp, séparés par des virgules (facultatif)<input name="groupId" placeholder="123456789@g.us, 987654321@g.us"></label>
+      <small>Tu peux aussi choisir les discussions à écouter dans Telegram au démarrage.</small>
       <button class="action" type="submit">Créer le compte</button>
       <p id="create-error" role="alert"></p>
+    </form>
+  </dialog>
+  <dialog id="profile-test" aria-labelledby="profile-test-title">
+    <div class="drawer-head"><span>Essai du profil</span><button class="action" id="test-close" type="button">Fermer</button></div>
+    <h2 id="profile-test-title"></h2>
+    <form id="test-form">
+      <label>ID du groupe WhatsApp d’essai<input name="groupId" placeholder="123456789@g.us" required></label>
+      <label>Invitation du groupe privé<input name="inviteUrl" type="url" placeholder="https://chat.whatsapp.com/…" required></label>
+      <label>Lien direct du Google Form d’essai<input name="formUrl" type="url" placeholder="https://docs.google.com/forms/…/viewform" required></label>
+      <small>Le bot publiera le lien dans le groupe d’essai, enverra une réponse au formulaire et transmettra le récapitulatif par e-mail.</small>
+      <button class="action" type="submit">Enregistrer</button>
+      <button class="action" type="button" id="test-run" disabled>Lancer l’essai</button>
+      <p id="test-feedback" role="status"></p>
     </form>
   </dialog>
   <dialog id="detail" aria-labelledby="detail-title">

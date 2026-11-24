@@ -38,3 +38,20 @@ test('une nouvelle période ne reprend pas la file précédente et une reprise d
   assert.deepEqual((await journal.snapshot('p2')).pending, [])
   await assert.rejects(journal.begin({ period:'p1', startedAt:100, conversationId:'other@g.us', mode:'simulation', resume:true }))
 })
+
+
+test('les points de reprise de chaque discussion restent indépendants', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'journal-groupes-'))
+  try {
+    const journal = createLinkJournal(directory)
+    await journal.begin({ period:'p', startedAt:100, conversationId:'1@g.us', conversationIds:['1@g.us', '2@g.us'], mode:'simulation' })
+    await journal.observe('p', [], 200, '1@g.us')
+    const state = await journal.observe('p', [], 100, '2@g.us')
+    assert.equal(state.checkpoints['1@g.us'], 200)
+    assert.equal(state.checkpoints['2@g.us'], 100)
+    assert.equal(state.checkpoint, 100)
+    const resumed = await journal.begin({ period:'p', startedAt:100, conversationId:'1@g.us', conversationIds:['1@g.us', '2@g.us'], mode:'simulation', resume:true })
+    assert.equal(resumed.checkpoints['2@g.us'], 100)
+    await assert.rejects(journal.begin({ period:'p', startedAt:100, conversationId:'1@g.us', conversationIds:['1@g.us'], mode:'simulation', resume:true }))
+  } finally { await rm(directory, { recursive:true, force:true }) }
+})

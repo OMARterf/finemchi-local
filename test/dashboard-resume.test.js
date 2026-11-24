@@ -44,7 +44,7 @@ test('le dashboard reprend seulement une intention validée et l’arrêt manuel
     for (let i = 0; i < 50 && launched.length === 0; i++) await new Promise(resolve => setTimeout(resolve, 20))
     assert.equal(launched.length, 1)
     assert.deepEqual(launched[0].args, ['--remote', '--manual', '--user', 'alice'])
-    assert.deepEqual(launched[0].dashboard, { period:'saved-period', startedAt:12345, resume:true, groupId:'456@lid' })
+    assert.deepEqual(launched[0].dashboard, { period:'saved-period', startedAt:12345, resume:true, groupId:'456@lid', groupIds:['456@lid'] })
     const account = (await (await fetch(base + '/api/accounts')).json()).find(item => item.id === 'alice')
     assert.equal(account.mode, 'Simulation')
     assert.equal(account.filling, 'Manuel')
@@ -55,6 +55,12 @@ test('le dashboard reprend seulement une intention validée et l’arrêt manuel
     assert.deepEqual(launched[1].dashboard, launched[0].dashboard)
     assert.deepEqual(launched[1].args, launched[0].args)
 
+    launched[1].emit('message', { event:'listening', value:['456@lid'] })
+    launched[1].emit('message', { event:'groupsChanged', value:['456@lid', '789@g.us'] })
+    const changed = (await (await fetch(base + '/api/accounts')).json()).find(item => item.id === 'alice')
+    assert.equal(changed.group, '456@lid, 789@g.us')
+    assert.equal(changed.state, 'En écoute')
+
     const stop = await fetch(base + '/api/accounts/alice/stop', { method:'POST',
       headers:{ Origin:base, 'X-Admin-Action':'1' } })
     assert.equal(stop.status, 202)
@@ -64,6 +70,7 @@ test('le dashboard reprend seulement une intention validée et l’arrêt manuel
     const stopped = (await (await fetch(base + '/api/accounts')).json()).find(item => item.id === 'alice')
     assert.equal(stopped.resumeEnabled, true)
     assert.equal(stopped.intended, false)
+    assert.deepEqual((await readDashboardState(userDirectory)).groupIds, ['456@lid', '789@g.us'])
   } finally { await admin.close() }
 
   const launchesAfterStop = []

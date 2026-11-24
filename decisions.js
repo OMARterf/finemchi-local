@@ -1,5 +1,6 @@
-import { normalize } from './profile.js'
+import { exampleProfileEmail, normalize, profileNameFields } from './profile.js'
 import { chooseDestination, countryCode, isDestinationLabel } from './destinations.js'
+import { isEmailLabel } from './text.js'
 import { readFile } from 'node:fs/promises'
 import util from 'node:util'
 
@@ -87,12 +88,6 @@ async function pick(model, instruction, data, optionCount) {
 }
 
 async function findField(question, profile, choose, fieldAI) {
-  const questionLabel = normalize(question.label)
-  for (const field of profile.fields) {
-    for (const alias of field.labels) {
-      if (normalize(alias) === questionLabel) return field
-    }
-  }
   if (!profile.model && !fieldAI?.apiKey) return null
   const instruction = 'Identifie le champ de sens identique, uniquement si la correspondance est certaine.'
   const data = { question: question.label, champs: profile.fields.map(field => field.labels) }
@@ -105,13 +100,56 @@ async function findField(question, profile, choose, fieldAI) {
   }
 }
 
-export async function decide(question, profile, choose = pick, deepseek) {
+const orderedName = /^(nom (?:et )?prenom|prenom (?:et )?nom|nom complet)( en minuscules?)?$/
+const phoneLabel = /^(?:(?:numero|n|n o|no) (?:de )?)?(?:telephone|tel|portable|mobile)$/
+const memberLabel = /^(?:vous etes|statut de membre|type de membre)$/
+
+function savedValue(field) {
+  return (field?.ranked?.[0] ?? field?.value) || null
+}
+
+function readSavedValue(fields, matches) {
+  return savedValue(fields.find(field => savedValue(field) && field.labels.some(matches)))
+}
+
+function formatOrderedName(question, questions, fields, name, exact) {
+  const { family, given, fromExample } = profileNameFields(fields)
+  const first = savedValue(given)
+  const last = savedValue(family)
+  const firstNameFirst = name[1].startsWith('prenom') || name[1] === 'nom complet'
+  const valueFromParts = first && last && family !== given && !fromExample
+    ? (firstNameFirst ? first + ' ' + last : last + ' ' + first) : null
+  const value = valueFromParts ?? exact ?? readSavedValue(fields, alias => {
+    const ordered = normalize(alias).match(orderedName)
+    return ordered && !ordered[2] && ordered[1] !== 'nom complet' && ordered[1].startsWith('prenom') === firstNameFirst
+  })
+  const lowercase = question.label.toLocaleLowerCase('fr')
+  const hasCapitalizedVariant = question.label === lowercase && questions.some(other =>
+    other.label !== lowercase && other.label.toLocaleLowerCase('fr') === lowercase)
+  return name[2] || hasCapitalizedVariant ? value?.toLocaleLowerCase('fr') ?? null : value
+}
+
+function moroccanPhoneLabel(label) {
+  return /^(?:numero(?: de telephone)?|telephone|tel|portable|mobile) 212$/.test(normalize(label)) && label.includes('+212')
+}
+
+function formatMoroccanPhone(value) {
+  const national = value?.replace(/[().\s-]/g, '').match(/^(?:\+212|00212|212|0)([5-8]\d{8})$/)?.[1]
+  return national ? '+212' + national : null
+}
+
+function memberStatus(value) {
+  if (/^nouveau(?: membre)?$/.test(value)) return 'nouveau'
+  if (/^ancien(?: membre)?$/.test(value)) return 'ancien'
+}
+
+export async function decide(question, profile, choose = pick, deepseek, questions = []) {
   if (question.kind === 'unsupported') return null
+  const label = normalize(question.label)
+  const exact = profile.fields.find(field => field.labels.some(alias => normalize(alias) === label))
   const destination = profile.destination
   if (destination?.countries && destination.continents) {
-    const label = normalize(question.label)
-    const field = profile.fields.find(field => field.labels.some(alias => normalize(alias) === label))
-    if (isDestinationLabel(label) || field?.labels.some(isDestinationLabel)) {
+    if (isDestinationLabel(label) || exact?.labels.some(isDestinationLabel)) {
       const local = chooseDestination(question, destination)
       if (!deepseek?.apiKey || question.kind === 'text' ||
           (local && countryCode(local) === destination.countries[0]) || question.options.every(option => countryCode(option))) return local
@@ -122,7 +160,30 @@ export async function decide(question, profile, choose = pick, deepseek) {
       }
     }
   }
-  const field = await findField(question, profile, choose, deepseek)
+  if (question.kind === 'text') {
+    const saved = savedValue(exact)
+    const name = label.match(orderedName)
+    if (name) return formatOrderedName(question, questions, profile.fields, name, saved)
+    if (isEmailLabel(label)) {
+      if (saved && saved !== exampleProfileEmail) return saved
+      return readSavedValue(profile.fields.filter(field => savedValue(field) !== exampleProfileEmail), isEmailLabel)
+    }
+    const international = moroccanPhoneLabel(question.label)
+    const position = questions.indexOf(question)
+    const previous = questions[position - 1]
+    const next = questions[position + 1]
+    // Un « numéro » seul peut aussi être un matricule ou un numéro de dossier.
+    const groupedPhone = label === 'numero' && previous?.kind === 'text' && next?.kind === 'text' &&
+      phoneLabel.test(normalize(previous.label)) && moroccanPhoneLabel(next.label)
+    if (international || groupedPhone || phoneLabel.test(label)) {
+      const value = saved ?? readSavedValue(profile.fields, alias => phoneLabel.test(normalize(alias)))
+      return international ? formatMoroccanPhone(value) : value
+    }
+    if (label === 'numero') return saved
+  }
+  const memberField = memberLabel.test(label) ? profile.fields.find(field =>
+    field.labels.some(alias => memberLabel.test(normalize(alias)))) : undefined
+  const field = exact ?? memberField ?? await findField(question, profile, choose, deepseek)
   if (!field || field.value === '') return null
 
   const preferences = field.ranked ?? [field.value]
@@ -131,6 +192,11 @@ export async function decide(question, profile, choose = pick, deepseek) {
     const expected = normalize(preference)
     const matches = question.options.filter(option => normalize(option) === expected)
     if (matches.length === 1) return matches[0]
+    const status = memberLabel.test(label) && memberStatus(expected)
+    if (status) {
+      const equivalents = question.options.filter(option => memberStatus(normalize(option)) === status)
+      if (equivalents.length === 1) return equivalents[0]
+    }
   }
   if (!field.ifUnavailable || !profile.model || question.options.length === 0) return null
   const optionIndex = await choose(

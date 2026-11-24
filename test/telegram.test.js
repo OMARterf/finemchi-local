@@ -112,9 +112,9 @@ test('le compte maître reçoit seulement les états récents de son chat privé
     message: { chat:{ id:chat, type }, from:{ id:from }, date:date + offset, text }
   })
   const updates = [
-    msg(777, 778, '/etat', 1), msg(778, 778, '/etat', 2), msg(777, 777, '/etat', 3, -121),
+    msg(777, 778, '/etat', 1), msg(778, 778, '/etat', 2), msg(777, 777, '/etat', 3, -300),
     msg(777, 777, '/etat', 4), msg(777, 777, '/etat alice', 5), msg(777, 777, '/etat inconnu', 6),
-    msg(778, 778, '/monid', 7), msg(777, 777, '/etat', 8, 121),
+    msg(778, 778, '/monid', 7), msg(777, 777, '/etat', 8, 300),
     msg(777, 777, '/etat', 9, 0, 'group')
   ]
   const replies = []
@@ -205,9 +205,11 @@ test('chaque discussion ne peut démarrer que son propre profil', async t => {
     message(444, '/connecter autre'), message(333, '/connecter ancien', { date:date-300 }),
     message(333, '/connecter groupe', { chat:{ type:'group', id:333 } }),
     message(333, '/connecter intrus', { from:{ id:444 } }), message(333, '/connecter alice --submit'),
-    message(333, '/connecter'), message(333, '/connecter perso'), message(555, '/connecter')
+    message(444, '/essai'), message(333, '/essai', { from:{ id:444 } }),
+    message(333, '/essai', { chat:{ type:'group', id:333 } }), message(333, '/essai', { date:date+300 }),
+    message(333, '/connecter'), message(333, '/connecter perso'), message(333, '/essai'), message(555, '/connecter')
   ]
-  const replies = [], started = []
+  const replies = [], started = [], tested = []
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     if (url.endsWith('/sendMessage')) {
       replies.push(JSON.parse(options.body))
@@ -220,8 +222,9 @@ test('chaque discussion ne peut démarrer que son propre profil', async t => {
   await assert.rejects(listenForProfileCommands(bot, stop.signal, async id => {
     started.push(id)
     if (id === 'perso') stop.abort()
-  }), {name:'AbortError'})
+  }, async id => { tested.push(id) }), {name:'AbortError'})
   assert.deepEqual(started, ['alice', 'perso'])
+  assert.deepEqual(tested, ['alice'])
   assert.equal(replies.length, 2)
   assert.equal(replies[0].chat_id, '333')
   assert.match(replies[0].text, /envoie \/connecter/)

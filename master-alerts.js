@@ -21,9 +21,9 @@ export function masterAlerts(send) {
       interruptions.delete(id)
       text = 'Écoute arrêtée manuellement · ' + account
     } else if (event === 'historyGap') {
-      dedupeKey = eventKey + ':' + (detail?.checkpoint ?? key ?? '')
+      dedupeKey = eventKey + ':' + (key ?? detail?.checkpoint ?? '')
       text = detail?.previousPending ? 'Liens en attente d’une ancienne écoute · ' + account + '\n\nVérifie ces liens dans la discussion WhatsApp.' :
-        'Historique WhatsApp incomplet · ' + account + '\n\nCertains liens peuvent manquer. Vérifie la discussion.'
+        'Historique WhatsApp incomplet · ' + account + '\n\nCertains liens peuvent manquer. Vérifie les discussions surveillées.'
     } else if (event === 'submissionUncertain') {
       dedupeKey = eventKey + ':' + (key ?? at)
       text = 'Envoi Google Forms à vérifier · ' + account + '\n\nVérifie dans Google Forms si la réponse a été enregistrée.'

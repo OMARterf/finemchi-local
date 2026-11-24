@@ -26,12 +26,15 @@ for (const [continent, codes] of Object.entries(regions)) {
 }
 for (const [name, code] of Object.entries({
   usa: 'US', uk: 'GB', 'grande bretagne': 'GB', uae: 'AE', 'coree du sud': 'KR',
-  tchequie: 'CZ', 'republique tcheque': 'CZ', turquie: 'TR', russie: 'RU', rdc: 'CD'
+  tchequie: 'CZ', 'republique tcheque': 'CZ', 'ivory coast': 'CI', turquie: 'TR', russie: 'RU', rdc: 'CD'
 })) countryNames.set(name, code)
 
 export function countryCode(name) {
   const country = name.replace(/\s*\([1-9]\d*\s+(?:places?|spots?)\)\s*$/i, '')
-  return countryNames.get(normalize(country))
+  const direct = countryNames.get(normalize(country))
+  if (direct) return direct
+  const prefixed = country.match(/^\s*([A-Z]{2})\s*[-–—:]\s*(.+)$/)
+  if (prefixed && countryNames.get(normalize(prefixed[2])) === prefixed[1]) return prefixed[1]
 }
 
 const destinationLabels = new Set([
@@ -42,7 +45,7 @@ const destinationLabels = new Set([
 ])
 
 export function isDestinationLabel(label) {
-  const text = normalize(label)
+  const text = normalize(label).replace(/ (?:choix unique|liste deroulante|texte libre)$/, '')
   return destinationLabels.has(text) || /^(?:quel pays (?:souhaitez vous|souhaites tu|voulez vous|veux tu) choisir|choisissez (?:votre|le) pays de (?:stage|destination))$/.test(text)
 }
 

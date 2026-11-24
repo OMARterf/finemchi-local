@@ -1,3 +1,5 @@
+import { normalizeGroupIds } from './profile.js'
+
 const respondentPath = /^\/forms\/(?:u\/\d+\/)?d\/((?:e\/)?[\w-]+)\/viewform\/?$/i
 const shortFormLink = /^https:\/\/forms\.gle\/[\w-]+(?:\?[^\s]*)?$/i
 
@@ -30,7 +32,7 @@ export function formLinks(body) {
 export function linksFromMessage(message, profile, startedAtMs, alternateId) {
   const chatId = message.fromMe ? message.to : message.from
   const startedAtSeconds = Math.floor(startedAtMs / 1000)
-  if (!chatId || (chatId !== profile.groupId && chatId !== alternateId) || message.timestamp < startedAtSeconds) {
+  if (!chatId || (!normalizeGroupIds(profile).includes(chatId) && !(Array.isArray(alternateId) ? alternateId : [alternateId]).includes(chatId)) || message.timestamp < startedAtSeconds) {
     return []
   }
   return formLinks(message.body ?? '')

@@ -7,12 +7,14 @@ import whatsapp from 'whatsapp-web.js'
 import { WhatsAppClient, WhatsAppError, PhoneNumberAuth, askWhatsAppNumber, sendWhatsAppCode, selectWhatsAppChat, alternateChatId, askGroupInTerminal } from './whatsapp-client.js'
 import { launchOptions, prepareUserDirectory, tabScript } from './users.js'
 import { lockAccount } from './account-lock.js'
-import { completeProfile, isChatId, saveProfile, validate } from './profile.js'
+import { completeProfile, isChatId, normalizeGroupIds, saveProfile, validate } from './profile.js'
 import { readDeepSeekConfig } from './decisions.js'
 import { linksFromMessage } from './messages.js'
 import { createLinkJournal } from './link-journal.js'
 import { FormError, processForm } from './forms.js'
-import { sharedTelegram, tokenInstructions, linkTelegram, notifyTelegram, askTelegram, telegramChat } from './telegram.js'
+import { sharedTelegram, tokenInstructions, linkTelegram, notifyTelegram, askTelegram, telegramChat, listenForGroupRequests } from './telegram.js'
+import { isProfileTestMessage, ProfileTestError, runProfileTest } from './profile-test-flow.js'
+import { readProfileTestConfig, readProfileTestEmail } from './profile-test-settings.js'
 
 const chrome = { channel: 'chrome', headless: false }
 const submissionDirectory = '.sessions/submissions'
@@ -73,10 +75,10 @@ async function reconcileHistory(chat, alternateId, receive, report, historyState
       if (!signal.aborted) console.error('Historique récent indisponible. Écoute directe active.')
     }
     if (signal.aborted) return
-    if (!complete && previous) report('historyGap', { checkpoint:previous })
+    if (!complete && previous) report('historyGap', { checkpoint:previous, conversationId:chat.id._serialized })
     const overlap = previous ? previous - 5 * 60 * 1000 : 0
     await receive(ordered.filter(message => Number(message.timestamp) * 1000 >= overlap), alternateId,
-      { history:true, complete, checkpoint })
+      { history:true, complete, checkpoint, conversationId:chat.id._serialized })
     historyState.incomplete = !complete
   } finally {
     historyState.scanning = false
@@ -85,7 +87,7 @@ async function reconcileHistory(chat, alternateId, receive, report, historyState
 
 async function listenToSession(options, profile, receive, prepareProfileForChat, telegram, report, stopSignal, historyState) {
   stopSignal.throwIfAborted()
-  const { user, mode, manual, remote, showWhatsApp, dashboard } = options
+  const { user, mode, manual, remote, showWhatsApp, dashboard, runTest, addGroup } = options
   const userLabel = user ?? 'Compte principal'
   let finish
   const ended = new Promise(resolve => { finish = resolve })
@@ -93,10 +95,13 @@ async function listenToSession(options, profile, receive, prepareProfileForChat,
   const pairingAbort = new AbortController()
   let pairing = false, pairingTimeout, startupTimeout, connectionTimeout
   let active = false, clientReady = false
-  let alternateId, chat, historyNeeded = false
+  let alternateIds = [], chats = [], historyNeeded = false
+  let testWork, groupRequests
   let historyScan = Promise.resolve()
-  function scanHistory() {
-    historyScan = historyScan.then(() => reconcileHistory(chat, alternateId, receive, report, historyState, lifecycle.signal))
+  function scanHistory(targets = [...chats]) {
+    historyScan = historyScan.then(async () => {
+      for (const chat of targets) await reconcileHistory(chat, alternateIds, receive, report, historyState.groups[chat.id._serialized], lifecycle.signal)
+    })
     return historyScan
   }
   const authOptions = { dataPath: '.sessions/whatsapp' }
@@ -174,18 +179,18 @@ async function listenToSession(options, profile, receive, prepareProfileForChat,
       if (!historyNeeded) return
       historyNeeded = false
       historyState.offline = false
-      historyState.incomplete = true
-      report('listening', chat.id._serialized)
+      for (const state of Object.values(historyState.groups)) state.incomplete = true
+      report('listening', chats.map(chat => chat.id._serialized))
       void scanHistory().catch(finish)
     } else if (['OPENING', 'PAIRING', 'TIMEOUT'].includes(state) && !connectionTimeout) {
       historyNeeded = true
       historyState.offline = true
-      historyState.incomplete = true
+      for (const state of Object.values(historyState.groups)) state.incomplete = true
       report('reconnecting')
       connectionTimeout = setTimeout(() => finish('connexion WhatsApp interrompue'), 30000)
     }
   })
-  session.on('message_create', message => { if (active) void receive(message, alternateId).catch(finish) })
+  session.on('message_create', message => { if (active) void receive(message, alternateIds).catch(finish) })
   session.once('ready', async () => {
     clientReady = true
     clearTimeout(startupTimeout)
@@ -201,30 +206,80 @@ async function listenToSession(options, profile, receive, prepareProfileForChat,
       clearTimeout(pairingTimeout)
       pairingAbort.abort()
       lifecycle.signal.throwIfAborted()
-      if (telegram && (pairing || options.chooseChat)) await delay(2000, undefined, { signal:lifecycle.signal })
-      const saved = pairing || options.chooseChat ? undefined : profile.groupId
-      chat = dashboard?.resume ? await session.getChatById(dashboard.groupId) :
-        await selectWhatsAppChat(session, saved, telegram?.ask ?? askGroupInTerminal, lifecycle.signal, { byName:phoneLogin })
-      if (dashboard?.resume && chat?.id?._serialized !== dashboard.groupId) {
-        throw new ResumeError('Discussion WhatsApp enregistrée introuvable. Relance le profil pour la choisir de nouveau.')
+      if (runTest) {
+        testWork = runTest(session, lifecycle.signal)
+        await testWork
+        finish('essai terminé')
+        return
       }
-      if (!isChatId(chat?.id?._serialized)) throw Error('Discussion WhatsApp introuvable')
-      alternateId = await alternateChatId(session, chat.id._serialized)
+      if (telegram && (pairing || options.chooseChat)) await delay(2000, undefined, { signal:lifecycle.signal })
+      const savedIds = normalizeGroupIds(dashboard?.resume ? dashboard : profile)
+      let useSaved = dashboard?.resume || (!pairing && !options.chooseChat && savedIds.length)
+      if (!useSaved && savedIds.length && telegram && !pairing) {
+        const choice = await telegram.ask({ label:'Discussions enregistrées : ' + savedIds.join(', ') + '\n\nConserver cette liste ou la modifier ?', options:[], selected:[], required:true, buttons:['Conserver', 'Modifier'] }, 'Discussions WhatsApp', lifecycle.signal)
+        useSaved = choice === 'Conserver'
+      }
+      if (useSaved) {
+        chats = await Promise.all(savedIds.map(id => session.getChatById(id).catch(() => null)))
+        const available = chats.every((chat, i) => isChatId(chat?.id?._serialized) &&
+          (!dashboard?.resume || chat.id._serialized === savedIds[i]))
+        if (!available && dashboard?.resume) {
+          throw new ResumeError('Discussion WhatsApp enregistrée introuvable. Relance le profil pour la choisir de nouveau.')
+        }
+        useSaved = available
+        if (available) chats = [...new Map(chats.map(chat => [chat.id._serialized, chat])).values()]
+      }
+      if (!useSaved) {
+        const ask = telegram?.ask ?? askGroupInTerminal
+        chats = [await selectWhatsAppChat(session, undefined, ask, lifecycle.signal, { byName:phoneLogin })]
+        if (telegram) {
+          while (true) {
+            const choice = await ask({ label:'Discussions choisies : ' + chats.map(chat => chat.name || chat.id._serialized).join(', ') + '\n\nAjouter une discussion ou terminer ?', options:[], selected:[], required:true, buttons:['Ajouter', 'Terminer'] }, 'Discussions WhatsApp', lifecycle.signal)
+            if (choice !== 'Ajouter') break
+            const next = await selectWhatsAppChat(session, undefined, ask, lifecycle.signal, { byName:true })
+            if (!chats.some(chat => chat.id._serialized === next.id._serialized)) chats.push(next)
+          }
+        }
+      }
+      if (!chats.length || chats.some(chat => !isChatId(chat?.id?._serialized))) throw Error('Discussion WhatsApp introuvable')
+      alternateIds = await Promise.all(chats.map(chat => alternateChatId(session, chat.id._serialized)))
       lifecycle.signal.throwIfAborted()
-      await prepareProfileForChat(chat.id._serialized, lifecycle.signal)
+      await prepareProfileForChat(chats.map(chat => chat.id._serialized), lifecycle.signal)
       lifecycle.signal.throwIfAborted()
       active = true
-      report('listening', chat.id._serialized)
+      report('listening', chats.map(chat => chat.id._serialized))
       const modeName = mode === '--submit' ? 'envoi automatique' : 'simulation'
-      const chatName = chat.name || chat.id._serialized.split('@')[0]
-      console.log('Écoute active dans « %s » (%s%s).', chatName, modeName, manual ? ', réponses manuelles sur Telegram' : '')
+      const names = () => chats.map(chat => '« ' + (chat.name || chat.id._serialized.split('@')[0]) + ' »').join(', ')
+      console.log('Écoute active dans %s (%s%s).', names(), modeName, manual ? ', réponses manuelles sur Telegram' : '')
       if (telegram) {
-        telegram.notify([
-          'Surveillance WhatsApp active · ' + userLabel,
-          'Le bot cherche les formulaires dans « ' + chatName + ' ».\n' +
-            (mode === '--submit' ? 'Mode : envoi réel.' : 'Mode : simulation. Aucune réponse ne sera envoyée.')
-        ].join('\n\n'))
-          .catch(() => console.error('Impossible de confirmer la connexion WhatsApp sur Telegram.'))
+        const notifyListening = () => telegram.notify(['Surveillance WhatsApp active · ' + userLabel,
+          'Le bot cherche les formulaires dans ' + names() + '.\n' +
+            (mode === '--submit' ? 'Mode : envoi réel.' : 'Mode : simulation. Aucune réponse ne sera envoyée.'),
+          'Pour ajouter un groupe WhatsApp, envoie /ajoutergroupe dans cette discussion.'].join('\n\n'), lifecycle.signal)
+        groupRequests = telegram.groups(lifecycle.signal, async signal => {
+          try {
+            const chat = await selectWhatsAppChat(session, undefined, telegram.ask, signal, { byName:true, groupsOnly:true })
+            const id = chat.id._serialized
+            if (chats.some(existing => existing.id._serialized === id)) {
+              await telegram.notify('Ce groupe est déjà en écoute.', signal)
+              return
+            }
+            await addGroup(id, signal)
+            chats.push(chat)
+            alternateIds.push(undefined)
+            report('groupsChanged', chats.map(chat => chat.id._serialized))
+            void scanHistory([chat]).catch(finish)
+            await notifyListening()
+          } catch (error) {
+            if (lifecycle.signal.aborted) return
+            const detail = signal.aborted ? 'La demande a expiré. Renvoie /ajoutergroupe pour recommencer.' :
+              error instanceof WhatsAppError ? error.message : 'Impossible d’ajouter le groupe. Vérifie WhatsApp et réessaie.'
+            await telegram.notify(detail, lifecycle.signal).catch(() => {})
+          }
+        }).catch(() => {
+          if (!lifecycle.signal.aborted) console.error('Commande Telegram /ajoutergroupe indisponible.')
+        })
+        notifyListening().catch(() => console.error('Impossible de confirmer la connexion WhatsApp sur Telegram.'))
       }
       await scanHistory()
     } catch (error) {
@@ -254,6 +309,8 @@ async function listenToSession(options, profile, receive, prepareProfileForChat,
     pairingAbort.abort()
     stopSignal.removeEventListener('abort', onStop)
     await session.destroy().catch(() => {})
+    await testWork?.catch(() => {})
+    await groupRequests
   }
 }
 
@@ -280,9 +337,11 @@ async function runAccount(options, directory, { report, showTelegramLink, signal
   const { user, mode, remote, chooseFilling } = options
   let { manual } = options
   const resume = dashboard?.resume === true
+  const profileTest = dashboard?.profileTest
+  const emailConfig = profileTest ? await readProfileTestEmail(process.cwd()) : undefined
   const userLabel = user ?? 'Compte principal'
   const profileOptions = { requireGroup:false }
-  const deepseek = (mode === 'simulation' || mode === '--submit') ? await readDeepSeekConfig() : undefined
+  const deepseek = !profileTest && (mode === 'simulation' || mode === '--submit') ? await readDeepSeekConfig() : undefined
   const usesTelegram = !['--google', '--groups'].includes(mode)
   let sharedBot
   try { if (usesTelegram) sharedBot = await sharedTelegram(process.cwd(), user) }
@@ -311,8 +370,11 @@ async function runAccount(options, directory, { report, showTelegramLink, signal
       if (resume) throw new ResumeError('Fiche du profil absente ou invalide. Vérifie la fiche et relance le profil.')
       throw error
     }
-    if (resume && (!isChatId(dashboard.groupId) || profile.groupId !== dashboard.groupId)) {
+    if (resume && (!normalizeGroupIds(dashboard).length || JSON.stringify(normalizeGroupIds(profile)) !== JSON.stringify(normalizeGroupIds(dashboard)))) {
       throw new ResumeError('La discussion enregistrée a changé. Relance le profil pour confirmer la discussion.')
+    }
+    if (profileTest && normalizeGroupIds(profile).includes(profileTest.groupId)) {
+      throw new ProfileTestError('Retire le groupe d’essai des discussions en écoute.')
     }
     if (!sharedBot && (resume || remote || manual || chooseFilling)) {
       if (resume) throw new ResumeError(tokenInstructions)
@@ -342,8 +404,8 @@ async function runAccount(options, directory, { report, showTelegramLink, signal
       }
       const filling = manual ? 'Manuel' : 'Automatique (IA)'
       if (!resume) await notifyTelegram(sharedBot, chatId, [
-        'Bot démarré · ' + userLabel,
-        'Mode : ' + delivery + '\nRemplissage : ' + filling,
+        (profileTest ? 'Essai demandé · ' : 'Bot démarré · ') + userLabel,
+        profileTest ? 'Préparation de la fiche et du groupe d’essai.' : 'Mode : ' + delivery + '\nRemplissage : ' + filling,
         'Connexion à WhatsApp en cours.'
       ].join('\n\n'), signal)
         .catch(() => {
@@ -375,17 +437,25 @@ async function runAccount(options, directory, { report, showTelegramLink, signal
   signal?.addEventListener('abort', stop, { once: true })
   if (signal?.aborted) await stop()
   const startedAtMs = Date.now()
-  const journal = dashboard ? createLinkJournal(process.cwd()) : undefined
+  const journal = dashboard && !profileTest ? createLinkJournal(process.cwd()) : undefined
   const period = dashboard?.period
   let journalState
-  const historyState = { checkpoint:0, incomplete:false, scanning:false, offline:false }
+  const historyState = { groups:{}, offline:false }
   const notify = (text, signal = shutdown.signal) => notifyTelegram(sharedBot, chatId, text, signal)
+  const ownTestGroup = profileTest ? undefined : (await readProfileTestConfig(directory).catch(() => undefined))?.groupId
   let chooseChat = !resume && Boolean(chatId)
-  async function prepareProfileForChat(groupId, signal) {
-    if (groupId !== profile.groupId) {
-      const updated = validate({ ...await loadProfile(profileOptions), groupId })
-      await saveProfile(profileFile, updated)
-      profile = updated
+  async function saveGroupSelection(current, groupIds) {
+    const updated = validate({ ...current, groupId:groupIds[0],
+      ...((groupIds.length > 1 || current.groupIds !== undefined) && { groupIds }) })
+    await saveProfile(profileFile, updated)
+    return updated
+  }
+  async function prepareProfileForChat(groupIds, signal) {
+    if (ownTestGroup && groupIds.includes(ownTestGroup)) {
+      throw new ResumeError('Le groupe d’essai est réservé aux vérifications. Choisis une autre discussion à écouter.')
+    }
+    if (groupIds && JSON.stringify(groupIds) !== JSON.stringify(normalizeGroupIds(profile))) {
+      profile = await saveGroupSelection(await loadProfile(profileOptions), groupIds)
     }
     chooseChat = false
     if (chatId) {
@@ -401,15 +471,36 @@ async function runAccount(options, directory, { report, showTelegramLink, signal
     if (journal && !journalState) {
       try {
         journalState = await journal.begin({
-          period, startedAt:dashboard.startedAt, conversationId:profile.groupId,
+          period, startedAt:dashboard.startedAt, conversationId:groupIds[0], conversationIds:groupIds,
           mode:mode === '--submit' ? 'submit' : 'simulation', resume
         })
       } catch { throw journalFailure() }
-      historyState.checkpoint = journalState.checkpoint
+      for (const id of groupIds) historyState.groups[id] = { startedAt:journalState.conversationStarts?.[id],
+        checkpoint:journalState.checkpoints?.[id] ?? journalState.checkpoint, incomplete:true, scanning:false }
       if (journalState.previousPendingCount) report('historyGap', { previousPending:true })
     }
+    for (const id of groupIds ?? []) historyState.groups[id] ??= { checkpoint:0, incomplete:true, scanning:false }
   }
-  const telegram = chatId ? { ask, notify } : undefined
+  async function addGroup(id, signal) {
+    if (id === ownTestGroup) throw new WhatsAppError('Ce groupe est réservé à l’essai du profil.')
+    const current = await loadProfile(profileOptions)
+    const ids = normalizeGroupIds(current)
+    if (JSON.stringify(ids) !== JSON.stringify(normalizeGroupIds(profile))) {
+      throw new WhatsAppError('La liste WhatsApp a été modifiée dans la fiche. Relance le profil pour la charger.')
+    }
+    signal.throwIfAborted()
+    const startedAt = Date.now()
+    const updated = await saveGroupSelection(current, [...ids, id])
+    try {
+      await journal?.addConversation(period, id, startedAt)
+    } catch (error) {
+      await saveProfile(profileFile, current)
+      throw error
+    }
+    historyState.groups[id] = { startedAt, checkpoint:startedAt, incomplete:true, scanning:false }
+    profile = updated
+  }
+  const telegram = chatId ? { ask, notify, groups:(signal, handler) => listenForGroupRequests(sharedBot, chatId, signal, handler) } : undefined
   let queue = Promise.resolve()
   try {
     if (stopping) return
@@ -429,35 +520,72 @@ async function runAccount(options, directory, { report, showTelegramLink, signal
       await page.setContent('<title>[' + userLabel + ' · Google] En attente</title><main><h1>Google Forms · ' + userLabel + '</h1><p>Le formulaire s’ouvrira ici à la détection d’un lien dans la discussion WhatsApp.</p></main>')
     }
 
+    if (profileTest) {
+      const runTest = async (session, testSignal) => {
+        let stage
+        try {
+          await prepareProfileForChat(null, testSignal)
+          const result = await runProfileTest({ config:profileTest,
+            accountDirectory:join(directory, '.sessions'), session, page, profile, notify, ask, emailConfig,
+            signal:testSignal, report(value) { stage = value; report('profileTest', value) } })
+          if (stage !== result.status) report('profileTest', result.status)
+          if (result.status === 'email_failed') await notify('Google Forms a enregistré la réponse d’essai. Le récapitulatif par e-mail est à vérifier avec l’administrateur.', testSignal)
+        } catch (error) {
+          if (testSignal.aborted) return
+          if (stage === 'email_failed') return
+          if (stage !== 'uncertain') report('profileTest', 'failed')
+          const detail = stage === 'uncertain' ? 'Vérifie les réponses dans le formulaire d’essai avant de relancer.' :
+            error instanceof ProfileTestError || error instanceof FormError ? error.message : 'Vérifie le groupe et la configuration d’essai avec l’administrateur.'
+          await notify('Essai interrompu.\n\n' + detail, testSignal).catch(() => {})
+        }
+      }
+      const reason = await listenToSession({ ...options, dashboard, runTest }, profile, undefined, undefined, telegram, report, shutdown.signal)
+      if (reason !== 'essai terminé' && !stopping) {
+        if (reason !== 'arrêt') report('profileTest', 'failed')
+        const detail = reason instanceof WhatsAppError ? reason.message : 'Vérifie la connexion WhatsApp avant de relancer l’essai.'
+        await notify(detail).catch(() => {})
+      }
+      return
+    }
+
     const run = { submit: mode === '--submit', directory: submissionDirectory, deepseek, report, signal: shutdown.signal }
     if (manual) run.ask = ask
     const seenLinks = new Set()
 
-    async function receive(input, alternateId, { history = false, complete = true, checkpoint } = {}) {
+    async function receive(input, alternateId, { history = false, complete = true, checkpoint, conversationId } = {}) {
       if (!profile || stopping) return
       const received = Array.isArray(input) ? input : [input]
       const observations = []
+      if (!conversationId && !Array.isArray(input)) {
+        const id = input.fromMe ? input.to : input.from
+        conversationId = normalizeGroupIds(profile).find(group => group === id)
+        if (!conversationId && alternateId.includes(id)) conversationId = normalizeGroupIds(profile).find((_, index) => alternateId[index] === id)
+      }
+      if (!conversationId || !historyState.groups[conversationId]) return
+      const groupState = historyState.groups[conversationId]
+      const alternate = alternateId[normalizeGroupIds(profile).indexOf(conversationId)]
       let observedThrough = 0
       const observedAt = Date.now()
       for (const message of received) {
+        if (isProfileTestMessage(message)) continue
         const messageChatId = message.fromMe ? message.to : message.from
-        if (!messageChatId || (messageChatId !== profile.groupId && messageChatId !== alternateId)) continue
+        if (!messageChatId || (messageChatId !== conversationId && messageChatId !== alternate)) continue
         observedThrough = Math.max(observedThrough, Math.min(Number(message.timestamp) * 1000 || 0, observedAt))
-        const links = linksFromMessage(message, profile, dashboard?.startedAt ?? startedAtMs, alternateId)
+        const links = linksFromMessage(message, profile, Math.max(groupState.startedAt ?? 0, dashboard?.startedAt ?? startedAtMs), alternateId)
         const messageId = message.id?._serialized
         if (!messageId || links.length === 0) continue
         observations.push({ messageId, urls:links, observedAt })
       }
       let queued = observations.flatMap(({ messageId, urls, observedAt }) => urls.map(url => ({ messageId, url, observedAt })))
       if (journal) {
-        const oldCheckpoint = historyState.checkpoint
+        const oldCheckpoint = groupState.checkpoint
         const nextCheckpoint = history
           ? (complete ? checkpoint : oldCheckpoint)
-          : (!historyState.offline && !historyState.incomplete && !historyState.scanning ? Math.max(oldCheckpoint, observedThrough) : oldCheckpoint)
+          : (!historyState.offline && !groupState.incomplete && !groupState.scanning ? Math.max(oldCheckpoint, observedThrough) : oldCheckpoint)
         if (!history && !queued.length && nextCheckpoint === oldCheckpoint) return
         try {
-          const current = await journal.observe(period, observations, nextCheckpoint)
-          historyState.checkpoint = Math.max(historyState.checkpoint, current.checkpoint)
+          const current = await journal.observe(period, observations, nextCheckpoint, conversationId)
+          groupState.checkpoint = Math.max(groupState.checkpoint, current.checkpoints[conversationId])
           const observed = new Set(queued.map(item => item.messageId + '\0' + item.url))
           queued = current.pending.filter(item => item.status === 'queued' && (history || observed.has(item.messageId + '\0' + item.url)))
         } catch { throw journalFailure() }
@@ -497,14 +625,14 @@ async function runAccount(options, directory, { report, showTelegramLink, signal
           })
         }).catch(error => {
           console.error(error.message)
-          if (journal) report('historyGap', { checkpoint:historyState.checkpoint })
+          if (journal) report('historyGap', { checkpoint:groupState.checkpoint, conversationId })
         }).finally(() => { if (journal) seenLinks.delete(key) })
       }
     }
 
     let retryingStartup = false
     while (!stopping) {
-      const reason = await listenToSession({ ...options, manual, chooseChat, dashboard }, profile, receive, prepareProfileForChat, telegram, report, shutdown.signal, historyState)
+      const reason = await listenToSession({ ...options, manual, chooseChat, dashboard, addGroup }, profile, receive, prepareProfileForChat, telegram, report, shutdown.signal, historyState)
       if (stopping || reason === 'arrêt') break
       if (reason instanceof ResumeError) throw reason
       if (dashboard && (!reason?.whatsAppState || reason.whatsAppState === 'startupIncomplete')) {

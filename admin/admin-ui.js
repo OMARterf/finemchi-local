@@ -13,6 +13,67 @@ const form = el('create-form')
 el('add').onclick = () => { el('create-error').textContent = ''; creation.showModal() }
 el('dismiss').onclick = () => creation.close()
 creation.onclose = () => { form.reset() }
+const testDialog = el('profile-test')
+const testForm = el('test-form')
+const testRun = el('test-run')
+const testSave = testForm.querySelector('[type=submit]')
+const testFeedback = el('test-feedback')
+let testSelection
+el('test-close').onclick = () => testDialog.close()
+testDialog.onclose = () => { testSelection = undefined }
+
+async function openTest(account) {
+  const path = '/api/accounts/' + account.id
+  testSelection = path
+  testForm.reset()
+  testSave.disabled = true
+  testRun.disabled = true
+  el('profile-test-title').textContent = account.name
+  testFeedback.textContent = 'Chargement des réglages…'
+  testDialog.showModal()
+  try {
+    const response = await fetch(path + '/test-config')
+    if (!response.ok) throw Error(await response.json())
+    const data = await response.json()
+    if (testSelection !== path) return
+    for (const name of ['groupId', 'inviteUrl', 'formUrl']) testForm.elements[name].value = data?.[name] ?? ''
+    testRun.disabled = !data
+    testFeedback.textContent = ''
+  } catch (error) {
+    if (testSelection === path) testFeedback.textContent = error.message
+  } finally { if (testSelection === path) testSave.disabled = false }
+}
+
+testForm.oninput = () => { testRun.disabled = true }
+testForm.onsubmit = async event => {
+  event.preventDefault()
+  const path = testSelection
+  testSave.disabled = true
+  const data = Object.fromEntries(new FormData(testForm))
+  try {
+    await post(path + '/test-config', data)
+    if (testSelection === path) {
+      testRun.disabled = [...new FormData(testForm)].some(([name, value]) => value !== data[name])
+      testFeedback.textContent = 'Réglages enregistrés.'
+    }
+  } catch (error) { if (testSelection === path) testFeedback.textContent = error.message }
+  finally { if (testSelection === path) testSave.disabled = false }
+}
+
+testRun.onclick = async () => {
+  const path = testSelection
+  testRun.disabled = true
+  try {
+    await post(path + '/test', {})
+    if (testSelection === path) testDialog.close()
+    await refresh()
+  } catch (error) {
+    if (testSelection === path) {
+      testFeedback.textContent = error.message
+      testRun.disabled = false
+    }
+  }
+}
 
 async function post(path, data) {
   const response = await fetch(path, { method:'POST',
@@ -122,6 +183,7 @@ function render() {
       row.cells[6].append(settings)
       const actions = node('div', 'account-actions', '')
       actions.append(node('button', 'action', ''))
+      actions.append(node('button', 'action test-action', 'Essai'))
       if (account.id !== '@main') {
         const remove = node('button', 'action danger', 'Supprimer')
         remove.setAttribute('aria-label', 'Supprimer · ' + account.name)
@@ -133,12 +195,13 @@ function render() {
     row.cells[1].textContent = account.group || 'À choisir'
     const mode = row.cells[2].firstChild
     row.cells[3].textContent = account.filling || '—'
-    if (account.active) {
+    if (account.active && !account.testing) {
       mode.value = account.mode === 'Envoi réel' ? 'real' : 'simulation'
     } else if (row.dataset.active === 'true') mode.value = 'simulation'
     row.dataset.active = String(account.active)
-    mode.hidden = account.external
-    mode.nextSibling.hidden = !account.external
+    mode.hidden = account.external || account.testing
+    mode.nextSibling.hidden = !account.external && !account.testing
+    mode.nextSibling.textContent = account.testing ? account.mode : 'Externe'
     mode.disabled = !live || account.active || pending.has(account.id)
     mode.className = mode.value === 'real' ? 'real' : ''
     const state = row.cells[4].firstChild
@@ -156,13 +219,16 @@ function render() {
     allowReal.checked = account.allowReal
     resume.disabled = !live || pending.has(account.id)
     allowReal.disabled = !live || pending.has(account.id)
-    const [action, remove] = row.cells[7].firstChild.children
+    const [action, testAction, remove] = row.cells[7].firstChild.children
     const realStart = !account.active && !account.external && mode.value === 'real'
     action.textContent = account.active ? 'Arrêter' : realStart ? 'Démarrer en réel' : 'Démarrer'
     action.className = realStart ? 'action real' : 'action'
     action.setAttribute('aria-label', action.textContent + ' · ' + account.name)
     action.disabled = !live || pending.has(account.id) || account.stopping || account.external
     action.onclick = () => command(account, account.active ? 'stop' : 'start', { mode:mode.value })
+    testAction.setAttribute('aria-label', 'Essai · ' + account.name)
+    testAction.disabled = action.disabled || account.active
+    testAction.onclick = () => openTest(account)
     if (remove) {
       remove.disabled = action.disabled || account.active
       remove.title = account.active || account.external ? 'Arrête ce compte avant de le supprimer.' : ''

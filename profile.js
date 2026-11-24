@@ -5,6 +5,8 @@ import { normalize } from './text.js'
 import { continents, countryCode, countryName, findContinent, parseContinents, validateDestination } from './destinations.js'
 export { normalize }
 
+export const exampleProfileEmail = 'camille@example.org'
+
 function hasText(value) {
   return typeof value === 'string' && normalize(value).length > 0
 }
@@ -21,8 +23,17 @@ export function isChatId(value) {
   return isGroupId(value) || (typeof value === 'string' && /^\d+@(?:c\.us|lid)$/.test(value))
 }
 
+export function normalizeGroupIds(profile) {
+  if (profile.groupIds === undefined) return isChatId(profile.groupId) ? [profile.groupId] : []
+  if (!Array.isArray(profile.groupIds) || profile.groupIds.some(id => !isChatId(id))) {
+    throw Error('groupIds invalide dans profile.json.')
+  }
+  return [...new Set(profile.groupIds)]
+}
+
 export function validate(profile, { requireGroup = true } = {}) {
-  if (requireGroup && !isChatId(profile.groupId)) {
+  const ids = normalizeGroupIds(profile)
+  if (requireGroup && !ids.length) {
     throw Error('groupId invalide dans profile.json. Choisis une discussion dans Telegram ou copie son identifiant WhatsApp complet.')
   }
   if (profile.formTitle != null && typeof profile.formTitle !== 'string') {
@@ -53,8 +64,33 @@ export function validate(profile, { requireGroup = true } = {}) {
   }
   return profile
 }
+const familyName = { labels: ['Nom', 'Nom de famille', 'Last name'], label: 'Nom de famille' }
+const givenName = { labels: ['Prénom', 'First name'] }
+
+function fieldForLabels(fields, labels) {
+  const aliases = labels.map(normalize)
+  return fields.find(field => field.labels.some(alias => aliases.includes(normalize(alias))))
+}
+
+export function profileNameFields(fields) {
+  const family = fieldForLabels(fields, familyName.labels)
+  const given = fieldForLabels(fields, givenName.labels)
+  const fromExample = family?.value === 'Exemple' && given?.value === 'Camille' &&
+    family.confirmed !== true && given.confirmed !== true
+  return { family, given, fromExample }
+}
+
+function clearExampleNames(profile) {
+  const { family, given, fromExample } = profileNameFields(profile.fields)
+  if (!fromExample) return profile
+  // Effacer les deux exemples ensemble pour pouvoir reprendre après la première réponse.
+  return { ...profile, fields: profile.fields.map(field =>
+    field === family || field === given ? { ...field, value: '' } : field) }
+}
+
 const setupQuestions = [
-  { labels: ['Nom et prénom', 'Nom complet'] },
+  familyName,
+  givenName,
   { labels: ['Numéro de téléphone', 'Téléphone', 'N° de téléphone'] },
   { labels: ['Vous êtes', 'Statut de membre', 'Type de membre'], label: 'Statut de membre', options: ['Nouveau membre', 'Ancien membre'] },
   { labels: ['Année universitaire', 'Année d’études', 'Année d’étude'], options: ['1A', '2A', '3A', '4A', '5A', '6A', '7A'] },
@@ -85,10 +121,9 @@ export async function saveProfile(filename, profile) {
 }
 
 export async function completeProfile(profile, filename, ask, { notify, ...validationOptions } = {}) {
+  profile = clearExampleNames(profile)
   for (const { labels, label = labels[0], options = [] } of setupQuestions) {
-    const aliases = labels.map(normalize)
-    const matches = field => field.labels.some(alias => aliases.includes(normalize(alias)))
-    const field = profile.fields.find(matches)
+    const field = fieldForLabels(profile.fields, labels)
     if (field && field.value !== '') continue
 
     const question = { label: label + '\n\nTa réponse sera enregistrée dans ton profil pour les prochains formulaires.',
@@ -100,11 +135,13 @@ export async function completeProfile(profile, filename, ask, { notify, ...valid
     }
 
     // Relire la fiche après l’attente pour conserver les modifications faites pendant la question.
-    profile = validate(JSON.parse(await readFile(filename, 'utf8')), validationOptions)
-    const current = profile.fields.find(matches)
+    profile = clearExampleNames(validate(JSON.parse(await readFile(filename, 'utf8')), validationOptions))
+    const current = fieldForLabels(profile.fields, labels)
     if (current && current.value !== '') continue
-    if (current) current.value = answer
-    else profile.fields.push({ labels, value: answer })
+    const entry = current ?? { labels }
+    entry.value = answer
+    if (labels === familyName.labels || labels === givenName.labels) entry.confirmed = true
+    if (!current) profile.fields.push(entry)
 
     await saveProfile(filename, profile)
   }

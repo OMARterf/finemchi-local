@@ -6,3 +6,7 @@ export function normalize(value) {
     .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .trim()
 }
+
+export function isEmailLabel(label) {
+  return /^(?:(?:adresse )?(?:e mail|email|mail)|courriel)$/.test(normalize(label))
+}

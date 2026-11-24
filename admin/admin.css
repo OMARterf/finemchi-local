@@ -57,7 +57,7 @@ dialog::backdrop { background:rgb(28 46 70 / .28); }
 select,input { font:inherit; color:inherit; background:white; border:1px solid #b7c6d5; border-radius:5px; padding:6px; }
 select { max-width:10rem; }
 select.real,.action.real { color:#802e23; background:#fff1eb; border-color:#c58a7e; }
-#create-form { display:grid; gap:12px; margin-top:25px; }
+#create-form,#test-form { display:grid; gap:12px; margin-top:25px; }
 dialog form label { display:grid; gap:6px; font-weight:600; }
 dialog form small { color:#526177; }
 #create-form .action { margin-top:12px; }

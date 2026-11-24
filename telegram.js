@@ -56,21 +56,27 @@ async function sendTelegramText(bot, chatId, text, signal) {
   if (text) await callTelegram(bot, 'sendMessage', { chat_id:chatId, text }, signal)
 }
 
-export async function listenForProfileCommands(bot, signal, startProfile) {
+export async function listenForProfileCommands(bot, signal, startProfile, testProfile) {
   await inbox(bot, 'commands', signal, async next => {
     while (true) {
       for (const { message } of await next()) {
-        if (message?.chat.type !== 'private' || message.from?.id !== message.chat.id ||
-            !(message.date >= Date.now() / 1000 - 120)) continue
+        const now = Date.now() / 1000
+        if (message?.chat?.type !== 'private' || message.from?.id !== message.chat.id ||
+            !(message.date >= now - 120 && message.date <= now + 120)) continue
         const chatId = String(message.chat.id)
         const profiles = await profilesForChat(bot, chatId)
         if (!profiles.length) continue
         const command = /^\/connecter(?:\s+(@main|[a-z0-9][a-z0-9_-]{0,39}))?$/.exec(message.text?.trim())
+        const requestTest = message.text?.trim() === '/essai' && testProfile
         let reply = 'Pour démarrer le profil lié à cette discussion, envoie /connecter.'
         if (profiles.length !== 1) reply = 'Plusieurs profils sont liés à cette discussion.\n\nDepuis le tableau de bord, associe chaque profil à une discussion privée distincte.'
         else if (command && (!command[1] || command[1] === profiles[0])) {
           try { reply = await startProfile(profiles[0]) }
           catch { reply = 'Le profil n’a pas démarré. Vérifie son état dans le tableau de bord.' }
+        }
+        else if (requestTest) {
+          try { reply = await testProfile(profiles[0]) }
+          catch { reply = 'L’essai n’a pas démarré. Vérifie son état dans le tableau de bord.' }
         }
         if (reply) await notifyTelegram(bot, chatId, reply, signal)
           .catch(() => signal.throwIfAborted())
@@ -179,6 +185,19 @@ export function notifyTelegram(bot, chatId, text = 'Nouveau formulaire Google d�
 
 export async function askTelegram(bot, chatId, question, title, signal) {
   return inbox(bot, 'chat-' + chatId, signal, next => askInChat(bot, chatId, question, title, signal, next))
+}
+
+export async function listenForGroupRequests(bot, chatId, signal, addGroup) {
+  await inbox(bot, 'groups-' + chatId, signal, async next => {
+    while (true) {
+      for (const { message } of await next()) {
+        const now = Date.now() / 1000
+        if (message?.chat?.type !== 'private' || String(message.chat.id) !== chatId || message.from?.id !== message.chat.id ||
+            message.text?.trim() !== '/ajoutergroupe' || !(message.date >= now - 120 && message.date <= now + 120)) continue
+        await addGroup(AbortSignal.any([signal, AbortSignal.timeout(180000)]))
+      }
+    }
+  })
 }
 
 async function askInChat(bot, chatId, question, title, signal, next) {

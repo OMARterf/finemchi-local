@@ -5,12 +5,24 @@ import { lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { listUsers, validUserId } from './users.js'
-import { isChatId, validate } from './profile.js'
+import { isChatId, normalizeGroupIds, validate } from './profile.js'
 import { sharedTelegram, tokenInstructions, listenForMasterCommands, listenForProfileCommands, telegramChat, notifyTelegram, notifyTelegramMaster } from './telegram.js'
 import { masterAlerts } from './master-alerts.js'
 import { accountInUse, lockAccount } from './account-lock.js'
 import { removeTelegramBindings } from './telegram-inbox.js'
 import { readDashboardState, writeDashboardState } from './dashboard-state.js'
+import { normalizeProfileTestConfig } from './profile-test-flow.js'
+import { readProfileTestConfig, writeProfileTestConfig, readProfileTestEmail, emailTestInstructions } from './profile-test-settings.js'
+
+const testStages = {
+  checking:'Vérification du groupe d’essai', invitation:'Invitation WhatsApp envoyée sur Telegram',
+  joining:'Vérification de l’adhésion au groupe', publishing:'Publication du lien dans le groupe d’essai',
+  detected:'Lien d’essai détecté sur WhatsApp', opened:'Formulaire d’essai ouvert',
+  confirmed:'Réponse d’essai confirmée par Google', emailing:'Envoi du récapitulatif par e-mail',
+  review:'Validation attendue sur Telegram', validated:'Essai validé', correction:'Essai à corriger',
+  cancelled:'Essai annulé', email_failed:'Formulaire envoyé · e-mail à vérifier',
+  uncertain:'Envoi du formulaire d’essai à vérifier', failed:'Essai interrompu · vérifier Telegram et les réglages'
+}
 
 const events = {
   starting: 'Démarrage demandé', connecting: 'Connexion en cours', pairing: 'Numéro WhatsApp demandé sur Telegram',
@@ -21,6 +33,7 @@ const events = {
   fillingSelected: 'Mode de remplissage choisi sur Telegram',
   startupNoticeFailed: 'Message de démarrage Telegram non envoyé',
   listening: 'En écoute', reconnecting: 'Reconnexion WhatsApp', detected: 'Lien de formulaire détecté',
+  groupsChanged: 'Groupe WhatsApp ajouté',
   opening: 'Ouverture du formulaire', opened: 'Formulaire ouvert', waiting: 'Réponse attendue sur Telegram',
   waitEnded: 'Fin de l’attente Telegram', simulated: 'Simulation terminée', confirmed: 'Réponse confirmée par Google',
   reserved: 'Envoi déjà réservé ou traité', uncertain: 'Envoi à vérifier dans Google',
@@ -45,6 +58,13 @@ const whatsAppFailures = new Map([
 const fillingLabel = mode => mode === 'manual' ? 'Manuel' : 'Automatique (IA)'
 
 function record(run, event, value) {
+  if (event === 'profileTest') {
+    if (!run.profileTest || !Object.hasOwn(testStages, value)) return
+    run.profileTestStatus = value
+    run.history.push({ label:testStages[value], at:Date.now() })
+    if (run.history.length > 80) run.history.shift()
+    return
+  }
   if (!Object.hasOwn(events, event)) return
   let label = events[event]
   if (event === 'whatsAppFailure') label = whatsAppFailures.get(value) ?? label
@@ -56,8 +76,11 @@ function record(run, event, value) {
   run.history.push({ label: event === 'starting' ? [label, run.mode].join(' · ') : label, at: Date.now() })
   if (run.history.length > 80) run.history.shift()
   switch (event) {
+    case 'groupsChanged':
     case 'listening':
-      run.group = isChatId(value) ? value : ''
+      run.groupIds = Array.isArray(value) && value.every(isChatId) ? [...new Set(value)] : isChatId(value) ? [value] : []
+      run.group = run.groupIds[0] ?? ''
+      if (event === 'groupsChanged') break
       // fall through
     case 'connecting': case 'pairing': case 'readingCode': case 'codeSent': case 'reconnecting': case 'starting':
       run.connection = label
@@ -108,12 +131,13 @@ async function parameters(req) {
 
 async function createAccount({ id, groupId = '' }) {
   if (!validUserId(id)) throw problem(400, 'Identifiant invalide. Utilise 1 à 40 caractères minuscules, chiffres, tirets ou tirets bas.')
-  if (typeof groupId !== 'string' || (groupId && !isChatId(groupId))) throw problem(400, 'ID de discussion WhatsApp invalide.')
+  if (typeof groupId !== 'string' || groupId.split(/[\s,;]+/).filter(Boolean).some(id => !isChatId(id))) throw problem(400, 'ID de discussion WhatsApp invalide.')
   const target = join('users', id)
   const exists = await lstat(target).catch(error => { if (error.code !== 'ENOENT') throw error })
   if (exists) throw problem(409, 'Cet identifiant existe déjà.')
   const profile = JSON.parse(await readFile('profile.example.json', 'utf8'))
-  profile.groupId = groupId
+  profile.groupIds = [...new Set(groupId.split(/[\s,;]+/).filter(Boolean))]
+  profile.groupId = profile.groupIds[0] ?? ''
   profile.fields = profile.fields.map(({ labels }) => ({ labels, value: '' }))
   delete profile.destination
   validate(profile, { requireGroup:false })
@@ -139,6 +163,10 @@ export function createAdmin({ onLifecycle = () => {}, forkWorker = fork, telegra
     notifyTelegramMaster(await sharedTelegram(process.cwd()), text, key, AbortSignal.timeout(15000)))
   const ids = async () => ['@main', ...await listUsers()]
   const directory = id => id === '@main' ? '.' : join('users', id)
+  async function profileGroups(id) {
+    try { return normalizeGroupIds(JSON.parse(await readFile(join(directory(id), 'profile.json'), 'utf8'))) }
+    catch (error) { if (error.code === 'ENOENT' || error instanceof SyntaxError) return []; throw error }
+  }
   async function serialize(id, operation) {
     const previous = operations.get(id) ?? Promise.resolve()
     const current = previous.then(operation, operation)
@@ -160,7 +188,7 @@ export function createAdmin({ onLifecycle = () => {}, forkWorker = fork, telegra
     await writeDashboardState(directory(id), { ...state,
       intended:state.enabled && (run.mode !== 'Envoi réel' || state.allowReal || (state.intended && state.period === run.period)),
       mode:run.mode === 'Envoi réel' ? 'real' : 'simulation', filling:run.filling === 'Manuel' ? 'manual' : 'auto',
-      groupId:run.group, period:run.period, startedAt:run.startedAt })
+      groupId:run.group, groupIds:run.groupIds ?? [run.group], period:run.period, startedAt:run.startedAt })
   }
 
   async function snapshot(id) {
@@ -170,29 +198,33 @@ export function createAdmin({ onLifecycle = () => {}, forkWorker = fork, telegra
       return null
     })
     if (external === null) return null
-    let group = run?.group
+    let group = run?.groupIds?.join(', ') || run?.group
     if (!group) {
       try {
         const profile = JSON.parse(await readFile(join(directory(id), 'profile.json'), 'utf8'))
-        group = isChatId(profile.groupId) ? profile.groupId : ''
+        group = normalizeGroupIds(profile).join(', ')
       } catch { /* Le compte peut encore nécessiter sa première configuration. */ }
     }
     const active = Boolean(run?.child || run?.retrying)
     const saved = await readDashboardState(directory(id)).catch(() => ({ enabled:false, intended:false, allowReal:false }))
     let state = 'Arrêté'
+    const testInfo = await readProfileTestConfig(directory(id)).catch(() => undefined)
+    const testStatus = run?.profileTestStatus
     if (external) state = 'Ouvert ailleurs'
     else if (run?.stopping && active) state = 'Arrêt en cours'
+    else if (run?.profileTest && testStatus) state = testStages[testStatus]
     else if (active) state = run.retrying ? events.retrying : run.waits ? events.waiting : run.form || (run.issue ? 'Intervention requise' : run.connection)
     else if (run?.issue) state = 'Intervention requise'
     return { id, name: id === '@main' ? 'Compte principal' : id, state, group,
       active, external, connection: active ? run.connection : '', stopping: active && run.stopping, issue: run?.issue || '',
       mode: active ? run.mode : external ? 'Externe' : '—', filling: active ? run.filling : '',
       resumeEnabled:saved.enabled, intended:saved.intended, allowReal:saved.allowReal,
+      testConfigured:Boolean(testInfo), testing:Boolean(active && run?.profileTest), profileTestStatus:testStatus,
       retry:run?.retrying ? { attempt:run.retryAttempt, nextAt:run.retryAt } : null,
       link: active && !run.stopping ? run.link : '', history: run?.history ?? [] }
   }
 
-  async function start(id, mode, resumeState) {
+  async function start(id, mode, resumeState, profileTest) {
     if (deleting.has(id)) return false
     if (await accountInUse(directory(id)).catch(error => {
       if (error.code !== 'ENOENT') throw error
@@ -201,23 +233,25 @@ export function createAdmin({ onLifecycle = () => {}, forkWorker = fork, telegra
     const prior = runs.get(id)
     if (prior?.child || prior?.retrying || deleting.has(id) || closing) return false
     const resuming = Boolean(resumeState)
-    if (!resuming) {
+    if (!resuming && !profileTest) {
       const state = await readDashboardState(directory(id))
       if (state.intended) await writeDashboardState(directory(id), { ...state, intended:false })
       if (closing || deleting.has(id)) return false
     }
-    const run = { history: prior?.history ?? [], waits: 0, group: resumeState?.groupId ?? '', stopping: false,
-      mode: mode === 'real' ? 'Envoi réel' : 'Simulation',
-      filling: resuming ? fillingLabel(resumeState.filling) : 'À choisir sur Telegram',
+    const run = { history: prior?.history ?? [], waits: 0, group: resumeState?.groupId ?? '', groupIds:resumeState?.groupIds ?? [], stopping: false,
+      profileTest:Boolean(profileTest), profileTestStatus:profileTest ? undefined : prior?.profileTestStatus,
+      mode: profileTest ? 'Essai' : mode === 'real' ? 'Envoi réel' : 'Simulation',
+      filling: profileTest ? 'Fiche du profil' : resuming ? fillingLabel(resumeState.filling) : 'À choisir sur Telegram',
       period:resumeState?.period || randomUUID(), startedAt:resumeState?.startedAt || Date.now(), retryAttempt:resumeState?.attempt || 0 }
     const log = message => console.log('[%s] [%s] %s', new Date().toISOString(), id, message)
     log('Démarrage · ' + run.mode)
     record(run, 'starting')
-    lifecycle(id, run, 'starting')
-    const args = ['--remote', ...(!resuming ? ['--choose-filling'] : run.filling === 'Manuel' ? ['--manual'] : [])]
+    if (!profileTest) lifecycle(id, run, 'starting')
+    const args = ['--remote', ...(!resuming && !profileTest ? ['--choose-filling'] : run.filling === 'Manuel' ? ['--manual'] : [])]
     if (id !== '@main') args.push('--user', id)
     if (mode === 'real') args.push('--submit')
-    const dashboardRun = { period:run.period, startedAt:run.startedAt, resume:resuming, ...(resuming && { groupId:run.group }) }
+    const dashboardRun = { period:run.period, startedAt:run.startedAt, resume:resuming,
+      ...(resuming && { groupId:run.group, groupIds:run.groupIds }), ...(profileTest && { profileTest }) }
     const child = forkWorker(new URL('./admin-worker.js', import.meta.url), args, {
       stdio: ['ignore', 'ignore', 'ignore', 'ipc'], windowsHide: true,
       env:{ ...process.env, BOT_DASHBOARD_RUN:JSON.stringify(dashboardRun) }
@@ -230,6 +264,8 @@ export function createAdmin({ onLifecycle = () => {}, forkWorker = fork, telegra
         return
       }
       record(run, event, value)
+      if (profileTest) return
+      if (event === 'groupsChanged') void serialize(id, () => saveRun(id, run)).catch(() => {})
       if (event === 'intervention') {
         run.intervention = true
         run.issue = typeof value === 'string' ? value : 'Intervention requise.'
@@ -243,7 +279,8 @@ export function createAdmin({ onLifecycle = () => {}, forkWorker = fork, telegra
         lifecycle(id, run, 'listening')
       }
       if (event === 'historyGap') lifecycle(id, run, event, {
-        key:value?.checkpoint ?? (value?.previousPending ? 'pending-journal' : 'history'), detail:value
+        key:value?.conversationId ? value.conversationId + ':' + value.checkpoint :
+          value?.checkpoint ?? (value?.previousPending ? 'pending-journal' : 'history'), detail:value
       })
       if (event === 'uncertain' || event === 'submissionUncertain') lifecycle(id, run, 'submissionUncertain', { key:value })
       if (event === 'intervention') lifecycle(id, run, 'intervention')
@@ -265,6 +302,12 @@ export function createAdmin({ onLifecycle = () => {}, forkWorker = fork, telegra
         log('Processus terminé · ' + (signal ?? 'code ' + code))
         run.child = null
         const stopped = run.stopping
+        if (profileTest) {
+          if (!['validated', 'correction', 'cancelled', 'email_failed', 'uncertain', 'failed'].includes(run.profileTestStatus)) {
+            record(run, 'profileTest', stopped ? 'cancelled' : 'failed')
+          }
+          return
+        }
         if (stopped) record(run, 'stopped')
         if (!stopped && !closing) {
           const state = await readDashboardState(directory(id)).catch(() => null)
@@ -304,7 +347,7 @@ export function createAdmin({ onLifecycle = () => {}, forkWorker = fork, telegra
   async function stop(id, { clearIntent = true } = {}) {
     const run = runs.get(id)
     if ((!run?.child && !run?.retrying) || run.stopping) return false
-    if (clearIntent) {
+    if (clearIntent && !run.profileTest) {
       const state = await readDashboardState(directory(id))
       await writeDashboardState(directory(id), { ...state, intended:false })
       lifecycle(id, run, 'stopped')
@@ -316,9 +359,45 @@ export function createAdmin({ onLifecycle = () => {}, forkWorker = fork, telegra
     return true
   }
 
+  async function configureTest(id, data) {
+    let config
+    try { config = normalizeProfileTestConfig(data) }
+    catch (error) { throw problem(400, error.message) }
+    return serialize('@test-config', () => serialize(id, async () => {
+      if (runs.get(id)?.child || runs.get(id)?.retrying || deleting.has(id)) {
+        throw problem(409, 'Arrête le compte avant de modifier son groupe d’essai.')
+      }
+      if (!(await ids()).includes(id)) throw problem(404, 'Compte introuvable.')
+      for (const other of await ids()) {
+        if ((await profileGroups(other)).includes(config.groupId)) {
+          throw problem(400, 'Utilise un groupe dédié, distinct des discussions en écoute.')
+        }
+        if (other !== id && (await readProfileTestConfig(directory(other)).catch(() => undefined))?.groupId === config.groupId) {
+          throw problem(409, 'Ce groupe d’essai est déjà associé à un autre profil.')
+        }
+      }
+      await writeProfileTestConfig(directory(id), config)
+    }))
+  }
+
+  async function startTest(id) {
+    return serialize(id, async () => {
+      const config = await readProfileTestConfig(directory(id)).catch(() => undefined)
+      if (!config) throw problem(400, 'Configure le groupe, l’invitation et le formulaire d’essai dans le tableau de bord.')
+      if ((await profileGroups(id)).includes(config.groupId)) {
+        throw problem(400, 'Retire le groupe d’essai des discussions en écoute.')
+      }
+      await readProfileTestEmail(process.cwd()).catch(() => { throw problem(400, emailTestInstructions) })
+      if (!await telegramForProfile(process.cwd(), id).catch(() => null)) throw problem(400, tokenInstructions)
+      if (!await start(id, 'simulation', undefined, config)) {
+        throw problem(409, 'Arrête l’écoute du compte avant de lancer un essai.')
+      }
+    })
+  }
+
   function savedRun(id, state) {
     if (!runs.has(id)) {
-      runs.set(id, { history:[], waits:0, group:state.groupId, mode:state.mode === 'real' ? 'Envoi réel' : 'Simulation',
+      runs.set(id, { history:[], waits:0, group:state.groupId, groupIds:state.groupIds, mode:state.mode === 'real' ? 'Envoi réel' : 'Simulation',
         filling:fillingLabel(state.filling), period:state.period, startedAt:state.startedAt })
     }
     return runs.get(id)
@@ -409,7 +488,11 @@ export function createAdmin({ onLifecycle = () => {}, forkWorker = fork, telegra
         const accounts = await Promise.all((await ids()).map(snapshot))
         return reply(200, accounts.filter(Boolean))
       }
-      const match = /^\/api\/accounts\/(@main|[a-z0-9_-]+)\/(start|stop|delete|configure)$/.exec(req.url)
+      const match = /^\/api\/accounts\/(@main|[a-z0-9_-]+)\/(start|stop|delete|configure|test|test-config)$/.exec(req.url)
+      if (req.method === 'GET' && match?.[2] === 'test-config') {
+        if (!(await ids()).includes(match[1])) return reply(404, 'Compte introuvable.')
+        return reply(200, await readProfileTestConfig(directory(match[1])) ?? null)
+      }
       if (req.method !== 'POST' || (!match && req.url !== '/api/accounts')) return reply(404, 'Commande inconnue.')
       if (req.headers.origin !== 'http://' + host || req.headers['x-admin-action'] !== '1') return reply(403, 'Origine refusée.')
       const data = await parameters(req)
@@ -422,10 +505,12 @@ export function createAdmin({ onLifecycle = () => {}, forkWorker = fork, telegra
       const [, id, action] = match
       if (!(await ids()).includes(id)) return reply(404, 'Compte introuvable.')
       if (action === 'delete') {
-        await deleteAccount(id)
+        await serialize(id, () => deleteAccount(id))
         return reply(200, true)
       }
-      if (action === 'start') {
+      if (action === 'test') await startTest(id)
+      else if (action === 'test-config') await configureTest(id, data)
+      else if (action === 'start') {
         const { mode = 'simulation' } = data
         if (!['simulation', 'real'].includes(mode)) return reply(400, 'Mode de lancement invalide.')
         let bot
@@ -442,7 +527,7 @@ export function createAdmin({ onLifecycle = () => {}, forkWorker = fork, telegra
           const intended = data.enabled && (state.intended || (ready && (run.mode !== 'Envoi réel' || data.allowReal)))
           await writeDashboardState(directory(id), { ...state, enabled:data.enabled, allowReal:data.allowReal,
             ...(ready && { mode:run.mode === 'Envoi réel' ? 'real' : 'simulation',
-              filling:run.filling === 'Manuel' ? 'manual' : 'auto', groupId:run.group,
+              filling:run.filling === 'Manuel' ? 'manual' : 'auto', groupId:run.group, groupIds:run.groupIds ?? [run.group],
               period:run.period, startedAt:run.startedAt }), intended:Boolean(intended) })
           if (!data.enabled && run?.retrying) cancelRetry(run)
         })
@@ -462,6 +547,10 @@ export function createAdmin({ onLifecycle = () => {}, forkWorker = fork, telegra
           return 'Associe d’abord ton profil à cette discussion depuis le tableau de bord.'
         }
         if (!(await serialize(id, () => start(id, 'simulation')))) return 'Le bot est déjà démarré pour ce profil.'
+      }, async id => {
+        if (!(await ids()).includes(id)) return 'Associe d’abord ton profil depuis le tableau de bord.'
+        try { await startTest(id) }
+        catch (error) { if (error.status) return error.message; throw error }
       })
       const supervisor = listenForMasterCommands(bot, commandListener.signal, async () => {
         const states = await Promise.all((await ids()).map(async id => {
@@ -490,7 +579,7 @@ export function createAdmin({ onLifecycle = () => {}, forkWorker = fork, telegra
           markIntervention(id, savedRun(id, state), 'La reprise en envoi réel doit être autorisée à nouveau.')
           return
         }
-        if (!state.groupId || !state.filling || !state.period || state.startedAt <= 0) {
+        if (!state.groupId || !state.groupIds.length || !state.filling || !state.period || state.startedAt <= 0) {
           markIntervention(id, savedRun(id, state), 'Configuration de reprise incomplète. Démarre le profil depuis le tableau de bord.')
           return
         }

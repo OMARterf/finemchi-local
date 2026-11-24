@@ -74,7 +74,18 @@ function readForm(formSelector, textSelector, waitForOptions = false) {
   return { title, questions }
 }
 
-async function applyAnswer(item, question, answer) {
+function findClickableOption(root, selector, answer) {
+  for (const element of root.querySelectorAll(selector)) {
+    const value = element.dataset.value ?? element.dataset.answerValue ?? element.getAttribute('aria-label')
+    if (value !== answer || element.getAttribute('aria-disabled') === 'true') continue
+    if (selector === '[role=option]' && element.closest('[role=listbox]')?.getAttribute('aria-expanded') === 'false') continue
+    const { width, height } = element.getBoundingClientRect()
+    if (width > 0 && height > 0 && getComputedStyle(element).visibility === 'visible') return element
+  }
+  return null
+}
+
+async function applyAnswer(page, item, question, answer) {
   if (answer === null) {
     if (question.required || question.selected.length > 0) {
       if (question.optionsDisabled) {
@@ -107,16 +118,32 @@ async function applyAnswer(item, question, answer) {
     const dropdown = await item.$('[role=listbox]')
     await dropdown.click()
   }
-  const handle = await item.evaluateHandle((root, selector, answer) => {
-    for (const element of root.querySelectorAll(selector)) {
-      const value = element.dataset.value ?? element.dataset.answerValue ?? element.getAttribute('aria-label')
-      const available = element.getAttribute('aria-disabled') !== 'true' && element.getClientRects().length > 0
-      if (available && value === answer) return element
+  const handle = question.kind === 'dropdown'
+    ? await page.waitForFunction(findClickableOption, { timeout: 3000 }, item, question.selector, answer).catch(error => {
+      if (error.name !== 'TimeoutError') throw error
+      return null
+    })
+    : await item.evaluateHandle(findClickableOption, question.selector, answer)
+  try {
+    const option = handle?.asElement()
+    if (!option) throw new FormError('Le choix prévu est indisponible pour cette question. Vérifie les options dans Chrome.\n\n' + question.label)
+    await option.click()
+    if (question.kind === 'dropdown') {
+      // Google applique le choix à la fermeture de la liste, après son animation.
+      const selected = await page.waitForFunction((root, value) => {
+        const list = root.querySelector('[role=listbox]')
+        return list && list.getAttribute('aria-expanded') !== 'true' &&
+          [...list.querySelectorAll('[role=option][aria-selected=true]')].some(option =>
+            (option.dataset.value ?? option.dataset.answerValue ?? option.getAttribute('aria-label')) === value)
+      }, { timeout: 3000 }, item, answer).catch(error => {
+        if (error.name !== 'TimeoutError') throw error
+        throw new FormError('Google Forms n’a pas retenu le choix pour cette liste. Vérifie-la dans Chrome.\n\n' + question.label)
+      })
+      await selected.dispose()
     }
-  }, question.selector, answer)
-  const option = handle.asElement()
-  if (!option) throw new FormError('Le choix prévu est indisponible pour cette question. Vérifie les options dans Chrome.\n\n' + question.label)
-  await option.click()
+  } finally {
+    await handle?.dispose()
+  }
 }
 
 function answersMatch(before, after, answers) {
@@ -134,7 +161,7 @@ function answersMatch(before, after, answers) {
   return true
 }
 
-export async function fill(page, profile, ask, deepseek) {
+export async function fill(page, profile, ask, deepseek, capture) {
   const id = formId(page.url())
   if (!id) throw new FormError('Le lien ne permet pas d’ouvrir une page de réponse Google Forms.')
   const action = await page.$eval(formSelector, form => form.action)
@@ -178,22 +205,22 @@ export async function fill(page, profile, ask, deepseek) {
 
   const decisionProfile = ask ? { ...profile, model: '' } : profile
   const answers = await Promise.all(before.questions.map(question =>
-    decide(question, decisionProfile, undefined, ask ? undefined : deepseek)))
+    decide(question, decisionProfile, undefined, ask ? undefined : deepseek, before.questions)))
   const items = await page.$$(formSelector + ' [role=listitem]')
   for (const [index, question] of before.questions.entries()) {
     const item = items[index]
     if (!ask || answers[index] !== null || question.kind === 'unsupported') {
-      await applyAnswer(item, question, answers[index])
+      await applyAnswer(page, item, question, answers[index])
       continue
     }
     let prompt = question
     do {
       const answer = await ask(prompt, before.title || 'Formulaire Google')
       if (answer === null && answers[index] !== null && question.kind === 'text') {
-        await applyAnswer(item, question, '')
+        await applyAnswer(page, item, question, '')
       }
       answers[index] = answer
-      await applyAnswer(item, question, answers[index])
+      await applyAnswer(page, item, question, answers[index])
       prompt = { ...question, notice: 'Google Forms signale que ta réponse est invalide. Vérifie le format demandé et réessaie.' }
     } while (answers[index] !== null && await item.$('[aria-invalid=true], input:invalid, textarea:invalid'))
   }
@@ -205,6 +232,7 @@ export async function fill(page, profile, ask, deepseek) {
   if (await page.$('form [aria-invalid=true], form input:invalid, form textarea:invalid')) {
     throw new FormError('Google Forms signale une réponse invalide. Vérifie les champs signalés dans Chrome.')
   }
+  if (capture) capture(after.questions.map(question => ({ label: question.label, values: question.selected })))
   return submitButton
 }
 
@@ -215,10 +243,11 @@ function showsConfirmation(formSelector) {
   return document.querySelector('.vHW8K') !== null || recorded.test(document.body.innerText)
 }
 
-export async function processForm(page, url, profile, { submit, directory, ask, deepseek, signal, report = () => {} }, receivedAtMs) {
+export async function processForm(page, url, profile, { submit, directory, ask, deepseek, signal, expectedFormId, onConfirmedAnswers, report = () => {} }, receivedAtMs) {
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20000 })
   const id = formId(page.url())
   if (!id) throw new FormError('Le formulaire est inaccessible. Ouvre-le dans Chrome pour vérifier le lien et la connexion à ton compte Google.')
+  if (expectedFormId && id !== expectedFormId) throw new FormError('Le formulaire ouvert ne correspond pas au formulaire d’essai configuré.')
   report('opened')
   const filename = createHash('sha256').update(id).digest('hex') + '.json'
   const marker = join(directory, filename)
@@ -234,7 +263,8 @@ export async function processForm(page, url, profile, { submit, directory, ask, 
     if (error.code !== 'ENOENT') throw error
   }
 
-  const button = await fill(page, profile, ask, deepseek)
+  let capturedAnswers
+  const button = await fill(page, profile, ask, deepseek, answers => { capturedAnswers = answers })
   console.log('Formulaire rempli en %d ms depuis la réception locale.', Date.now() - receivedAtMs)
   if (!submit) {
     report('simulated')
@@ -264,5 +294,6 @@ export async function processForm(page, url, profile, { submit, directory, ask, 
   const confirmed = { status: 'confirmé', at: new Date() }
   await writeFile(marker, JSON.stringify(confirmed))
   report('confirmed')
+  if (onConfirmedAnswers) await onConfirmedAnswers(capturedAnswers)
   return 'Google Forms a confirmé l’envoi.\n\nDélai entre la détection du lien et la confirmation : ' + (Date.now() - receivedAtMs) + ' ms.'
 }
