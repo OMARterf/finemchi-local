@@ -1,6 +1,8 @@
 import { basename } from 'node:path'
+import { access, constants } from 'node:fs/promises'
 import { assertPdf, normalizeLabel, pdfCandidates } from './documents.js'
 import { matchExchangeField } from './exchange-fields.js'
+import { committees, faculties, programs } from './exchange-options.js'
 import { matchRankedDestination, rankedDestinationIndex } from './ranked-destinations.js'
 
 export class LocalFormError extends Error {}
@@ -33,10 +35,18 @@ function inspect() {
     }
     const options = choices.filter(validChoice).map(value)
     const text = item.querySelector('textarea, input:not([type]), input[type=text], input[type=email], input[type=number], input[type=tel]')
-    const kind = file ? 'file' : list || options.length ? 'choice' : text ? 'text' : 'unsupported'
+    const hour = [...item.querySelectorAll('input')].find(input => /^(hour|heure|ساعة|الساعة)$/i.test(input.getAttribute('aria-label') ?? ''))
+    const minute = [...item.querySelectorAll('input')].find(input => /^(minutes?|دقيقة|الدقيقة)$/i.test(input.getAttribute('aria-label') ?? ''))
+    const time = item.querySelector('input[type=time]') ?? (hour && minute ? hour : null)
+    const date = item.querySelector('input[type=date]')
+    const pad = number => String(number).padStart(2, '0')
+    const timeValue = item.querySelector('input[type=time]')?.value || (hour?.value && minute?.value ? pad(hour.value) + ':' + pad(minute.value) : '')
+    const kind = file ? 'file' : list || options.length ? 'choice' : time ? 'time' : date ? 'date' : text ? 'text' : 'unsupported'
     const selectedChoices = choices.filter(element => validChoice(element) && (element.getAttribute('aria-checked') === 'true' || element.getAttribute('aria-selected') === 'true')).map(value)
     const displayed = list?.dataset.value ?? list?.dataset.answerValue ?? list?.getAttribute('aria-valuetext')
     const selected = kind === 'text' ? (text.value ? [text.value] : []) :
+      kind === 'date' ? (date.value ? [date.value] : []) :
+      kind === 'time' ? (timeValue ? [timeValue] : []) :
       kind === 'file' ? [item, ...item.querySelectorAll('[data-uploaded-file], [data-file-name], [title], [aria-label]')].map(element =>
         element.getAttribute('data-file-name') || element.getAttribute('data-uploaded-file') || element.getAttribute('title') || element.getAttribute('aria-label')).filter(name => /\.pdf$/i.test(name ?? ''))
         .concat([...item.querySelectorAll('input[type=file]')].flatMap(input => [...input.files].map(file => file.name)))
@@ -45,10 +55,33 @@ function inspect() {
     return { index, label, required, kind, options, selected, dropdown: !!list, checkbox: selector === '[role=checkbox]', email: text?.name === 'emailAddress' || text?.type === 'email' }
   })
   const buttons = [...form.querySelectorAll('button, [role=button]')].filter(button => visible(button) && !button.disabled && button.getAttribute('aria-disabled') !== 'true')
-  const next = buttons.find(button => /^(next|suivant|continuer)$/i.test(button.innerText.trim()))
-  const submit = buttons.find(button => /^(submit|envoyer)$/i.test(button.innerText.trim()))
+  form.querySelectorAll('[data-finemchi-role]').forEach(element => delete element.dataset.finemchiRole)
+  const label = button => (button.innerText.trim() || button.getAttribute('aria-label') || '').trim()
+  // Structure d'abord (jsname Google, type=submit), puis libellés fr/en/ar. Un bouton inconnu n'est jamais cliqué : il compte comme « envoyer » (arrêt).
+  const navigation = buttons.filter(button => !button.closest('[role=listitem]'))
+  const known = button => /^(back|retour|précédent|precedent|previous|السابق|clear form|effacer le formulaire|مسح النموذج)$/i.test(label(button))
+  const next = navigation.find(button => button.getAttribute('jsname') === 'OCpkoe' || /^(next|suivant|continuer|continue|التالي)$/i.test(label(button)))
+  const submit = navigation.find(button => button !== next && (button.getAttribute('jsname') === 'M2UYVd' || button.type === 'submit' || /^(submit|envoyer|إرسال|ارسال)$/i.test(label(button)))) ??
+    (next ? undefined : navigation.find(button => !known(button) && label(button)))
+  if (next) next.dataset.finemchiRole = 'next'
   const title = document.querySelector('h1, [role=heading][aria-level="1"]')?.innerText.trim() ?? ''
-  return { title, action:form.action, questions, next: !!next, submit: !!submit, signature: questions.map(question => question.label).join('\u241f') }
+  const sectionTitle = [...form.querySelectorAll('h2, h3, [role=heading][aria-level="2"], [role=heading][aria-level="3"]')].find(element => visible(element) && !element.closest('[role=listitem]') && element.innerText.trim() !== title)?.innerText.trim().slice(0, 200) ?? ''
+  return { title, sectionTitle, action:form.action, questions, next: !!next, submit: !!submit, signature: questions.map(question => question.label).join('\u241f') }
+}
+
+// Valeur normalisée (date AAAA-MM-JJ, heure HH:MM) ou null si illisible.
+function canon(question, value) {
+  const text = String(value ?? '').trim()
+  if (question.kind === 'date') {
+    const parts = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(text)?.slice(1) ?? /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/.exec(text)?.slice(1).reverse()
+    if (!parts) return null
+    const [year, month, day] = parts.map(Number)
+    const date = new Date(Date.UTC(year, month - 1, day))
+    return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day
+      ? [year, month, day].map((number, index) => String(number).padStart(index ? 2 : 4, '0')).join('-') : null
+  }
+  const parts = /^(\d{1,2})[:hH](\d{2})$/.exec(text)
+  return parts && Number(parts[1]) < 24 && Number(parts[2]) < 60 ? parts[1].padStart(2, '0') + ':' + parts[2] : null
 }
 
 function memberStatus(value) {
@@ -80,6 +113,12 @@ function matchSaved(question, profile) {
   const statusQuestion = /^(vous etes|statut de membre|type de membre)$/.test(label)
   const statusField = statusQuestion && field?.labels?.some(alias => /^(vous etes|statut de membre|type de membre)$/.test(normalizeLabel(alias)))
   if (question.kind === 'text') return values[0] ?? null
+  if (question.kind === 'date' || question.kind === 'time') return canon(question, values[0])
+  if (question.checkbox) {
+    const parts = values.flatMap(value => String(value).split(/\s*[;|]\s*/)).filter(Boolean)
+    const picked = parts.map(part => { const matches = question.options.filter(option => normalizeLabel(option) === normalizeLabel(part)); return matches.length === 1 ? matches[0] : null })
+    if (picked.length > 1 && picked.every(Boolean) && new Set(picked).size === picked.length) return picked
+  }
   for (const value of values) {
     const matches = question.options.filter(option => normalizeLabel(option) === normalizeLabel(value))
     if (matches.length === 1) return matches[0]
@@ -124,7 +163,28 @@ async function answerQuestion(page, question, answer, pdfDirectory) {
       input.dispatchEvent(new Event('change', { bubbles:true }))
       input.blur()
     }, answer)
+  } else if (question.kind === 'date' || question.kind === 'time') {
+    const value = canon(question, answer)
+    if (!value) throw new LocalFormError('Valeur illisible (' + (question.kind === 'date' ? 'AAAA-MM-JJ ou JJ/MM/AAAA' : 'HH:MM') + ') : ' + question.label)
+    await item.evaluate((root, kind, value) => {
+      const set = (input, text) => {
+        input.focus()
+        input.value = text
+        input.dispatchEvent(new Event('input', { bubbles:true }))
+        input.dispatchEvent(new Event('change', { bubbles:true }))
+        input.blur()
+      }
+      const single = root.querySelector(kind === 'date' ? 'input[type=date]' : 'input[type=time]')
+      if (single) return set(single, value)
+      const inputs = [...root.querySelectorAll('input')]
+      set(inputs.find(input => /^(hour|heure|ساعة|الساعة)$/i.test(input.getAttribute('aria-label') ?? '')), value.slice(0, 2))
+      set(inputs.find(input => /^(minutes?|دقيقة|الدقيقة)$/i.test(input.getAttribute('aria-label') ?? '')), value.slice(3))
+    }, question.kind, value)
   } else if (question.kind === 'choice') {
+    if (Array.isArray(answer)) {
+      for (const value of answer) await answerQuestion(page, question, value, pdfDirectory)
+      return
+    }
     if (!question.options.includes(answer)) throw new LocalFormError('Choix indisponible : ' + question.label)
     if (question.options.filter(option => option === answer).length !== 1) {
       throw new LocalFormError('Plusieurs choix identiques pour « ' + question.label + ' ». Sélectionne le bon choix directement dans Chrome, puis reprends le formulaire.')
@@ -139,7 +199,9 @@ async function answerQuestion(page, question, answer, pdfDirectory) {
         if (value === expected && element.getAttribute('aria-disabled') !== 'true' && element.getClientRects().length) return element
       }
     }, { timeout:3000 }, item, answer)
-    try { await handle.asElement().click() } finally { await handle.dispose() }
+    try {
+      if (!(question.checkbox && await handle.asElement().evaluate(element => element.getAttribute('aria-checked') === 'true'))) await handle.asElement().click()
+    } finally { await handle.dispose() }
   } else if (question.kind === 'file') {
     await uploadPdf(page, item, answer, pdfDirectory)
   }
@@ -209,7 +271,8 @@ async function verify(page, question, answer) {
   const current = await page.evaluate(inspect)
   const after = current.questions.find(item => item.index === question.index && item.label === question.label)
   if (!after) throw new LocalFormError('La question a changé après la saisie : ' + question.label)
-  if (question.kind !== 'file' && (after.selected.length !== 1 || after.selected[0] !== answer)) {
+  const expected = question.kind === 'date' || question.kind === 'time' ? [canon(question, answer)] : Array.isArray(answer) ? answer : [answer]
+  if (question.kind !== 'file' && (after.selected.length !== expected.length || expected.some(value => !after.selected.includes(value)))) {
     throw new LocalFormError('Google Forms n’a pas retenu la réponse : ' + question.label)
   }
   if (await item.$('[aria-invalid=true], input:invalid, textarea:invalid')) {
@@ -217,7 +280,34 @@ async function verify(page, question, answer) {
   }
 }
 
-export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory = profile?.pdfDirectory, pdfMappings = profile?.pdfMappings ?? {}, signal, resume = false, onOpened } = {}) {
+function aiContext(profile, pdfMappings) {
+  const vocabulary = new Map([
+    ['nom', 'Nom'], ['prenom', 'Prénom'], ['email', 'Email'], ['e mail', 'Email'], ['telephone', 'Téléphone'], ['matricule', 'Matricule'],
+    ['annee d etudes', 'Année d’études'], ['annee d etude', 'Année d’études'], ['annee universitaire', 'Année d’études'], ['type de programme', 'Type de programme'],
+    ['statut de membre', 'Statut de membre'], ['ville', 'Ville'], ['comite local', 'Comité local'], ['universite', 'Université'], ['faculte', 'Faculté']
+  ])
+  const fields = (profile.fields ?? []).flatMap((field, index) => {
+    const label = field.labels?.map(alias => vocabulary.get(normalizeLabel(alias))).find(Boolean)
+    if (!label) return []
+    const result = { id:`f${index}`, label }
+    const value = field.value ?? ''
+    const known = label === 'Année d’études' ? /^[1-7][aAeE]$/.test(value) :
+      label === 'Type de programme' ? [...programs, 'SCORE', 'SCORE et SCOPE'].some(item => normalizeLabel(item) === normalizeLabel(value)) :
+      label === 'Statut de membre' ? /^(nouveau|ancien)(?: membre)?$/.test(normalizeLabel(value)) :
+      label === 'Ville' || label === 'Comité local' ? committees.some(item => [item.city, item.association, ...(item.aliases ?? [])].some(name => normalizeLabel(name) === normalizeLabel(value))) :
+      label === 'Université' || label === 'Faculté' ? faculties.some(item => normalizeLabel(item) === normalizeLabel(value)) : false
+    if (known) result.value = value
+    return [result]
+  })
+  const categories = new Map([['cv', 'CV'], ['curriculum vitae', 'CV'], ['lettre de motivation', 'Lettre de motivation'], ['passeport', 'Passeport'], ['attestation', 'Attestation'], ['attestation de scolarite', 'Attestation de scolarité'], ['attestation de langue', 'Attestation de langue'], ['certificat de langue', 'Certificat de langue'], ['carte d identite', 'Carte d’identité'], ['releve de notes', 'Relevé de notes'], ['diplome', 'Diplôme']])
+  const documents = Object.keys(pdfMappings ?? {}).flatMap((key, index) => {
+    const label = categories.get(normalizeLabel(key))
+    return label ? [{ id:`d${index}`, label, key }] : []
+  })
+  return { fields, documents }
+}
+
+export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory = profile?.pdfDirectory, pdfMappings = profile?.pdfMappings ?? {}, signal, resume = false, onOpened, ai } = {}) {
   if (!responseUrl(job?.url)) throw new LocalFormError('Seul un lien de réponse Google Forms est accepté.')
   signal?.throwIfAborted()
   const requestedId = formIdentity(job.url)
@@ -245,9 +335,13 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory =
     if (formIdentity(page.url()) !== id) throw new LocalFormError('Le formulaire a changé pendant la préparation.')
     if (profile.formTitle && normalizeLabel(state.title) !== normalizeLabel(profile.formTitle)) throw new LocalFormError('Le titre du formulaire diffère de celui du profil.')
     if (!state.questions.length && !state.next && !state.submit) throw new LocalFormError('Aucune question visible dans cette section.')
+    const unresolved = []
     for (const question of state.questions) {
       signal?.throwIfAborted()
-      if (question.kind === 'unsupported') throw new LocalFormError('Question à remplir manuellement : ' + question.label)
+      if (question.kind === 'unsupported') {
+        if (question.required) throw new LocalFormError('Question à remplir manuellement : ' + question.label)
+        continue
+      }
       if (question.selected.length) {
         answers.push({ label:question.label, value:question.selected[0] })
         continue
@@ -255,12 +349,80 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory =
       if (question.dropdown && !question.options.length) throw new LocalFormError('Les choix de cette liste ne sont pas disponibles dans Google Forms : ' + question.label)
       const ranked = matchRankedDestination(question, profile.destinations)
       const exchange = ranked === undefined ? matchExchangeField(question, profile.fields ?? []) : undefined
-      let answer = question.kind === 'file' ? (await pdfCandidates(question, pdfDirectory, pdfMappings)).selected :
+      const answer = question.kind === 'file' ? (await pdfCandidates(question, pdfDirectory, pdfMappings)).selected :
         ranked !== undefined ? ranked : exchange !== undefined ? exchange : matchSaved(question, profile)
-      if (answer === null && (question.required || question.kind === 'file' || question.kind === 'choice' || rankedDestinationIndex(question.label) !== null)) {
+      if (answer === null || answer === undefined || answer === '') {
+        unresolved.push(question)
+        continue
+      }
+      await answerQuestion(page, question, answer, pdfDirectory)
+      await verify(page, question, answer)
+      answers.push({ label:question.label, value:question.kind === 'file' ? basename(answer) : answer })
+    }
+    let decisions = new Map()
+    const context = aiContext(profile, pdfMappings)
+    const sectionId = state.sectionTitle || section
+    const memoryKey = question => `${normalizeLabel(state.title) || id}:${normalizeLabel(sectionId) || section}:${normalizeLabel(question.label)}:${question.kind}`
+    if (ai?.mode !== 'off' && ai?.remembered) {
+      for (const question of unresolved.filter(question => question.kind === 'text' && rankedDestinationIndex(question.label) === null)) {
+        const key = memoryKey(question)
+        const label = ai.remembered instanceof Map ? ai.remembered.get(key) : ai.remembered[key]
+        const matches = context.fields.filter(field => normalizeLabel(field.label) === normalizeLabel(label))
+        if (label && matches.length === 1) decisions.set(`q${question.index}`, { action:'field', fieldId:matches[0].id, remembered:true })
+      }
+    }
+    const toSuggest = unresolved.filter(question => rankedDestinationIndex(question.label) === null && !decisions.has(`q${question.index}`))
+    if (ai?.mode !== 'off' && typeof ai?.suggest === 'function' && toSuggest.length) {
+      try {
+        const result = await ai.suggest({ title:state.title, section:sectionId, fields:context.fields, documents:context.documents.map(({ id, label }) => ({ id, label })),
+          questions:toSuggest.map(question => ({ id:`q${question.index}`, label:question.label, kind:question.kind, required:question.required,
+            options:question.options.map((label, index) => ({ id:`o${index}`, label })), multiple:question.checkbox })), signal })
+        if (result instanceof Map) for (const [key, decision] of result) if (!decisions.has(key)) decisions.set(key, decision)
+      } catch (error) { signal?.throwIfAborted() }
+      signal?.throwIfAborted()
+    }
+    for (const question of unresolved) {
+      signal?.throwIfAborted()
+      const current = (await page.evaluate(inspect)).questions.find(item => item.index === question.index && item.label === question.label)
+      if (!current) throw new LocalFormError('La question a changé pendant la préparation : ' + question.label)
+      if (current.selected.length) { answers.push({ label:question.label, value:current.selected[0] }); continue }
+      const decision = decisions.get(`q${question.index}`)
+      let proposal = null
+      let sources = []
+      if (decision && rankedDestinationIndex(question.label) === null) {
+        if (decision.action === 'field' && question.kind === 'text') {
+          const field = context.fields.find(field => field.id === decision.fieldId)
+          const saved = field && profile.fields[Number(field.id.slice(1))]
+          if (typeof saved?.value === 'string' && saved.value) { proposal = saved.value; sources = [field.label] }
+        } else if (decision.action === 'choice' && question.kind === 'choice' && Array.isArray(decision.optionIds) && decision.optionIds.length && (question.checkbox || decision.optionIds.length === 1)) {
+          const values = decision.optionIds.map(id => { const match = /^o(\d+)$/.exec(id); return match && question.options[Number(match[1])] })
+          if (values.every(value => value && question.options.filter(option => option === value).length === 1) && new Set(values).size === values.length) proposal = question.checkbox ? values : values[0]
+        } else if (decision.action === 'draft' && question.kind === 'text' && typeof decision.text === 'string' && decision.text.trim()) {
+          proposal = decision.text.trim()
+        } else if (decision.action === 'document' && question.kind === 'file') {
+          const document = context.documents.find(document => document.id === decision.categoryId)
+          if (document) {
+            try {
+              proposal = (await pdfCandidates({ label:document.key }, pdfDirectory, pdfMappings)).selected
+              if (proposal) await access(proposal, constants.R_OK)
+            } catch { proposal = null }
+          }
+        }
+        if (Array.isArray(decision.sources)) sources = decision.sources.flatMap(id => context.fields.find(field => field.id === id)?.label ?? [])
+      }
+      const consent = /\b(consent|agree|accept|declare|declaration|certif|autorise|authorize|permission|engage|terms|conditions|confirm)\w*/i.test(normalizeLabel(question.label))
+      const grounded = Array.isArray(decision?.sources) && decision.sources.length && decision.sources.every(id => context.fields.some(field => field.id === id && field.value))
+      const openDraft = decision?.action === 'draft' && /\b(motivation|pourquoi|projet|motivat|why|project)\w*/i.test(normalizeLabel(question.label)) && typeof proposal === 'string' && proposal.length <= 1000 && grounded
+      const supported = decision?.action === 'field' || (decision?.action === 'choice' && grounded) || openDraft
+      let answer = (ai?.mode === 'auto' || decision?.remembered) && !consent && supported && question.kind !== 'file' ? proposal : null
+      if (answer === null && (proposal !== null || decision?.action === 'ask' || question.required || question.kind === 'file' || question.kind === 'choice' || rankedDestinationIndex(question.label) !== null)) {
         if (!ask) throw new LocalFormError('Réponse requise : ' + question.label)
         const candidates = question.kind === 'file' ? (await pdfCandidates(question, pdfDirectory, pdfMappings)).candidates : []
-        answer = await ask({ ...question, type:question.kind, options:question.kind === 'file' ? candidates : question.options, title:state.title })
+        answer = await ask({ ...question, type:question.kind, options:question.kind === 'file' ? candidates : question.options, title:state.title,
+          ...(proposal !== null ? { suggestedAnswer:proposal } : {}),
+          ...(proposal !== null && decision?.action === 'field' && question.kind === 'text' ? { rememberSuggestion:{ key:memoryKey(question), fieldLabel:context.fields.find(field => field.id === decision.fieldId)?.label, value:proposal } } : {}),
+          ...(typeof decision?.question === 'string' && decision.question.trim() ? { suggestedQuestion:decision.question.trim() } : {}),
+          ...(sources.length ? { suggestionSources:sources } : {}) })
       }
       if (answer === null || answer === undefined || answer === '') {
         if (question.required) throw new LocalFormError('Réponse requise : ' + question.label)
@@ -283,9 +445,9 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory =
       }
       return marker
     })
+    await page.evaluate(inspect)
     await page.evaluate(() => {
-      const form = document.querySelector('form[action*="/formResponse"]')
-      const button = [...form.querySelectorAll('button, [role=button]')].find(button => /^(next|suivant|continuer)$/i.test(button.innerText.trim()) && button.getClientRects().length && !button.closest('[hidden], [aria-hidden="true"]') && !button.disabled && button.getAttribute('aria-disabled') !== 'true')
+      const button = document.querySelector('form[action*="/formResponse"] [data-finemchi-role=next]')
       if (button) {
         button.addEventListener('click', event => event.preventDefault(), { once:true })
         button.click()
@@ -308,6 +470,6 @@ export async function isFormSubmitted(page, expectedFormId) {
   return page.evaluate(() => {
     if (location.origin !== 'https://docs.google.com' || !/\/formResponse\/?$/.test(location.pathname)) return false
     if (document.querySelector('form[action*="/formResponse"]')) return false
-    return document.querySelector('.vHW8K') !== null || /your response has been recorded|votre réponse a (bien )?été enregistrée/i.test(document.body.innerText)
+    return document.querySelector('.vHW8K, a[href*="usp=form_confirm"]') !== null || /your response has been recorded|votre réponse a (bien )?été enregistrée|تم تسجيل ردك/i.test(document.body.innerText)
   }).catch(() => false)
 }

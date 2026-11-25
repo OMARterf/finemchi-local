@@ -17,7 +17,7 @@ const facultyStep = 6
 const programStep = 7
 const matriculeStep = 9
 
-const titles = { home: 'Tableau de bord', profile: 'Ma fiche', chats: 'Discussions WhatsApp', documents: 'Documents PDF', questions: 'Questions' }
+const titles = { home: 'Tableau de bord', profile: 'Ma fiche', chats: 'Discussions WhatsApp', documents: 'Documents PDF', ai: 'Assistant IA', questions: 'Questions' }
 const content = document.getElementById('content')
 let state = {}
 let view = 'home'
@@ -97,7 +97,9 @@ function home() {
   const job = active()
   return `<div class="grid">
     ${card('Prêt à suivre vos inscriptions', `<p>Choisissez vos discussions. Les liens Google Forms détectés apparaissent ici avant que vous décidiez de leur envoi.</p><div class="checklist">${checks.map(([done, label, target]) => `<button class="check ${done ? 'done' : ''}" data-view="${target}"><b>${done ? '✓' : '○'}</b>${esc(label)}</button>`).join('')}</div><div class="row top-gap"><button class="button" data-action="${running ? 'monitor-stop' : 'monitor-start'}" ${!running && !ready ? 'disabled' : ''}>${running ? 'Arrêter l’écoute' : 'Démarrer l’écoute'}</button><span class="pill ${running ? '' : 'gray'}">${running ? 'En écoute' : 'À l’arrêt'}</span></div>`, 'wide')}
-    ${card('Formulaire en cours', job ? `<p><strong>${esc(job.title || job.url || 'Formulaire détecté')}</strong></p><p>${esc(job.status || 'En préparation')}</p>${job.error ? `<p class="notice error">${esc(job.error)}</p>` : ''}<div class="row"><button class="button secondary" data-action="browser-show">Afficher dans Chrome</button>${job.status === 'uncertain' ? `<button class="button secondary" data-action="form-confirm">J’ai vérifié l’envoi dans Google Forms</button>` : `<button class="button secondary" data-action="form-resume">${job.status === 'ready' ? 'Vérifier l’envoi' : 'Reprendre'}</button>`}<button class="button danger" data-action="form-cancel">Ignorer</button></div><p class="helper">L’envoi final se fait dans la fenêtre Chrome. L’application ne clique jamais sur « Envoyer ».</p>` : `<p class="empty">Aucun formulaire en cours.</p>`)}
+    ${card('Formulaire en cours', job ? `<p><strong>${esc(job.title || job.url || 'Formulaire détecté')}</strong></p><p>${esc(job.status || 'En préparation')}</p>${job.error ? `<p class="notice error">${esc(job.error)}</p>` : ''}<div class="row"><button class="button secondary" data-action="browser-show">Afficher dans Chrome</button>${job.status === 'uncertain' ? `<button class="button secondary" data-action="form-confirm">J’ai vérifié l’envoi dans Google Forms</button><button class="button secondary" data-action="form-retry">Préparer à nouveau</button>` : `<button class="button secondary" data-action="form-resume">${job.status === 'ready' ? 'Vérifier l’envoi' : 'Reprendre'}</button>`}<button class="button danger" data-action="form-cancel">Ignorer</button></div><p class="helper">L’envoi final se fait dans la fenêtre Chrome. L’application ne clique jamais sur « Envoyer ».</p>` : `<p class="empty">Aucun formulaire en cours.</p>`)}
+    ${(state.parked || []).length ? card('Formulaires en attente', `<div class="list">${state.parked.map(item => `<div class="list-item job"><div><strong>${esc(item.title || item.url || 'Formulaire')}</strong><small>${esc(item.status)}</small></div><div class="row">${item.status === 'uncertain' ? `<button class="button secondary" data-action="form-confirm" data-job-id="${esc(item.id)}">J’ai vérifié l’envoi</button><button class="button secondary" data-action="form-retry" data-job-id="${esc(item.id)}">Préparer à nouveau</button>` : `<button class="button secondary" data-action="form-resume" data-job-id="${esc(item.id)}">${item.status === 'ready' ? 'Vérifier l’envoi' : 'Reprendre'}</button>`}<button class="button danger" data-action="form-cancel" data-job-id="${esc(item.id)}">Ignorer</button></div></div>`).join('')}</div>`) : ''}
+    ${(state.cancelled || []).length ? card('Formulaires annulés', `<div class="list">${state.cancelled.map(item => `<div class="list-item job"><div><strong>${esc(item.title || item.url || 'Formulaire')}</strong></div><button class="button secondary" data-action="form-relaunch" data-job-id="${esc(item.id)}">Relancer</button></div>`).join('')}</div>`) : ''}
     ${card('File d’attente', jobs().length ? `<div class="list">${jobs().map(item => `<div class="list-item job"><div><strong>${esc(item.title || item.url || 'Formulaire')}</strong><small>${esc(item.chatName || item.source || '')}</small></div><span class="pill gray">${esc(item.status || 'En attente')}</span></div>`).join('')}</div>` : `<p class="empty">Les formulaires détectés apparaîtront ici.</p>`)}
   </div>`
 }
@@ -160,19 +162,33 @@ function documentsView() {
   </div>`
 }
 
+function aiView() {
+  const ai = state.ai || { mode: 'off', provider: 'deepseek' }
+  return card('Assistant IA pour les formulaires', `<p>Si vous activez l’assistant, les questions non résolues et les données utiles de votre fiche sont envoyées au fournisseur choisi. Les documents proposés restent à vérifier. L’envoi final du formulaire reste manuel.</p><form id="ai-form"><div class="field"><label for="ai-mode">Mode</label><select id="ai-mode"><option value="off" ${ai.mode === 'off' ? 'selected' : ''}>Désactivé</option><option value="assisted" ${ai.mode === 'assisted' ? 'selected' : ''}>Assisté — proposer une réponse à valider</option><option value="auto" ${ai.mode === 'auto' ? 'selected' : ''}>Auto — appliquer les réponses admissibles</option></select></div><div class="field"><label for="ai-provider">Fournisseur</label><select id="ai-provider"><option value="deepseek" ${ai.provider === 'deepseek' ? 'selected' : ''}>DeepSeek</option><option value="cerebras" ${ai.provider === 'cerebras' ? 'selected' : ''}>Cerebras</option></select></div><div class="field"><label for="ai-key">Clé API (laisser vide pour conserver la clé enregistrée)</label><input id="ai-key" type="password" autocomplete="off"></div><p class="helper">${ai.keyPresent ? 'Une clé est disponible pour le fournisseur enregistré.' : 'Aucune clé disponible pour le fournisseur enregistré.'} Les variables DEEPSEEK_API_KEY et CEREBRAS_API_KEY sont également prises en charge et prioritaires. Les changements s’appliquent au prochain formulaire.</p><div class="row"><button class="button" type="submit">Enregistrer</button><button class="button danger" type="button" data-action="ai-clear">Effacer la clé enregistrée du fournisseur choisi</button></div></form>`, 'wide')
+}
+
 function questionsView() {
   const q = state.question
   if (!q) return card('Aucune question en attente', `<p class="empty">Quand un formulaire nécessite votre réponse, sa question s’affiche ici.</p>`)
   const prompt = q.prompt || q.label || q.title || 'Votre réponse'
   const options = Array.isArray(q.options) ? q.options : []
-  return `<div class="question-screen">${card('Une réponse est nécessaire', `<p class="eyebrow">${esc(active()?.title || 'QUESTION DU FORMULAIRE')}</p><h2>${esc(prompt)}</h2>${q.notice ? `<p class="notice">${esc(q.notice)}</p>` : ''}${q.description ? `<p>${esc(q.description)}</p>` : ''}<form id="question-form"><div class="field"><label for="question-answer">Votre réponse</label>${options.length ? `<select id="question-answer" required><option value="">Choisir…</option>${options.map(option => `<option value="${esc(typeof option === 'string' ? option : option.value || option.label)}">${esc(typeof option === 'string' ? option : option.label || option.value)}</option>`).join('')}</select>` : `<input id="question-answer" value="${esc(q.selected || q.defaultValue || '')}" ${q.required ? 'required' : ''} autofocus>`}</div><div class="row"><button class="button" type="submit">Envoyer la réponse</button><button class="button danger" type="button" data-action="question-cancel">Annuler</button></div></form><p class="helper">Annuler interrompt ce formulaire. Aucun envoi automatique ne sera effectué.</p>`)}</div>`
+  const suggested = q.suggestedAnswer ?? q.selected ?? q.defaultValue ?? ''
+  const selectedAnswers = Array.isArray(suggested) ? suggested : [suggested]
+  const checkbox = q.checkbox === true
+  const displayAnswer = value => q.type === 'file' ? String(value).split(/[\\/]/).pop() : value
+  const control = options.length ? checkbox ? options.map(option => { const value = typeof option === 'string' ? option : option.value || option.label; return `<label><input type="checkbox" name="question-option" value="${esc(value)}" ${selectedAnswers.includes(value) ? 'checked' : ''}> ${esc(typeof option === 'string' ? option : option.label || option.value)}</label>` }).join('') : `<select id="question-answer" ${q.required ? 'required' : ''}><option value="">Choisir…</option>${options.map(option => { const value = typeof option === 'string' ? option : option.value || option.label; return `<option value="${esc(value)}" ${selectedAnswers.includes(value) ? 'selected' : ''}>${esc(displayAnswer(typeof option === 'string' ? option : option.label || option.value))}</option>` }).join('')}</select>` : `<input id="question-answer" value="${esc(Array.isArray(suggested) ? suggested.join(', ') : suggested)}" ${q.required ? 'required' : ''} autofocus>`
+  return `<div class="question-screen">${card('Une réponse est nécessaire', `<p class="eyebrow">${esc(active()?.title || 'QUESTION DU FORMULAIRE')}</p><h2>${esc(prompt)}</h2>${q.notice ? `<p class="notice">${esc(q.notice)}</p>` : ''}${q.description ? `<p>${esc(q.description)}</p>` : ''}${q.suggestedAnswer != null ? `<p class="notice">Suggestion IA : ${esc(Array.isArray(q.suggestedAnswer) ? q.suggestedAnswer.join(', ') : displayAnswer(q.suggestedAnswer))}${q.suggestionSources?.length ? `<br>Champs utilisés : ${esc(q.suggestionSources.join(', '))}` : ''}. Vérifiez la réponse avant de confirmer.</p>` : ''}${q.suggestedQuestion ? `<p class="notice">${esc(q.suggestedQuestion)}</p>` : ''}<form id="question-form"><div class="field"><label for="question-answer">Votre réponse</label>${control}</div>${q.rememberSuggestion ? '<label><input type="checkbox" id="question-remember"> Mémoriser cette correspondance si la réponse proposée est conservée</label>' : ''}<div class="row"><button class="button" type="submit">${q.suggestedAnswer != null ? 'OK, confirmer' : 'Envoyer la réponse'}</button><button class="button danger" type="button" data-action="question-cancel">Annuler</button></div></form><p class="helper">Annuler interrompt ce formulaire. Aucun envoi automatique ne sera effectué.</p>`)}</div>`
 }
 
 function render() {
   const focused = document.activeElement
-  const focusId = ['phone', 'browser-url', 'question-answer'].includes(focused?.id) ? focused.id : ''
+  const focusId = ['phone', 'browser-url', 'question-answer', 'ai-key', 'ai-mode', 'ai-provider'].includes(focused?.id) ? focused.id : ''
   const focusValue = focusId ? focused.value : ''
   const sameQuestion = renderedQuestion === (state.question?.label || state.question?.prompt || '')
+  const answerDraft = sameQuestion ? document.getElementById('question-answer')?.value : undefined
+  const questionChecks = sameQuestion ? [...document.querySelectorAll('[name="question-option"]')].map(input => input.checked) : []
+  const remember = sameQuestion && document.getElementById('question-remember')?.checked
+  const aiDraft = view === 'ai' && document.getElementById('ai-form') ? ['ai-mode', 'ai-provider', 'ai-key'].map(id => document.getElementById(id).value) : null
   initializeDraft()
   if (state.question) view = 'questions'
   document.getElementById('page-title').textContent = titles[view]
@@ -182,8 +198,14 @@ function render() {
   document.getElementById('connection-label').textContent = connected ? 'WhatsApp connecté' : 'WhatsApp ' + status
   document.getElementById('connection-dot').classList.toggle('online', connected)
   document.getElementById('question-count').hidden = !state.question
-  content.innerHTML = ({ home, profile, chats: chatsView, documents: documentsView, questions: questionsView })[view]()
+  content.innerHTML = ({ home, profile, chats: chatsView, documents: documentsView, ai: aiView, questions: questionsView })[view]()
   renderFacultyOptions()
+  if (aiDraft && view === 'ai') ['ai-mode', 'ai-provider', 'ai-key'].forEach((id, index) => { document.getElementById(id).value = aiDraft[index] })
+  if (sameQuestion) {
+    if (answerDraft !== undefined && document.getElementById('question-answer')) document.getElementById('question-answer').value = answerDraft
+    document.querySelectorAll('[name="question-option"]').forEach((input, index) => { if (index < questionChecks.length) input.checked = questionChecks[index] })
+    if (document.getElementById('question-remember')) document.getElementById('question-remember').checked = Boolean(remember)
+  }
   if (focusId && (focusId !== 'question-answer' || sameQuestion)) {
     const input = document.getElementById(focusId)
     if (input) { input.value = focusValue; input.focus() }
@@ -244,7 +266,12 @@ document.addEventListener('submit', async event => {
   }
   if (form === 'pair-form') await dispatch({ type: 'whatsapp.pair', phone: document.getElementById('phone').value.trim() })
   if (form === 'browser-form') await dispatch({ type: 'browser.connectExisting', url: document.getElementById('browser-url').value.trim() })
-  if (form === 'question-form') await dispatch({ type: 'question.answer', answer: document.getElementById('question-answer').value })
+  if (form === 'question-form') await dispatch({ type: 'question.answer', answer: state.question?.checkbox ? [...document.querySelectorAll('[name="question-option"]:checked')].map(input => input.value) : document.getElementById('question-answer').value, remember: Boolean(document.getElementById('question-remember')?.checked) })
+  if (form === 'ai-form') {
+    const key = document.getElementById('ai-key').value
+    document.getElementById('ai-key').value = ''
+    if (await dispatch({ type: 'ai.save', mode: document.getElementById('ai-mode').value, provider: document.getElementById('ai-provider').value, key })) notice('Paramètres IA enregistrés.')
+  }
 })
 
 document.addEventListener('click', async event => {
@@ -289,12 +316,15 @@ document.addEventListener('click', async event => {
     case 'monitor-start': await dispatch({ type: 'monitor.start' }); break
     case 'monitor-stop': await dispatch({ type: 'monitor.stop' }); break
     case 'question-cancel': await dispatch({ type: 'question.cancel' }); break
-    case 'form-resume': await dispatch({ type: 'form.resume' }); break
-    case 'form-confirm': await dispatch({ type: 'form.confirmManual' }); break
+    case 'ai-clear': if (await dispatch({ type: 'ai.clearKey', provider: document.getElementById('ai-provider').value })) notice('Clé enregistrée effacée. Une variable d’environnement reste prioritaire.'); break
+    case 'form-resume': await dispatch({ type: 'form.resume', id: target.dataset.jobId }); break
+    case 'form-confirm': await dispatch({ type: 'form.confirmManual', id: target.dataset.jobId }); break
+    case 'form-retry': await dispatch({ type: 'form.retry', id: target.dataset.jobId }); break
+    case 'form-relaunch': await dispatch({ type: 'form.relaunch', id: target.dataset.jobId }); break
     case 'browser-show': await dispatch({ type: 'browser.show' }); break
     case 'browser-google': await dispatch({ type: 'browser.openGoogle' }); break
     case 'browser-dedicated': await dispatch({ type: 'browser.useDedicated' }); break
-    case 'form-cancel': await dispatch({ type: 'form.cancel' }); break
+    case 'form-cancel': await dispatch({ type: 'form.cancel', id: target.dataset.jobId }); break
     case 'choose-directory': {
       const chosen = await window.finemchi.choosePdfDirectory()
       if (chosen) { pdfDirectory = chosen; await loadPdfs() }

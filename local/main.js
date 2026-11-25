@@ -1,8 +1,9 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Notification, safeStorage, shell } from 'electron'
 import path from 'node:path'
-import { readdir } from 'node:fs/promises'
+import { mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { createLocalRuntime } from './runtime.js'
+import { createRuntimeStore } from './runtime-store.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 let window
@@ -11,6 +12,28 @@ let quitting = false
 let runtimeStarted = false
 
 const dataDir = () => process.env.FINEMCHI_LOCAL_DATA_DIR || path.join(app.getPath('userData'), 'data')
+const secretsDir = () => path.join(process.env.FINEMCHI_LOCAL_DATA_DIR || app.getPath('userData'), 'secrets')
+const secretFile = provider => path.join(secretsDir(), provider + '.enc')
+const secrets = {
+  async get(provider) {
+    const env = process.env[provider === 'deepseek' ? 'DEEPSEEK_API_KEY' : 'CEREBRAS_API_KEY']
+    if (env) return env
+    try {
+      const encrypted = await readFile(secretFile(provider))
+      if (!safeStorage.isEncryptionAvailable()) throw Error('Stockage sécurisé indisponible.')
+      return safeStorage.decryptString(encrypted)
+    } catch (error) {
+      if (error.code === 'ENOENT') return ''
+      throw error
+    }
+  },
+  async set(provider, value) {
+    if (!safeStorage.isEncryptionAvailable()) throw Error('Stockage sécurisé indisponible.')
+    await mkdir(secretsDir(), { recursive: true })
+    await writeFile(secretFile(provider), safeStorage.encryptString(value), { mode: 0o600 })
+  },
+  async clear(provider) { await unlink(secretFile(provider)).catch(error => { if (error.code !== 'ENOENT') throw error }) }
+}
 
 function publish(state) {
   if (window && !window.isDestroyed()) window.webContents.send('state', state)
@@ -47,7 +70,7 @@ else app.on('second-instance', () => {
 app.whenReady().then(async () => {
   if (!primaryInstance) return
   app.setAppUserModelId('ma.finemchi.local')
-  runtime = createLocalRuntime({ dataDir: dataDir(), onState: publish })
+  runtime = createLocalRuntime({ dataDir: dataDir(), onState: publish, secrets, onNotify: ({ title, body }) => { if (Notification.isSupported()) new Notification({ title, body }).show() } })
   ipcMain.handle('get-state', () => runtime.getState())
   ipcMain.handle('dispatch', async (_event, action) => {
     if (!action || typeof action !== 'object' || typeof action.type !== 'string') throw new Error('Action invalide')
@@ -76,6 +99,21 @@ app.whenReady().then(async () => {
     await shell.openExternal(parsed.href)
   })
   try {
+    const stateStore = createRuntimeStore(dataDir())
+    await stateStore.read().catch(async error => {
+      if (error.code !== 'STATE_UNREADABLE') return
+      const { response } = await dialog.showMessageBox({
+        type: 'error',
+        title: 'État local illisible',
+        message: 'Le fichier d’état local et sa copie de secours sont illisibles.',
+        detail: 'Remettre l’état à zéro effacera la liste anti-doublon des envois déjà confirmés : des formulaires pourraient être renvoyés. Le fichier corrompu sera conservé (renommé state.json.corrompu-…).\n\n' + error.message,
+        buttons: ['Remettre à zéro', 'Quitter'],
+        defaultId: 1,
+        cancelId: 1
+      })
+      if (response !== 0) throw Error('Démarrage annulé : état local illisible.')
+      await stateStore.quarantine()
+    })
     await runtime.start()
     runtimeStarted = true
     createWindow()
@@ -90,6 +128,26 @@ app.on('window-all-closed', () => app.quit())
 app.on('before-quit', event => {
   if (quitting) return
   event.preventDefault()
+  let keepBrowser = false
+  if (runtimeStarted && runtime.hasPreparedForm()) {
+    const choice = dialog.showMessageBoxSync(window && !window.isDestroyed() ? window : undefined, {
+      type: 'warning',
+      buttons: ['Quitter et laisser Chrome ouvert', 'Rester dans l’application'],
+      defaultId: 1,
+      cancelId: 1,
+      title: 'Formulaire prêt',
+      message: 'Un formulaire préparé attend encore votre envoi.',
+      detail: 'Chrome restera ouvert pour que vous puissiez finir l’envoi. Au prochain démarrage, vérifiez ce formulaire dans Google Forms.'
+    })
+    if (choice === 1) {
+      // La fenêtre est déjà fermée quand on arrive ici par window-all-closed.
+      if (!window || window.isDestroyed()) { createWindow(); publish(runtime.getState()) }
+      return
+    }
+    keepBrowser = true
+  }
   quitting = true
-  Promise.resolve(runtimeStarted ? runtime.stop() : undefined).catch(console.error).finally(() => app.quit())
+  // Puppeteer tue Chrome à la sortie du processus : on retire ses écouteurs pour le laisser ouvert.
+  if (keepBrowser) process.removeAllListeners('exit')
+  Promise.resolve(runtimeStarted ? runtime.stop({ keepBrowser }) : undefined).catch(console.error).finally(() => app.quit())
 })

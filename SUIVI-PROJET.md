@@ -1,6 +1,6 @@
 # Suivi du projet — Inscriptions aux stages d’été
 
-**Point au 21 novembre 2026.** Le tableau de bord crée les comptes et propose deux réglages indépendants pour l’envoi et le remplissage. Les essais automatisés utilisent Chrome et des services simulés. Le prochain essai en conditions réelles porte sur le parcours complet depuis un téléphone.
+**Point au 25 novembre 2026.** Finemchi Local prépare les formulaires d’échange sur Windows à partir de la fiche et du classement des pays. Les essais automatisés utilisent Chrome et des services simulés. Le formulaire réel de la troisième session reste à vérifier. [Guide de Finemchi Local](local/README.md)
 
 ## But du projet
 
@@ -8,7 +8,7 @@ Lorsqu’un lien d’inscription paraît dans son groupe WhatsApp, l’étudiant
 
 À terme, l’objectif est de faire fonctionner **jusqu’à une dizaine d’utilisateurs sur le même PC Windows**. Chacun doit pouvoir utiliser ses comptes WhatsApp et Google, recevoir ses propres alertes et répondre au même formulaire indépendamment des autres.
 
-## Ce qui fonctionne aujourd’hui
+## Parcours du tableau de bord
 
 | Fonction | Comportement implémenté |
 | --- | --- |
@@ -18,7 +18,14 @@ Lorsqu’un lien d’inscription paraît dans son groupe WhatsApp, l’étudiant
 | Envoi | En simulation, le formulaire reste rempli à l’écran. Avec `--submit`, le bot vérifie les champs, réserve l’envoi sur disque et attend la confirmation de Google. Un envoi incertain garde le statut « à vérifier ». |
 | Plusieurs utilisateurs | Chaque processus dispose de sa fiche, de ses sessions Chrome et de ses traces d’envoi. Les titres des onglets indiquent la personne et le service. Le compte principal conserve sa commande `npm.cmd start`. |
 
-Le remplissage actuel couvre les formulaires sur **une seule page** avec champs texte, choix simples, cases à sélection unique ou listes déroulantes. Les parcours à plusieurs sections, les grilles et les pièces jointes demandent une intervention.
+Le parcours du tableau de bord couvre les formulaires sur **une seule page** avec champs texte, choix simples, cases à sélection unique ou listes déroulantes.
+
+## Parcours Windows avec Finemchi Local
+
+- La fiche enregistre le comité local, la faculté et son campus, l’année d’études, le programme et le matricule.
+- Les cinq premières positions du classement répondent aux questions de pays de premier à cinquième choix. Un contrat ambigu demande une réponse dans l’application.
+- La préparation passe par les sections successives de Google Forms. Elle s’arrête sur **Envoyer** pour laisser l’étudiant vérifier et envoyer le formulaire dans Chrome.
+- Un scénario Chrome de sept pages inspiré de la deuxième session a vérifié la préparation sans soumission. Le portable Windows a aussi été testé avec fermeture et reprise de la fiche et du classement.
 
 ## Vérifications et prochaines étapes
 
@@ -43,6 +50,7 @@ Le remplissage actuel couvre les formulaires sur **une seule page** avec champs 
 
 | Date | Étape livrée | Repère |
 | --- | --- | --- |
+| 25/11/2026 | Prise en charge des champs d’échange, des pays classés et des formulaires à plusieurs sections dans Finemchi Local | [Parcours Windows](local/README.md#premier-parcours) |
 | 21/11/2026 | Bot Telegram partagé, fichier de token privé et routage des réponses de plusieurs profils | [Configuration commune](README.md#activer-les-alertes-privées-telegram) |
 | 21/11/2026 | Configuration Telegram d’un profil existant dans le dashboard ou avec l’option T du menu terminal | [Menu dans le terminal](README.md#menu-dans-le-terminal) |
 | 21/11/2026 | Création de comptes depuis le dashboard, liaison Telegram et choix simulation/réel et manuel/automatique par compte | [Tableau de bord administrateur](README.md#tableau-de-bord-administrateur) |

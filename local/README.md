@@ -22,11 +22,40 @@ Le fichier `dist/Finemchi-Local-0.1.0-x64.exe` peut être copié et lancé direc
 
 ## Premier parcours
 
-1. Complétez votre fiche étape par étape. Vous pouvez passer un champ : un formulaire qui en a besoin vous le demandera. Classez les destinations, une par ligne, selon votre préférence.
+1. Dans **Ma fiche**, complétez les étapes du questionnaire et enregistrez votre fiche. Le bouton **Passer** permet de laisser un champ vide. Enregistrez aussi le classement des pays dans la même vue.
 2. Dans **Discussions**, saisissez votre numéro international et copiez le code d’association. Dans WhatsApp, ouvrez **Appareils connectés → Connecter un appareil → Connecter plutôt avec un numéro de téléphone**, puis saisissez le code. Sélectionnez les groupes ou contacts à surveiller.
 3. Dans **Documents PDF**, choisissez un dossier, puis associez chaque libellé de question à un PDF de ce dossier. Le fichier sélectionné est transmis à Google lorsqu’il est joint au formulaire.
-4. Dans **Accueil**, démarrez l’écoute. Les liens Google Forms reçus dans les discussions choisies arrivent dans la file d’attente. Les réponses incertaines sont demandées dans **Questions**, une à la fois ; **Annuler** interrompt le formulaire actif.
-5. Le formulaire rempli s’ouvre dans une fenêtre Chrome visible. Vérifiez les réponses et cliquez vous-même sur **Envoyer** dans Google Forms. Revenez ensuite dans l’application et cliquez **Vérifier l’envoi**. Elle attend une confirmation de Google avant de marquer le formulaire terminé.
+4. Dans **Accueil**, démarrez l’écoute. Les liens reçus dans les discussions choisies arrivent dans la file d’attente. Finemchi prépare le formulaire dans Chrome. Quand elle a besoin d’une réponse, l’application ouvre **Questions** et affiche les choix proposés par le formulaire. **Annuler** interrompt le formulaire actif.
+5. Finemchi passe à la section suivante après avoir rempli les champs de la page. Sur la dernière page, vérifiez les réponses dans Chrome, puis cliquez vous-même sur **Envoyer**. Revenez dans l’application et cliquez sur **Vérifier l’envoi**. Finemchi marque le formulaire terminé après avoir reconnu la confirmation Google.
+
+### Renseigner la fiche et les pays
+
+| Champ | Ce que vous renseignez |
+| --- | --- |
+| Statut de membre | **Nouveau membre** ou **Ancien membre**. |
+| Année d’études | De la 1re à la 7e année et plus. Un formulaire peut afficher le même niveau sous la forme « 4A » ou « 4ème année Médecine Générale ». |
+| Comité local | La fiche affiche la ville et son association ensemble. Finemchi utilise la ville, l’association ou le choix combiné selon le libellé et les options du formulaire. |
+| Faculté | Tapez un nom ou un sigle, puis confirmez la suggestion voulue. L’UM6SS propose ses campus séparément. Vous pouvez confirmer votre saisie si votre faculté est absente de la liste. |
+| Programme | **SCOPE**, **SCORE (GAP inclut)** ou **SCORE (GAP inclut) et SCOPE**, selon les libellés de la deuxième session. |
+| Numéro étudiant | Le matricule figure sur votre carte ou certificat de scolarité. La saisie conserve les lettres et les zéros initiaux. |
+
+Dans **Destinations, par priorité**, entrez un pays par ligne. Les questions de premier à cinquième choix utilisent les lignes 1 à 5 dans cet ordre. Une ligne intermédiaire vide réserve son rang. Pour une question de destination unique, Finemchi cherche la première préférence compatible avec le formulaire.
+
+Si plusieurs contrats correspondent au même pays, par exemple l’Italie en mars et en juillet, choisissez le contrat demandé dans **Questions**. Si deux options portent exactement le même libellé et que votre réponse correspond aux deux, sélectionnez la bonne option directement dans Chrome, puis cliquez sur **Reprendre** dans Finemchi.
+
+### Activer l’aide IA
+
+Dans **Assistant IA**, choisissez un mode et configurez une clé API pour le fournisseur sélectionné. DeepSeek Flash est le fournisseur proposé par défaut. Cerebras est disponible avec GPT‑OSS 120B. Windows chiffre la clé enregistrée. Vous pouvez aussi fournir la clé au lancement via la variable d’environnement `DEEPSEEK_API_KEY` ou `CEREBRAS_API_KEY`. Les changements de réglage s’appliquent au prochain formulaire.
+
+| Mode | Comportement |
+| --- | --- |
+| **Désactivé** | Finemchi utilise la fiche et les règles locales, puis pose les questions restantes dans l’application. |
+| **Assisté** | Finemchi affiche les propositions IA dans **Questions**. Vous pouvez les modifier ou les valider. Lorsqu’une proposition reprend un champ de la fiche, vous pouvez mémoriser la correspondance avant de la valider. |
+| **Auto** | Finemchi applique les propositions admissibles et demande les informations manquantes ou ambiguës. Une nouvelle association de PDF demande une confirmation avant l’import. |
+
+Finemchi applique d’abord ses règles locales. Lorsqu’il reste des questions sur une page, il envoie au fournisseur sélectionné un seul lot avec les libellés, les choix et les données utiles à leur interprétation. Les fichiers PDF et leurs chemins restent sur le PC pendant cette étape. Si la clé manque, si le service dépasse cinq secondes ou si une proposition est inexploitable, Finemchi reprend via **Questions**. Le clic final sur **Envoyer** se fait dans Chrome.
+
+### Connecter le compte Google
 
 Pour les formulaires nécessitant un compte Google, utilisez **Ouvrir Google** dans **Discussions** et connectez-vous dans le Chrome dédié. Pour utiliser un autre Chrome, lancez une **instance séparée** avec un profil de données distinct :
 
@@ -43,6 +72,8 @@ Les données sont stockées sous `%APPDATA%\finemchi-local\data` (le chemin exac
 L’application ne soumet pas automatiquement les formulaires. Elle garde une trace des liens traités afin de limiter les doublons ; vérifiez toujours l’état réel dans Google Forms si une connexion a été interrompue. Testez d’abord avec une discussion et un formulaire de contrôle.
 
 ## Vérifier le paquet
+
+Depuis le dossier `local`, `npm.cmd test` lance les tests de l’application. Les scénarios Chrome utilisent des formulaires de test pour vérifier les listes déroulantes, le classement, les sections successives et l’arrêt sur **Envoyer**.
 
 Pour tester le premier lancement avec des données vierges :
 

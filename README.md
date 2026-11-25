@@ -8,6 +8,8 @@ Pour voir les modules et le parcours complet d’un formulaire, ouvre les [sché
 
 Le [suivi du projet](SUIVI-PROJET.md) rassemble l’objectif, les étapes livrées, les essais réalisés et les prochaines vérifications.
 
+Pour travailler directement sur un PC Windows, **Finemchi Local** propose une application de bureau autonome. Elle suit les discussions WhatsApp choisies, remplit les pages du formulaire dans Chrome et laisse le clic sur **Envoyer** à l’étudiant. [Guide de Finemchi Local](local/README.md)
+
 ## Démarrer
 
 Sur une nouvelle installation, installe Node.js 20 ou plus récent et Google Chrome, puis exécute ces commandes PowerShell depuis le dossier du projet.
@@ -21,6 +23,19 @@ npm.cmd start
 Au premier démarrage, `npm.cmd start` télécharge la version de cloudflared prévue par le projet, vérifie son empreinte et la conserve dans `node_modules/.cache/finemchi`. La commande ouvre le dashboard dès que Cloudflare confirme la connexion du tunnel. La nouvelle adresse peut mettre quelques instants à se propager. L’installation automatique est prévue pour Windows x64, Linux x64 et Linux ARM64. Le premier lancement nécessite Internet.
 
 Si un formulaire exige un compte Google, lance `npm.cmd start -- --google` pour le compte principal, ou ajoute `--user alice` pour Alice. Connecte le compte Google dans Chrome puis ferme la fenêtre pour enregistrer la session.
+
+### Lancer Finemchi Local sur Windows
+
+Avec Google Chrome installé, ouvre le fichier portable `Finemchi-Local-0.1.0-x64.exe`. Pour lancer l’application depuis le code, utilise Node.js 22.12 ou plus récent et exécute ces commandes PowerShell à partir de la racine du dépôt.
+
+```powershell
+Set-Location .\local
+$env:PUPPETEER_SKIP_DOWNLOAD='1'
+npm.cmd ci
+npm.cmd start
+```
+
+Dans ce même dossier, `npm.cmd run pack` crée le fichier portable sous `local/dist/` dans le dépôt. La fiche, le classement des pays et les sessions de l’application sont enregistrés sur le PC. [Configuration et parcours de Finemchi Local](local/README.md)
 
 ## Utiliser plusieurs comptes sur le même PC
 

@@ -1,0 +1,56 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { suggestFormAnswers } from '../form-ai.js'
+
+const decision = (changes = {}) => ({ id:'q', action:'field', fieldId:'f', optionIds:[], text:null, categoryId:null, question:null, sources:['f'], ...changes })
+const input = { apiKey:'secret', title:'Form', section:1, fields:[{ id:'f', label:'Nom', value:'Alice', secret:'hidden' }], documents:[{ id:'cv', label:'CV', filename:'hidden.pdf' }], questions:[{ id:'q', label:'Nom', kind:'text', options:[], extra:'hidden' }] }
+const reply = decisions => ({ ok:true, json:async () => ({ status:'completed', output:[{ content:[{ type:'output_text', text:JSON.stringify({ decisions }) }] }] }) })
+
+test('envoie uniquement les données autorisées à DeepSeek et valide une réponse', async () => {
+  let call
+  const result = await suggestFormAnswers(input, { fetchImpl:async (url, options) => { call = { url, ...options }; return reply([decision()]) } })
+  const body = JSON.parse(call.body)
+  assert.equal(call.url, 'https://api.deepseek.com/responses')
+  assert.equal(call.redirect, 'error')
+  assert.match(body.instructions, /exactly one schema-compliant decision/)
+  assert.equal(body.model, 'deepseek-flash')
+  assert.equal(body.reasoning.effort, 'none')
+  assert.equal(body.text.format.type, 'json_schema')
+  assert.equal(body.input.includes('hidden'), false)
+  assert.deepEqual(result.get('q'), decision())
+})
+
+test('Cerebras utilise son propre format et aucune alternative automatique', async () => {
+  let calls = 0
+  const result = await suggestFormAnswers({ ...input, provider:'cerebras' }, { fetchImpl:async (url, options) => {
+    calls++
+    const body = JSON.parse(options.body)
+    assert.equal(url, 'https://api.cerebras.ai/v1/chat/completions')
+    assert.equal(body.model, 'gpt-oss-120b')
+    assert.equal(body.reasoning_effort, 'low')
+    assert.equal(body.response_format.json_schema.strict, true)
+    return { ok:true, json:async () => ({ choices:[{ message:{ content:JSON.stringify({ decisions:[decision()] }) } }] }) }
+  } })
+  assert.equal(calls, 1)
+  assert.equal(result.size, 1)
+})
+
+test('exclut les réponses dupliquées, inconnues et invalides', async () => {
+  const questions = [{ id:'q', kind:'text' }, { id:'choice', kind:'choice', options:[{ id:'a', label:'A' }], multiple:false }, { id:'file', kind:'file' }]
+  const items = [decision(), decision(), decision({ id:'choice', action:'choice', fieldId:null, optionIds:['a', 'a'] }), decision({ id:'file', action:'document', fieldId:null, categoryId:'other', sources:[] }), decision({ id:'unknown' })]
+  const result = await suggestFormAnswers({ ...input, questions }, { fetchImpl:async () => reply(items) })
+  assert.equal(result.size, 0)
+})
+
+test('les erreurs et JSON inutilisables ne produisent aucune proposition', async () => {
+  for (const fetchImpl of [async () => { throw new Error('secret') }, async () => ({ ok:false }), async () => ({ ok:true, json:async () => ({ output:[{ content:[{ type:'output_text', text:'not json' }] }] }) })]) {
+    assert.equal((await suggestFormAnswers(input, { fetchImpl })).size, 0)
+  }
+})
+
+test('une annulation interrompt aussi la lecture du corps', async () => {
+  const controller = new AbortController()
+  const pending = suggestFormAnswers({ ...input, signal:controller.signal }, { fetchImpl:async () => ({ ok:true, json:() => new Promise(() => {}) }) })
+  controller.abort()
+  await assert.rejects(pending, { name:'AbortError' })
+})

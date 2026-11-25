@@ -4,6 +4,8 @@ Le bot surveille une discussion WhatsApp et remplit les formulaires détectés d
 
 Un processus correspond à un utilisateur. Avec `--user alice`, tous les chemins locaux du schéma partent de `users/alice/`. Sans cette option, ils partent du dossier du projet. Les deux profils Chrome de chaque processus séparent WhatsApp et Google, et leurs titres d’onglet indiquent l’utilisateur.
 
+Les sections 1 à 5 décrivent le parcours du tableau de bord. L’application de bureau est décrite dans [Finemchi Local](#6-finemchi-local).
+
 ## 1. Où se trouve chaque responsabilité ?
 
 Les flèches indiquent ce que le composant de départ utilise. Les trois dossiers sous `.sessions` sont locaux.
@@ -139,6 +141,21 @@ flowchart TD
 `readForm` s’exécute dans la page. Il décrit les champs texte, boutons radio, cases et listes déroulantes. `applyAnswer` laisse une question sans réponse uniquement si elle est facultative et déjà vide. Un champ obligatoire non résolu, une sélection incompatible, un bouton manquant ou une valeur invalide interrompt ce formulaire. La file journalise l’erreur et peut traiter le lien suivant.
 
 Le nom du marqueur est le SHA-256 de l’identifiant du formulaire, suivi de `.json`. Un lien court et un lien direct vers le même formulaire partagent donc la réservation. Si le clic échoue ou si la confirmation manque, le marqueur subsiste au redémarrage. Il faut vérifier l’enregistrement côté Google avant toute reprise manuelle.
+
+## 6. Finemchi Local
+
+L’application de bureau démarre depuis le dossier `local/` ou depuis son exécutable Windows. Electron affiche la fiche et les questions. Le processus principal transmet les actions de l’interface au runtime local.
+
+| Module | Responsabilité |
+| --- | --- |
+| [local/main.js](local/main.js) et [local/preload.cjs](local/preload.cjs) | Créent la fenêtre et transmettent les actions et les mises à jour d’état entre Electron et l’interface. |
+| [local/runtime.js](local/runtime.js), [local/runtime-whatsapp.js](local/runtime-whatsapp.js) et [local/runtime-store.js](local/runtime-store.js) | Gèrent la liaison WhatsApp, les discussions suivies, la file des formulaires et la sauvegarde locale de l’état. |
+| [local/exchange-options.js](local/exchange-options.js) et [local/exchange-fields.js](local/exchange-fields.js) | Décrivent les options de la fiche et font correspondre les libellés de comité, de faculté, d’année et de programme aux réponses du profil. |
+| [local/ranked-destinations.js](local/ranked-destinations.js) | Associe les questions de pays du premier au cinquième choix aux rangs de la fiche. |
+| [local/forms.js](local/forms.js) | Contrôle le formulaire dans Chrome, applique les réponses, vérifie les champs et passe à la section suivante. Sur la dernière page, il attend l’envoi manuel. |
+| [local/form-ai.js](local/form-ai.js) | Envoie au fournisseur choisi les questions non résolues d’une page et valide les décisions structurées. |
+
+Le runtime transmet au moteur de remplissage la fiche, le classement et le mode IA. Le moteur résout d’abord les questions connues. Avec l’IA active, il regroupe les questions restantes de la page pour un appel à DeepSeek ou Cerebras. En mode assisté, **Questions** présente les propositions à valider ou à corriger. En mode auto, le moteur contrôle les réponses et recueille les informations manquantes dans **Questions**. La préparation s’arrête sur **Envoyer**. Une fois le formulaire envoyé par l’utilisateur, le runtime vérifie la page de confirmation avant de clôturer le traitement. [Guide de Finemchi Local](local/README.md)
 
 ## Repères dans le dépôt
 

@@ -5,10 +5,12 @@ import puppeteer from 'puppeteer'
 import { createRuntimeStore } from './runtime-store.js'
 import { chatSummary, cleanPhone, createWhatsAppSession, isChatId } from './runtime-whatsapp.js'
 import { prepareLocalForm, isFormSubmitted } from './forms.js'
+import { suggestFormAnswers } from './form-ai.js'
 import { committees, faculties, programs } from './exchange-options.js'
 
 const formPath = /^\/forms\/(?:u\/\d+\/)?d\/((?:e\/)?[\w-]+)\/viewform\/?$/i
 const shortPath = /^\/[\w-]+\/?$/
+const startMargin = 5 * 60 * 1000
 
 function formKey(raw) {
   try {
@@ -26,8 +28,10 @@ function formKey(raw) {
 
 export function formLinks(body) {
   const links = new Set()
-  for (const match of String(body ?? '').match(/https:\/\/[^\s<>"']+/gi) ?? []) {
-    const url = match.replace(/[.,;!?)\]*]+$/, '')
+  // Lien avec ou sans https://, sans le _ ~ * de mise en forme WhatsApp collés autour.
+  for (const match of String(body ?? '').match(/(?<![A-Za-z0-9.@\/-])(?:https:\/\/)?(?:docs\.google\.com\/forms|forms\.gle)\/[^\s<>"']+/gi) ?? []) {
+    const stripped = match.replace(/[.,;!?)\]*_~]+$/, '')
+    const url = /^https:/i.test(stripped) ? stripped : 'https://' + stripped
     if (formKey(url)) links.add(url)
   }
   return [...links]
@@ -40,6 +44,8 @@ const initial = () => ({
   selectedChatIds: [],
   queue: [],
   activeJob: null,
+  parked: [],
+  cancelled: [],
   doneKeys: [],
   monitoring: false,
   monitorSince: null,
@@ -47,7 +53,9 @@ const initial = () => ({
   whatsapp: { status: 'idle', pairingCode: '', chats: [] },
   browser: { mode: 'dedicated', status: 'idle' },
   question: null,
-  notice: ''
+  notice: '',
+  ai: { mode: 'off', provider: 'deepseek' },
+  aiRemembered: {}
 })
 
 function view(state) {
@@ -65,16 +73,25 @@ export function createLocalRuntime({
   createSession = createWhatsAppSession,
   prepareForm = prepareLocalForm,
   checkSubmitted = isFormSubmitted,
-  browserDriver = puppeteer
+  browserDriver = puppeteer,
+  secrets = { get: async provider => process.env[provider === 'deepseek' ? 'DEEPSEEK_API_KEY' : 'CEREBRAS_API_KEY'] || '', set: async () => { throw Error('Stockage sécurisé indisponible.') }, clear: async () => {} },
+  suggest = suggestFormAnswers,
+  onNotify = () => {},
+  reconnectDelays = [5000, 15000, 60000, 180000]
 } = {}) {
   if (!dataDir) throw Error('Dossier de données locales requis.')
   const store = createRuntimeStore(dataDir)
   let state = initial()
-  let session, browser, browserOpening, page, currentRun, answerQuestion, preparing = false, pendingResume = false, stopped = false, closed = false, reconnectTimer
+  let session, browser, browserOpening, page, currentRun, answerQuestion, preparing = false, pendingResume = false, stopped = false, closed = false, reconnectTimer, reconnectAttempt = 0
   let sessionGeneration = 0
+  let aiKeyPresent = false
+  let aiRequest
+  let aiRevision = 0
   const tasks = new Set()
+  const pages = new Map()
+  const readKey = async provider => { try { return await secrets.get(provider) } catch { return '' } }
 
-  function publish() { onState(view(state)) }
+  function publish() { onState(getState()) }
   async function save() { if (closed) return; publish(); await store.write(state) }
   function background(work) {
     const task = Promise.resolve(work).catch(async error => {
@@ -83,6 +100,15 @@ export function createLocalRuntime({
     }).finally(() => tasks.delete(task))
     tasks.add(task)
     return task
+  }
+
+  function scheduleReconnect() {
+    if (stopped || !state.monitoring || reconnectTimer) return
+    const delay = reconnectDelays[Math.min(reconnectAttempt++, reconnectDelays.length - 1)]
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null
+      if (!stopped && state.monitoring) background(startSession())
+    }, delay)
   }
 
   async function startSession(phone) {
@@ -122,6 +148,8 @@ export function createLocalRuntime({
         if (stopped || generation !== sessionGeneration) return
         state.whatsapp.status = 'ready'
         state.whatsapp.pairingCode = ''
+        reconnectAttempt = 0
+        watchBrowser()
         await refreshChats()
         if (stopped || generation !== sessionGeneration) return
         if (state.monitoring) await scanHistory()
@@ -130,17 +158,28 @@ export function createLocalRuntime({
     client.on('message_create', message => {
       if (generation === sessionGeneration && state.monitoring) background(receiveMessage(message))
     })
-    client.on('disconnected', reason => {
-      if (generation !== sessionGeneration) return
+    client.on('message_edit', (message, newBody) => {
+      // Un message modifié ignore le point de reprise : l'anti-doublon évite de refaire un lien déjà traité.
+      if (generation === sessionGeneration && state.monitoring) background(receiveMessage(message, (state.monitorSince ?? 0) - startMargin, typeof newBody === 'string' ? newBody : undefined))
+    })
+    const lost = (reason, browserClosed) => {
+      if (generation !== sessionGeneration || state.whatsapp.status === 'disconnected') return
       state.whatsapp.status = 'disconnected'
       state.whatsapp.pairingCode = ''
-      state.notice = 'WhatsApp déconnecté : ' + String(reason)
+      state.notice = browserClosed ? 'Le navigateur WhatsApp a été fermé. Reconnexion en cours.' : 'WhatsApp déconnecté : ' + String(reason)
       background(save())
-      if (state.monitoring && !['LOGOUT', 'UNPAIRED', 'UNPAIRED_IDLE'].includes(String(reason))) {
-        clearTimeout(reconnectTimer)
-        reconnectTimer = setTimeout(() => { if (!stopped && state.monitoring) background(startSession()) }, 5000)
-      }
-    })
+      if (!state.monitoring) return
+      try { onNotify({ title: 'Finemchi : surveillance interrompue', body: state.notice }) } catch {}
+      if (!['LOGOUT', 'UNPAIRED', 'UNPAIRED_IDLE'].includes(String(reason))) scheduleReconnect()
+    }
+    let watched
+    const watchBrowser = () => {
+      const target = client.pupBrowser
+      if (!target || target === watched || typeof target.on !== 'function') return
+      watched = target
+      target.on('disconnected', () => lost('BROWSER_CLOSED', true))
+    }
+    client.on('disconnected', reason => lost(reason))
     client.on('auth_failure', reason => {
       if (generation !== sessionGeneration) return
       state.whatsapp.status = 'needsPhone'
@@ -150,11 +189,13 @@ export function createLocalRuntime({
     try {
       if (stopped || generation !== sessionGeneration) return
       await client.initialize()
+      watchBrowser()
     } catch (error) {
       if (generation !== sessionGeneration) return
       state.whatsapp.status = 'error'
       state.notice = error.message
       await save()
+      scheduleReconnect()
     }
   }
 
@@ -166,15 +207,15 @@ export function createLocalRuntime({
     await save()
   }
 
-  async function receiveMessage(message, minimumAt) {
+  async function receiveMessage(message, minimumAt, body = message.body) {
     if (stopped) return
     const chatId = message.fromMe ? message.to : message.from
     const messageId = message.id?._serialized
     const at = Number(message.timestamp) * 1000
     if (!state.monitoring || !state.selectedChatIds.includes(chatId) || !messageId ||
-        !Number.isFinite(at) || at < Math.floor((minimumAt ?? Math.max(state.monitorSince ?? 0, state.checkpoints[chatId] ?? 0)) / 1000) * 1000) return
-    const known = new Set([...state.doneKeys, ...state.queue.flatMap(keysFor), ...keysFor(state.activeJob)])
-    for (const url of formLinks(message.body)) {
+        !Number.isFinite(at) || at < Math.floor((minimumAt ?? Math.max((state.monitorSince ?? 0) - startMargin, state.checkpoints[chatId] ?? 0)) / 1000) * 1000) return
+    const known = new Set([...state.doneKeys, ...state.queue.flatMap(keysFor), ...state.parked.flatMap(keysFor), ...state.cancelled.flatMap(keysFor), ...keysFor(state.activeJob)])
+    for (const url of formLinks(body)) {
       const key = formKey(url)
       if (!key || known.has(key)) continue
       known.add(key)
@@ -190,7 +231,7 @@ export function createLocalRuntime({
     for (const id of state.selectedChatIds) {
       if (stopped) return
       try {
-        const minimumAt = Math.max(state.monitorSince ?? 0, state.checkpoints[id] ?? 0)
+        const minimumAt = Math.max((state.monitorSince ?? 0) - startMargin, state.checkpoints[id] ?? 0)
         const chat = await session.getChatById(id)
         const messages = [...await chat.fetchMessages({ limit: 50 })].sort((a, b) => Number(a.timestamp) - Number(b.timestamp))
         if (stopped) return
@@ -253,7 +294,20 @@ export function createLocalRuntime({
         return
       }
       const profile = { ...state.profile, destinations: state.destinations }
+      const aiSettings = { ...state.ai }
+      const revision = aiRevision
+      const aiKey = aiSettings.mode === 'off' ? '' : await readKey(aiSettings.provider)
+      const ai = aiKey ? { mode: aiSettings.mode, remembered: { ...state.aiRemembered }, suggest: async args => {
+        if (revision !== aiRevision || run.abort.signal.aborted) return new Map()
+        const controller = new AbortController()
+        aiRequest = controller
+        const abort = () => controller.abort()
+        run.abort.signal.addEventListener('abort', abort, { once: true })
+        try { return await suggest({ ...args, provider: aiSettings.provider, apiKey: aiKey, signal: controller.signal }) }
+        finally { run.abort.signal.removeEventListener('abort', abort); if (aiRequest === controller) aiRequest = null }
+      } } : { mode: 'off' }
       const result = await withAbort(prepareForm(page, job, profile, {
+        ai,
         ask: question => new Promise((resolve, reject) => {
           if (run.abort.signal.aborted || state.activeJob?.id !== run.id) return reject(run.abort.signal.reason)
           state.question = question
@@ -300,24 +354,53 @@ export function createLocalRuntime({
         pendingResume = false
         background(prepareActive(true))
       }
-      if (!state.activeJob && !stopped) background(pump())
+      if (!stopped) background(pump())
     }
   }
 
+  // Un formulaire prêt ou en pause attend l'utilisateur : on le range (avec son onglet) pour préparer le suivant.
+  function park() {
+    const job = state.activeJob
+    if (!job) return
+    if (page) pages.set(job.id, page)
+    page = null
+    state.parked.push(job)
+    state.activeJob = null
+  }
+
+  // Remet au premier plan un formulaire rangé (même onglet) pour agir dessus.
+  function focus(id) {
+    if (!id || state.activeJob?.id === id) return
+    const index = state.parked.findIndex(job => job.id === id)
+    if (index < 0) throw Error('Formulaire introuvable.')
+    if (preparing || ['preparing', 'question'].includes(state.activeJob?.status)) throw Error('Un autre formulaire est en préparation.')
+    const [job] = state.parked.splice(index, 1)
+    park()
+    state.activeJob = job
+    page = pages.get(job.id) ?? null
+    pages.delete(job.id)
+  }
+
   async function pump() {
-    if (preparing || state.activeJob || !state.queue.length || stopped) return
+    if (preparing || !state.queue.length || stopped) return
+    if (state.activeJob) {
+      if (!['ready', 'paused'].includes(state.activeJob.status)) return
+      park()
+    }
     state.activeJob = { ...state.queue.shift(), status: 'preparing' }
     await prepareActive()
   }
 
-  async function cancelActive() {
+  async function cancelActive(id) {
+    focus(id)
     if (!state.activeJob) return
     pendingResume = false
     currentRun?.abort.abort(Error('Préparation annulée.'))
     answerQuestion?.reject(Error('Préparation annulée.'))
     answerQuestion = null
     state.question = null
-    state.doneKeys.push(...keysFor(state.activeJob))
+    const { answers, error, ...cancelledJob } = state.activeJob
+    state.cancelled.push({ ...cancelledJob, status: 'cancelled' })
     state.activeJob = null
     await page?.close().catch(() => {})
     page = null
@@ -328,6 +411,22 @@ export function createLocalRuntime({
   async function dispatch(action) {
     if (!action || typeof action.type !== 'string') throw Error('Action invalide.')
     switch (action.type) {
+      case 'ai.save': {
+        if (!['off', 'assisted', 'auto'].includes(action.mode) || !['deepseek', 'cerebras'].includes(action.provider) || typeof action.key !== 'string' || action.key.length > 4096) throw Error('Paramètres IA invalides.')
+        if (action.key.trim()) await secrets.set(action.provider, action.key.trim())
+        aiRevision++
+        aiRequest?.abort()
+        state.ai = { mode: action.mode, provider: action.provider }
+        aiKeyPresent = Boolean(await readKey(action.provider))
+        break
+      }
+      case 'ai.clearKey':
+        if (!['deepseek', 'cerebras'].includes(action.provider)) throw Error('Fournisseur IA invalide.')
+        await secrets.clear(action.provider)
+        aiRevision++
+        aiRequest?.abort()
+        aiKeyPresent = Boolean(await readKey(state.ai.provider))
+        break
       case 'profile.save':
         if (!action.profile || !Array.isArray(action.profile.fields) ||
             action.profile.fields.some(field => !Array.isArray(field.labels) || !field.labels.every(label => typeof label === 'string') || typeof field.value !== 'string')) {
@@ -353,7 +452,7 @@ export function createLocalRuntime({
         if (!isChatId(action.chatId) || !state.whatsapp.chats.some(chat => chat.id === action.chatId)) throw Error('Discussion WhatsApp inconnue.')
         if (!state.selectedChatIds.includes(action.chatId)) {
           state.selectedChatIds.push(action.chatId)
-          if (state.monitoring) state.checkpoints[action.chatId] = Date.now()
+          if (state.monitoring) state.checkpoints[action.chatId] = Date.now() - startMargin
         }
         break
       case 'chat.deselect':
@@ -373,7 +472,12 @@ export function createLocalRuntime({
         state.checkpoints = {}
         break
       case 'question.answer':
-        if (!answerQuestion || (action.answer !== null && typeof action.answer !== 'string')) throw Error('Aucune question en attente ou réponse invalide.')
+        if (!answerQuestion || (action.answer !== null && typeof action.answer !== 'string' && !(Array.isArray(action.answer) && action.answer.every(value => typeof value === 'string')))) throw Error('Aucune question en attente ou réponse invalide.')
+        if (action.remember === true && state.question?.rememberSuggestion && action.answer === state.question.rememberSuggestion.value) {
+          const { key, fieldLabel } = state.question.rememberSuggestion
+          const normalize = value => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+          if (typeof key === 'string' && typeof fieldLabel === 'string' && state.profile.fields.some(field => field.labels.some(label => normalize(label) === normalize(fieldLabel)))) state.aiRemembered[key] = fieldLabel
+        }
         answerQuestion.resolve(action.answer)
         answerQuestion = null
         state.question = null
@@ -381,9 +485,32 @@ export function createLocalRuntime({
         break
       case 'question.cancel':
       case 'form.cancel':
-        await cancelActive()
+        await cancelActive(action.id)
         return getState()
+      case 'form.relaunch': {
+        const job = state.cancelled.find(item => item.id === action.id)
+        if (!job) throw Error('Formulaire annulé introuvable.')
+        state.cancelled = state.cancelled.filter(item => item !== job)
+        if (!keysFor(job).some(key => state.doneKeys.includes(key))) state.queue.push({ ...job, status: 'queued' })
+        await save()
+        background(pump())
+        return getState()
+      }
+      case 'form.retry': {
+        focus(action.id)
+        const job = state.activeJob
+        if (job?.status !== 'uncertain') throw Error('Aucun envoi incertain à préparer à nouveau.')
+        const { answers, error, title, ...fresh } = job
+        state.queue.unshift({ ...fresh, status: 'queued' })
+        state.activeJob = null
+        await page?.close().catch(() => {})
+        page = null
+        await save()
+        background(pump())
+        return getState()
+      }
       case 'form.resume':
+        focus(action.id)
         if (!state.activeJob) throw Error('Aucun formulaire à reprendre.')
         if (state.activeJob.status === 'ready') {
           if (!page || page.isClosed?.()) {
@@ -416,6 +543,7 @@ export function createLocalRuntime({
         else background(prepareActive(true))
         return getState()
       case 'form.confirmManual':
+        focus(action.id)
         if (state.activeJob?.status !== 'uncertain') throw Error('Aucun envoi incertain à confirmer.')
         state.doneKeys.push(...keysFor(state.activeJob))
         state.activeJob = null
@@ -444,7 +572,7 @@ export function createLocalRuntime({
         if (endpoint.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(endpoint.hostname) || endpoint.username || endpoint.password) {
           throw Error('La connexion Chrome doit utiliser un port local.')
         }
-        if (state.activeJob) throw Error('Termine le formulaire ouvert avant de changer de session Chrome.')
+        if (state.activeJob || state.parked.length) throw Error('Termine le formulaire ouvert avant de changer de session Chrome.')
         if (browser) {
           const old = browser
           browser = null
@@ -462,7 +590,7 @@ export function createLocalRuntime({
         break
       }
       case 'browser.useDedicated':
-        if (state.activeJob) throw Error('Termine le formulaire ouvert avant de changer de session Chrome.')
+        if (state.activeJob || state.parked.length) throw Error('Termine le formulaire ouvert avant de changer de session Chrome.')
         if (browser) {
           const old = browser
           browser = null
@@ -477,40 +605,47 @@ export function createLocalRuntime({
     return getState()
   }
 
-  function getState() { return view(state) }
+  function getState() { const result = view(state); result.ai = { ...state.ai, keyPresent: aiKeyPresent }; return result }
 
   async function start() {
     stopped = false
     closed = false
     const saved = await store.read()
     if (saved) state = { ...initial(), ...saved, whatsapp: { ...initial().whatsapp, ...saved.whatsapp, status: 'idle', pairingCode: '', chats: [] }, browser: { mode: 'dedicated', status: 'idle' }, question: null }
-    if (state.activeJob) {
-      if (state.activeJob.status === 'ready') {
-        state.activeJob.status = 'uncertain'
-        state.activeJob.error = 'L’application a été fermée avant la vérification de l’envoi. Vérifie ce formulaire dans Google Forms avant de confirmer ou de l’ignorer.'
-      } else if (state.activeJob.status !== 'uncertain') state.activeJob.status = 'paused'
+    if (!['off', 'assisted', 'auto'].includes(state.ai?.mode) || !['deepseek', 'cerebras'].includes(state.ai?.provider)) state.ai = initial().ai
+    else state.ai = { mode: state.ai.mode, provider: state.ai.provider }
+    if (!state.aiRemembered || typeof state.aiRemembered !== 'object' || Array.isArray(state.aiRemembered)) state.aiRemembered = {}
+    aiKeyPresent = Boolean(await readKey(state.ai.provider))
+    for (const job of [state.activeJob, ...state.parked]) {
+      if (!job) continue
+      if (job.status === 'ready') {
+        job.status = 'uncertain'
+        job.error = 'L’application a été fermée avant la vérification de l’envoi. Vérifie ce formulaire dans Google Forms avant de confirmer ou de l’ignorer.'
+      } else if (job.status !== 'uncertain') job.status = 'paused'
     }
     await save()
     if (state.monitoring) background(startSession())
-    if (!state.activeJob && state.queue.length) background(pump())
+    if (state.queue.length) background(pump())
   }
 
-  async function stop() {
+  const hasPreparedForm = () => [state.activeJob, ...state.parked].some(job => ['ready', 'paused'].includes(job?.status))
+
+  async function stop({ keepBrowser = false } = {}) {
     stopped = true
     clearTimeout(reconnectTimer)
     ++sessionGeneration
     currentRun?.abort.abort(Error('Application fermée.'))
     answerQuestion?.reject(Error('Application fermée.'))
     answerQuestion = null
-    if (state.activeJob && !['ready', 'uncertain'].includes(state.activeJob.status)) state.activeJob.status = 'paused'
+    for (const job of [state.activeJob, ...state.parked]) if (job && !['ready', 'uncertain'].includes(job.status)) job.status = 'paused'
     await save()
     if (session) await session.destroy().catch(() => {})
     if (browserOpening) await browserOpening.catch(() => {})
-    if (browser) state.browser.mode === 'dedicated' ? await browser.close().catch(() => {}) : browser.disconnect()
+    if (browser) state.browser.mode === 'dedicated' && !keepBrowser ? await browser.close().catch(() => {}) : await browser.disconnect()
     await Promise.allSettled([...tasks])
     closed = true
     await store.settled()
   }
 
-  return { start, stop, getState, dispatch }
+  return { start, stop, getState, dispatch, hasPreparedForm }
 }

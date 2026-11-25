@@ -289,3 +289,160 @@ test('confirmation manuelle : exige le même formulaire et un onglet ouvert', as
   await page.close()
   assert.equal(await isFormSubmitted(page, 'form:local-test'), false)
 })
+
+test('IA locale : regroupe les questions, protège les données et ne soumet jamais', async t => {
+  const browser = await puppeteer.launch({ channel:'chrome', headless:true, args:['--disable-background-networking'] })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  await page.setRequestInterception(true)
+  let posts = 0
+  page.on('request', request => {
+    if (request.method() === 'POST') { posts++; return request.abort() }
+    if (request.url() === url) return request.respond({ contentType:'text/html; charset=utf-8', body:`<html><h1>Test</h1><form action="./formResponse"><h2>Vos informations</h2>
+      ${item('Nom', '<input required>')}${item('Autre nom', '<input required>')}${item('Motivation', '<textarea required></textarea>')}
+      <button type="submit">Envoyer</button></form></html>` })
+    return request.abort()
+  })
+  const profile = { fields:[{ labels:['Nom'], value:'Secret personnel' }, { labels:['Réponse privée'], value:'Texte privé' }] }
+  let calls = 0
+  const asked = []
+  const result = await prepareLocalForm(page, { url }, profile, { ai:{ mode:'auto', suggest:async payload => {
+    calls++
+    assert.equal(payload.section, 'Vos informations')
+    assert.equal(payload.questions.length, 2)
+    assert.equal(JSON.stringify(payload).includes('Secret personnel'), false)
+    assert.equal(JSON.stringify(payload).includes('Texte privé'), false)
+    return new Map([[payload.questions[0].id, { action:'field', fieldId:'f0' }], [payload.questions[1].id, { action:'draft', text:'Ma proposition' }]])
+  } }, ask:async question => { asked.push(question); return question.suggestedAnswer } })
+  assert.equal(calls, 1)
+  assert.equal(asked.length, 1)
+  assert.equal(asked[0].suggestedAnswer, 'Ma proposition')
+  assert.equal(result.status, 'ready')
+  assert.equal(posts, 0)
+  assert.equal(await page.$eval('textarea', element => element.value), 'Ma proposition')
+})
+
+test('IA locale : mode désactivé et réponse invalide utilisent la question normale', async t => {
+  const browser = await puppeteer.launch({ channel:'chrome', headless:true, args:['--disable-background-networking'] })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  await page.setRequestInterception(true)
+  page.on('request', request => request.url() === url ? request.respond({ contentType:'text/html; charset=utf-8', body:`<html><h1>Test</h1><form action="./formResponse">${item('Question', '<input required>')}<button type="submit">Envoyer</button></form></html>` }) : request.abort())
+  for (const mode of ['off', 'assisted']) {
+    let called = false
+    await prepareLocalForm(page, { url }, { fields:[] }, { ai:{ mode, suggest:async () => { called = true; return new Map([['q0', { action:'field', fieldId:'f999' }]]) } }, ask:async question => {
+      assert.equal(question.suggestedAnswer, undefined)
+      return 'Réponse manuelle'
+    } })
+    assert.equal(called, mode !== 'off')
+  }
+})
+
+test('IA locale : valeurs du profil et association mémorisée utilisent la valeur actuelle', async t => {
+  const browser = await puppeteer.launch({ channel:'chrome', headless:true, args:['--disable-background-networking'] })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  await page.setRequestInterception(true)
+  page.on('request', request => request.url() === url ? request.respond({ contentType:'text/html; charset=utf-8', body:`<html><h1>Test</h1><form action="./formResponse">${item('Nom affiché', '<input required>')}${item('Autre question', '<input required>')}<button type="submit">Envoyer</button></form></html>` }) : request.abort())
+  const fields = [
+    { labels:['Nom'], value:'Nouvelle valeur' },
+    { labels:['Année universitaire', 'Année d’études'], value:'4A' },
+    { labels:['Type de programme'], value:'SCORE (GAP inclut) et SCOPE' },
+    { labels:['Comité local', 'Ville'], value:'Casablanca' },
+    { labels:['Faculté', 'Université'], value:'FMPC' }
+  ]
+  let calls = 0
+  await prepareLocalForm(page, { url }, { fields }, { ai:{ mode:'assisted', remembered:{ 'test:1:nom affiche:text':'Nom' }, suggest:async payload => {
+    calls++
+    assert.deepEqual(payload.fields.slice(1).map(field => [field.label, field.value]), [
+      ['Année d’études', '4A'], ['Type de programme', 'SCORE (GAP inclut) et SCOPE'], ['Comité local', 'Casablanca'], ['Faculté', 'FMPC']
+    ])
+    assert.deepEqual(payload.questions.map(question => question.label), ['Autre question'])
+    return new Map()
+  } }, ask:async () => 'Manuelle' })
+  assert.equal(calls, 1)
+  assert.equal(await page.$eval('[role=listitem] input', input => input.value), 'Nouvelle valeur')
+  await page.reload({ waitUntil:'domcontentloaded' })
+  await page.$eval('[role=listitem]:nth-child(2) input', input => { input.value = 'Déjà rempli' })
+  await prepareLocalForm(page, { url }, { fields }, { resume:true, ai:{ mode:'assisted', remembered:{ 'test:1:nom affiche:text':'Nom' }, suggest:() => assert.fail('Aucun appel nécessaire') }, ask:() => assert.fail('Association mémorisée') })
+  assert.equal(await page.$eval('[role=listitem] input', input => input.value), 'Nouvelle valeur')
+})
+
+async function localPage(t, body, confirmation) {
+  const browser = await puppeteer.launch({ channel:'chrome', headless:true, args:['--disable-background-networking'] })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  await page.setRequestInterception(true)
+  const stats = { posts:0 }
+  page.on('request', request => {
+    if (request.method() === 'POST') { stats.posts++; return request.abort() }
+    if (request.url() === url) return request.respond({ contentType:'text/html; charset=utf-8', body:`<html><meta charset="utf-8"><h1>Test</h1><form action="./formResponse">${body}</form></html>` })
+    if (confirmation && request.url() === url.replace('viewform', 'formResponse')) return request.respond({ contentType:'text/html; charset=utf-8', body:confirmation })
+    return request.abort()
+  })
+  return { page, stats }
+}
+const optional = label => `<div role="listitem"><div role="heading">${label}</div><div>Zone inconnue</div></div>`
+const toggle = (value, checked = false) => `<div role="checkbox" data-value="${value}" aria-checked="${checked}" onclick="this.setAttribute('aria-checked', this.getAttribute('aria-checked') !== 'true')">${value}</div>`
+
+test('question facultative inconnue ignorée, obligatoire inconnue toujours en erreur', async t => {
+  const ok = await localPage(t, `${item('Nom', '<input required>')}${optional('Signature')}<button type="submit">Envoyer</button>`)
+  const result = await prepareLocalForm(ok.page, { url }, { fields:[{ labels:['Nom'], value:'Exemple' }] }, { ask:() => assert.fail('Aucune question à poser') })
+  assert.equal(result.status, 'ready')
+  assert.deepEqual(result.answers, [{ label:'Nom', value:'Exemple' }])
+  const bad = await localPage(t, `${item('Signature', '<div>Zone inconnue</div>')}<button type="submit">Envoyer</button>`)
+  await assert.rejects(prepareLocalForm(bad.page, { url }, { fields:[] }, {}), /remplir manuellement : Signature/)
+  assert.equal(ok.stats.posts + bad.stats.posts, 0)
+})
+
+test('date, heure et cases à cocher multiples reprennent les valeurs du profil', async t => {
+  const { page, stats } = await localPage(t, [
+    item('Date de naissance', '<input type="date">'),
+    item('Heure', '<input type="text" aria-label="Hour"><input type="text" aria-label="Minute">'),
+    item('Langues', toggle('Français') + toggle('Anglais') + toggle('Arabe')),
+    '<button type="submit">Envoyer</button>'].join(''))
+  const result = await prepareLocalForm(page, { url }, { fields:[
+    { labels:['Date de naissance'], value:'14/03/2000' }, { labels:['Heure'], value:'9h30' }, { labels:['Langues'], value:'Français; Arabe' }
+  ] }, { ask:() => assert.fail('Tout vient du profil') })
+  assert.equal(result.status, 'ready')
+  assert.equal(await page.$eval('input[type=date]', input => input.value), '2000-03-14')
+  assert.deepEqual(await page.$$eval('input[aria-label]', inputs => inputs.map(input => input.value)), ['09', '30'])
+  assert.deepEqual(await page.$$eval('[role=checkbox]', boxes => boxes.map(box => box.getAttribute('aria-checked'))), ['true', 'false', 'true'])
+  assert.equal(stats.posts, 0)
+})
+
+test('date illisible dans le profil : question posée, jamais devinée', async t => {
+  const { page } = await localPage(t, item('Date', '<input type="date">') + '<button type="submit">Envoyer</button>')
+  const asked = []
+  await prepareLocalForm(page, { url }, { fields:[{ labels:['Date'], value:'bientôt' }] }, { ask:async question => { asked.push(question.type); return '2031-02-30' } })
+    .then(() => assert.fail('31 février doit être refusé'), error => assert.match(error.message, /Valeur illisible/))
+  assert.deepEqual(asked, ['date'])
+})
+
+test('boutons repérés par structure ou libellé arabe, jamais cliqués si inconnus', async t => {
+  const go = `onclick="document.querySelector('#one').hidden=true; document.querySelector('#two').hidden=false"`
+  const arabic = await localPage(t, `<section id="one">${item('Nom', '<input required>')}<div role="button" ${go}>التالي</div></section>
+    <section id="two" hidden>${item('Code postal', '<input required>')}<div role="button">إرسال</div></section>`)
+  const result = await prepareLocalForm(arabic.page, { url }, { fields:[{ labels:['Nom'], value:'A' }, { labels:['Code postal'], value:'B' }] }, {})
+  assert.equal(result.status, 'ready')
+  assert.equal(await arabic.page.$eval('#two', section => section.hidden), false)
+  const structural = await localPage(t, `<section id="one">${item('Nom', '<input required>')}<div role="button" jsname="OCpkoe" ${go}><span>Zzz</span></div></section>
+    <section id="two" hidden>${item('Code postal', '<input required>')}<div role="button" jsname="M2UYVd"><span>Zzz</span></div></section>`)
+  assert.equal((await prepareLocalForm(structural.page, { url }, { fields:[{ labels:['Nom'], value:'A' }, { labels:['Code postal'], value:'B' }] }, {})).status, 'ready')
+  const unknown = await localPage(t, `${item('Nom', '<input required>')}<div role="button" onclick="window.clicked=true">Zzz</div>`)
+  assert.equal((await prepareLocalForm(unknown.page, { url }, { fields:[{ labels:['Nom'], value:'A' }] }, {})).status, 'ready')
+  assert.equal(await unknown.page.evaluate(() => window.clicked), undefined)
+  assert.equal(arabic.stats.posts + structural.stats.posts + unknown.stats.posts, 0)
+})
+
+test('confirmation d’envoi : arabe ou lien structurel acceptés, page quelconque refusée', async t => {
+  const arabic = await localPage(t, '', '<p>تم تسجيل ردك</p>')
+  await arabic.page.goto(url.replace('viewform', 'formResponse'))
+  assert.equal(await isFormSubmitted(arabic.page, 'form:local-test'), true)
+  const link = await localPage(t, '', '<a href="/forms/d/e/local-test/viewform?usp=form_confirm">Zzz</a>')
+  await link.page.goto(url.replace('viewform', 'formResponse'))
+  assert.equal(await isFormSubmitted(link.page, 'form:local-test'), true)
+  const other = await localPage(t, '', '<p>Erreur</p>')
+  await other.page.goto(url.replace('viewform', 'formResponse'))
+  assert.equal(await isFormSubmitted(other.page, 'form:local-test'), false)
+})
