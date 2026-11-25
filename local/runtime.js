@@ -5,6 +5,7 @@ import puppeteer from 'puppeteer'
 import { createRuntimeStore } from './runtime-store.js'
 import { chatSummary, cleanPhone, createWhatsAppSession, isChatId } from './runtime-whatsapp.js'
 import { prepareLocalForm, isFormSubmitted } from './forms.js'
+import { committees, faculties, programs } from './exchange-options.js'
 
 const formPath = /^\/forms\/(?:u\/\d+\/)?d\/((?:e\/)?[\w-]+)\/viewform\/?$/i
 const shortPath = /^\/[\w-]+\/?$/
@@ -51,7 +52,7 @@ const initial = () => ({
 
 function view(state) {
   const { version, doneKeys, monitorSince, checkpoints, ...publicState } = state
-  return structuredClone(publicState)
+  return structuredClone({ ...publicState, exchangeOptions: { committees, faculties, programs } })
 }
 
 class DuplicateForm extends Error {}

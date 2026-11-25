@@ -1,0 +1,112 @@
+import { normalizeLabel } from './documents.js'
+import { committees } from './exchange-options.js'
+
+const committeeLabels = {
+  city:['ville', 'comite local ville', 'comite locale ville'],
+  association:['association', 'comite local', 'comite locale']
+}
+const facultyLabels = ['universite', 'universite d origine', 'faculte', 'faculte de medecine', 'faculte d origine']
+const yearLabel = /^(?:annee universitaire|annee d etudes?)(?: (?:20)?\d{2} (?:20)?\d{2})?$/
+const programLabel = /^(?:type de )?programme(?: s|s)?(?: (?:auquel(?: s)?|auxquels) vous souhaitez participer| souhaite(?: s)?| d echange)?$/
+
+function savedValue(fields, labelGroups) {
+  for (const labels of labelGroups) {
+    const matches = fields.filter(field => field.labels?.some(alias => labels.includes(normalizeLabel(alias))))
+    if (!matches.length) continue
+    const values = matches.map(field => (field.ranked?.length ? field.ranked[0] : field.value) ?? '').filter(Boolean)
+    return values.length && values.every(value => normalizeLabel(value) === normalizeLabel(values[0])) ? values[0] : null
+  }
+  return null
+}
+
+function uniqueChoice(options, predicate) {
+  const matches = options.filter(predicate)
+  return matches.length === 1 ? matches[0] : null
+}
+
+function committeeFor(value) {
+  const key = normalizeLabel(value)
+  if (!key) return null
+  const matches = committees.filter(item => [item.city, item.association, ...(item.aliases ?? [])].some(name => normalizeLabel(name) === key))
+  return matches.length === 1 ? matches[0] : null
+}
+
+function committeeChoice(option, committee, answerKind) {
+  const key = normalizeLabel(option)
+  const cities = [committee.city]
+  const associations = [committee.association, ...(committee.aliases ?? [])]
+  const allowed = answerKind === 'city' ? cities : answerKind === 'association' ? associations : [...cities, ...associations]
+  if (allowed.some(name => normalizeLabel(name) === key)) return true
+  return cities.some(city => associations.some(association =>
+    key === normalizeLabel(`${city} ${association}`) || key === normalizeLabel(`${association} ${city}`)))
+}
+
+function studyYear(value) {
+  const label = normalizeLabel(value)
+  const numeric = /^([1-7]) ?(?:a|e|eme|re|ere)(?: annee)?(?: (?:de )?medecine generale)?(?: et plus)?$/.exec(label)?.[1]
+  if (numeric) return numeric
+  const ordinals = ['premiere', 'deuxieme', 'troisieme', 'quatrieme', 'cinquieme', 'sixieme', 'septieme']
+  const word = /^([a-z]+) annee(?: (?:de )?medecine generale)?(?: et plus)?$/.exec(label)?.[1]
+  const index = ordinals.indexOf(word)
+  return index < 0 ? null : String(index + 1)
+}
+
+function programSet(value) {
+  const label = normalizeLabel(value)
+  const words = label.split(' ')
+  if (words.some(word => !['score', 'scope', 'gap', 'inclut', 'inclus', 'et'].includes(word))) return null
+  const names = ['SCORE', 'SCOPE'].filter(name => words.includes(name.toLowerCase()))
+  return names.length ? names.join('+') : null
+}
+
+export function matchExchangeField(question, fields = []) {
+  const label = normalizeLabel(question.label)
+  const kind = question.kind
+  const options = question.options ?? []
+
+  if (Object.values(committeeLabels).flat().includes(label)) {
+    const answerKind = committeeLabels.city.includes(label) ? 'city' : 'association'
+    const groups = answerKind === 'city'
+      ? [[label], committeeLabels.city, committeeLabels.association]
+      : [[label], committeeLabels.association, committeeLabels.city]
+    const committee = committeeFor(savedValue(fields, groups))
+    if (!committee) return null
+    if (kind === 'text') return answerKind === 'city' ? committee.city : committee.association
+    if (kind === 'choice') {
+      const choiceKind = label === 'comite local' || label === 'comite locale' ? 'either' : answerKind
+      return uniqueChoice(options, option => committeeChoice(option, committee, choiceKind))
+    }
+    return null
+  }
+
+  if (facultyLabels.includes(label)) {
+    const value = savedValue(fields, [[label], facultyLabels])
+    if (!value) return null
+    if (kind === 'text') return value
+    if (kind !== 'choice') return null
+    if (normalizeLabel(value) === 'um6ss' && options.some(option => /^um6ss /.test(normalizeLabel(option)))) return null
+    return uniqueChoice(options, option => normalizeLabel(option) === normalizeLabel(value))
+  }
+
+  if (yearLabel.test(label)) {
+    const value = savedValue(fields, [[label], ['annee universitaire', 'annee d etudes', 'annee d etude']])
+    if (!value) return null
+    if (kind === 'text') return label.startsWith('annee universitaire') && studyYear(value) ? null : value
+    if (kind !== 'choice') return null
+    const year = studyYear(value)
+    return year
+      ? uniqueChoice(options, option => studyYear(option) === year)
+      : uniqueChoice(options, option => normalizeLabel(option) === normalizeLabel(value))
+  }
+
+  if (programLabel.test(label)) {
+    const value = savedValue(fields, [[label], ['type de programme', 'type de programme s auquel s vous souhaitez participer']])
+    const selected = programSet(value)
+    if (!selected) return null
+    if (kind === 'text') return value
+    if (kind === 'choice') return uniqueChoice(options, option => programSet(option) === selected)
+    return null
+  }
+
+  return undefined
+}

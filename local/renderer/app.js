@@ -4,10 +4,18 @@ const fields = [
   ['Téléphone', ['Numéro de téléphone', 'Téléphone', 'N° de téléphone']],
   ['Statut', ['Vous êtes', 'Statut de membre', 'Type de membre']],
   ['Année d’études', ['Année universitaire', 'Année d’études', 'Année d’étude']],
-  ['Université', ['Université', 'Université d’origine']],
+  ['Comité local', ['Comité local', 'Comité local (ville)', 'Ville', 'Association']],
+  ['Faculté', ['Faculté', 'Université', 'Université d’origine']],
+  ['Programme', ['Type de programme', 'Type de programme(s) auquel(s) vous souhaitez participer', 'Programme']],
   ['Adresse e-mail', ['Adresse e-mail', 'Email']],
   ['Numéro étudiant', ['Numéro étudiant', 'Matricule']]
 ]
+const statusChoices = ['Nouveau membre', 'Ancien membre']
+const yearChoices = Array.from({ length: 7 }, (_, index) => [`${index + 1}A`, index === 6 ? '7e année et plus' : `${index + 1}${index === 0 ? 're' : 'e'} année`])
+const committeeStep = 5
+const facultyStep = 6
+const programStep = 7
+const matriculeStep = 9
 
 const titles = { home: 'Tableau de bord', profile: 'Ma fiche', chats: 'Discussions WhatsApp', documents: 'Documents PDF', questions: 'Questions' }
 const content = document.getElementById('content')
@@ -21,6 +29,7 @@ let pdfDirectory = ''
 let pdfFiles = []
 let initialized = false
 let renderedQuestion = ''
+let facultyConfirmed = false
 
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char])
 const profileFields = () => Array.isArray(state.profile?.fields) ? state.profile.fields : []
@@ -30,12 +39,19 @@ const jobs = () => Array.isArray(state.queue) ? state.queue : []
 const completeCount = () => draft.filter(value => value.trim()).length
 const profileReady = () => profileFields().length > 0
 const destinationList = () => Array.isArray(state.destinations) ? state.destinations : []
+const destinationCount = () => destinationList().filter(value => value.trim()).length
 const active = () => state.activeJob || null
+const savedField = (current, labels) => current.find(field => field.labels?.some(label => labels.includes(label)))
+const exchangeOptions = () => state.exchangeOptions || { committees: [], faculties: [], programs: [] }
+const committeeCity = value => exchangeOptions().committees.find(item => [item.city, item.association, ...(item.aliases || [])].some(name => name.toLocaleLowerCase('fr') === value.toLocaleLowerCase('fr')))?.city || value
+const searchKey = value => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('fr').replace(/[^a-z0-9]+/g, ' ').trim()
 
 function initializeDraft() {
   if (initialized) return
   const current = profileFields()
-  draft = fields.map(([, labels], index) => current.find(field => field.labels?.some(label => labels.includes(label)))?.value ?? current[index]?.value ?? '')
+  draft = fields.map(([, labels]) => savedField(current, labels)?.value ?? '')
+  draft[committeeStep] = committeeCity(draft[committeeStep])
+  facultyConfirmed = Boolean(draft[facultyStep].trim())
   destinationsDraft = destinationList().join('\n')
   pdfDirectory = state.profile?.pdfDirectory || ''
   mappingDraft = Object.entries(state.profile?.pdfMappings || {}).map(([label, file]) => ({ label, file }))
@@ -74,7 +90,7 @@ function home() {
   const ready = selected().length > 0 && wa.status === 'ready'
   const checks = [
     [profileReady(), 'Créer ma fiche', 'profile'],
-    [destinationList().length > 0, 'Classer mes destinations', 'profile'],
+    [destinationCount() > 0, 'Classer mes destinations', 'profile'],
     [wa.status === 'ready', 'Connecter WhatsApp', 'chats'],
     [selected().length > 0, 'Choisir les discussions', 'chats']
   ]
@@ -88,11 +104,41 @@ function home() {
 
 function profile() {
   const [label] = fields[step]
+  const choices = step === 3 ? statusChoices.map(value => [value, value]) :
+    step === 4 ? yearChoices :
+    step === committeeStep ? exchangeOptions().committees.map(item => [item.city, `${item.city} — ${item.association}`]) :
+    step === programStep ? exchangeOptions().programs.map(value => [value, value]) : []
+  const current = draft[step]
+  const question = step === 3 ? 'Quel est votre statut de membre ?' : step === 4 ? 'En quelle année étudiez-vous ?' :
+    step === committeeStep ? 'Quel est votre comité local ?' :
+    step === facultyStep ? 'Dans quelle faculté étudiez-vous ?' :
+    step === programStep ? 'À quel programme souhaitez-vous participer ?' : label
+  const help = step === 3 ? 'Choisissez Nouveau membre ou Ancien membre selon votre adhésion.' :
+    step === 4 ? 'Choisissez votre niveau d’études actuel, de la 1re à la 7e année et plus, et non l’année du calendrier.' :
+    step === committeeStep ? 'Choisissez votre ville et son association locale.' :
+    step === facultyStep ? 'Recherchez votre faculté, puis confirmez la suggestion. Vous pouvez aussi confirmer un établissement absent de la liste.' :
+    step === programStep ? 'Choisissez le programme auquel vous souhaitez participer.' :
+    step === matriculeStep ? 'Saisissez le matricule attribué par votre établissement, tel qu’il figure sur votre carte ou certificat de scolarité. Les zéros au début et les lettres sont conservés. Si vous ne le connaissez pas, choisissez Passer.' : ''
+  const field = choices.length ? `<select id="profile-value" aria-describedby="profile-help"><option value="">Choisir…</option>${current && !choices.some(([value]) => value === current) ? `<option value="${esc(current)}" selected>Valeur enregistrée : ${esc(current)}</option>` : ''}${choices.map(([value, title]) => `<option value="${esc(value)}" ${value === current ? 'selected' : ''}>${esc(title)}</option>`).join('')}</select>` :
+    `<input id="profile-value" type="text" value="${esc(current)}" autocomplete="off" ${help ? 'aria-describedby="profile-help"' : ''} autofocus>${step === facultyStep ? '<div id="faculty-options" class="faculty-options" aria-live="polite"></div>' : ''}`
   return `<div class="grid">
-    ${card('Ma fiche, étape par étape', `<p class="muted">Étape ${step + 1} sur ${fields.length} · ${completeCount()} réponses renseignées</p>${stepBar()}<form id="profile-step"><div class="field"><label for="profile-value">${esc(label)}</label><input id="profile-value" value="${esc(draft[step])}" autocomplete="off" autofocus></div><div class="row spread"><button type="button" class="button ghost" data-action="profile-back" ${step === 0 ? 'disabled' : ''}>Retour</button><div class="row"><button type="button" class="button ghost" data-action="profile-skip">Passer</button><button type="submit" class="button">${step === fields.length - 1 ? 'Enregistrer ma fiche' : 'Suivant'}</button></div></div></form><p class="helper">Les champs manquants pourront être demandés lors d’un formulaire. Vous pouvez revenir les compléter ici.</p>`, 'wide')}
-    ${card('Destinations, par priorité', `<p>Inscrivez une destination par ligne. La première disponible sera privilégiée.</p><form id="destinations-form"><div class="field"><label for="destinations">Mon classement</label><textarea id="destinations" rows="6" placeholder="France\nEspagne\nBelgique">${esc(destinationsDraft)}</textarea></div><button class="button secondary" type="submit">Enregistrer le classement</button></form>`)}
-    ${card('Résumé', `<div class="checklist">${fields.map(([name], i) => `<div class="check ${draft[i] ? 'done' : ''}"><b>${draft[i] ? '✓' : '○'}</b>${esc(name)}</div>`).join('')}</div><div class="hr"></div><strong>${destinationList().length} destination${destinationList().length > 1 ? 's' : ''}</strong> enregistrée${destinationList().length > 1 ? 's' : ''}.`)}
+    ${card('Ma fiche, étape par étape', `<p class="muted">Étape ${step + 1} sur ${fields.length} · ${completeCount()} réponses renseignées</p>${stepBar()}<form id="profile-step"><div class="field"><label for="profile-value">${esc(question)}</label>${field}${help ? `<p id="profile-help" class="helper">${help}</p>` : ''}</div><div class="row spread"><button type="button" class="button ghost" data-action="profile-back" ${step === 0 ? 'disabled' : ''}>Retour</button><div class="row"><button type="button" class="button ghost" data-action="profile-skip">Passer</button><button type="submit" class="button">${step === fields.length - 1 ? 'Enregistrer ma fiche' : 'Suivant'}</button></div></div></form><p class="helper">Les champs manquants pourront être demandés lors d’un formulaire. Vous pouvez revenir les compléter ici.</p>`, 'wide')}
+    ${card('Destinations, par priorité', `<p>Classez vos destinations de 1 à 5, une par ligne. Pour un classement, chaque ligne garde son rang ; pour un choix unique, la première destination compatible sera proposée.</p><form id="destinations-form"><div class="field"><label for="destinations">Mon classement (priorités 1 à 5)</label><textarea id="destinations" rows="6" placeholder="France\nEspagne\nBelgique">${esc(destinationsDraft)}</textarea></div><button class="button secondary" type="submit">Enregistrer le classement</button></form>`)}
+    ${card('Résumé', `<div class="checklist">${fields.map(([name], i) => `<div class="check ${draft[i] ? 'done' : ''}"><b>${draft[i] ? '✓' : '○'}</b>${esc(name)}</div>`).join('')}</div><div class="hr"></div><strong>${destinationCount()} destination${destinationCount() > 1 ? 's' : ''}</strong> enregistrée${destinationCount() > 1 ? 's' : ''}.`)}
   </div>`
+}
+
+function renderFacultyOptions() {
+  const box = document.getElementById('faculty-options')
+  if (!box) return
+  const value = draft[facultyStep].trim()
+  if (facultyConfirmed && value) {
+    box.innerHTML = `<p class="helper">Faculté confirmée : <strong>${esc(value)}</strong></p><button type="button" class="button ghost small" data-action="faculty-change">Choisir une autre faculté</button>`
+    return
+  }
+  const matches = exchangeOptions().faculties.filter(name => searchKey(name).includes(searchKey(value)))
+  const exact = matches.some(name => searchKey(name) === searchKey(value))
+  box.innerHTML = `<div class="faculty-suggestions">${matches.map(name => `<button type="button" data-faculty-value="${esc(name)}">${esc(name)}</button>`).join('')}</div>${value && !exact ? `<button type="button" class="button secondary small" data-action="faculty-confirm-custom">Garder « ${esc(value)} » comme faculté</button>` : ''}`
 }
 
 function chatsView() {
@@ -137,6 +183,7 @@ function render() {
   document.getElementById('connection-dot').classList.toggle('online', connected)
   document.getElementById('question-count').hidden = !state.question
   content.innerHTML = ({ home, profile, chats: chatsView, documents: documentsView, questions: questionsView })[view]()
+  renderFacultyOptions()
   if (focusId && (focusId !== 'question-answer' || sameQuestion)) {
     const input = document.getElementById(focusId)
     if (input) { input.value = focusValue; input.focus() }
@@ -151,7 +198,10 @@ async function loadPdfs() {
 }
 
 document.addEventListener('input', event => {
-  if (event.target.id === 'profile-value') draft[step] = event.target.value
+  if (event.target.id === 'profile-value') {
+    draft[step] = event.target.value
+    if (step === facultyStep) { facultyConfirmed = false; renderFacultyOptions() }
+  }
   if (event.target.id === 'destinations') destinationsDraft = event.target.value
   if (event.target.dataset.mapLabel !== undefined) mappingDraft[Number(event.target.dataset.mapLabel)].label = event.target.value
   if (event.target.dataset.mapFile !== undefined) mappingDraft[Number(event.target.dataset.mapFile)].file = event.target.value
@@ -167,13 +217,29 @@ document.addEventListener('submit', async event => {
   const form = event.target.id
   if (form === 'profile-step') {
     draft[step] = document.getElementById('profile-value').value.trim()
+    if (step === facultyStep && draft[step] && !facultyConfirmed) {
+      notice('Choisissez une suggestion ou confirmez explicitement votre faculté.', true)
+      document.getElementById('profile-value').focus()
+      return
+    }
     if (step < fields.length - 1) { step++; render(); document.getElementById('profile-value')?.focus(); return }
-    const profile = { ...(state.profile || {}), fields: fields.map(([, labels], i) => ({ labels, value: draft[i].trim() })) }
+    const saved = profileFields().map(field => ({ ...field }))
+    fields.forEach(([, labels], i) => {
+      const field = savedField(saved, labels)
+      if (field) {
+        if (field.value !== draft[i].trim()) delete field.ranked
+        field.value = draft[i].trim()
+        field.labels = [...new Set([...field.labels, ...labels])]
+      }
+      else saved.push({ labels, value: draft[i].trim() })
+    })
+    const profile = { ...(state.profile || {}), fields: saved }
     if (await dispatch({ type: 'profile.save', profile })) notice('Fiche enregistrée.')
   }
   if (form === 'destinations-form') {
     destinationsDraft = document.getElementById('destinations').value
-    const destinations = [...new Set(destinationsDraft.split(/\r?\n/).map(value => value.trim()).filter(Boolean))]
+    const destinations = destinationsDraft.split(/\r?\n/).map(value => value.trim())
+    while (destinations.length && !destinations.at(-1)) destinations.pop()
     if (await dispatch({ type: 'destinations.save', destinations })) notice('Classement enregistré.')
   }
   if (form === 'pair-form') await dispatch({ type: 'whatsapp.pair', phone: document.getElementById('phone').value.trim() })
@@ -184,6 +250,13 @@ document.addEventListener('submit', async event => {
 document.addEventListener('click', async event => {
   const target = event.target.closest('button')
   if (!target) return
+  if (target.dataset.facultyValue) {
+    draft[facultyStep] = target.dataset.facultyValue
+    facultyConfirmed = true
+    document.getElementById('profile-value').value = draft[facultyStep]
+    renderFacultyOptions()
+    return
+  }
   if (target.dataset.view) { view = target.dataset.view; render(); return }
   if (target.id === 'theme-toggle') {
     document.body.classList.toggle('dark')
@@ -195,10 +268,21 @@ document.addEventListener('click', async event => {
     case 'profile-back': step = Math.max(0, step - 1); render(); break
     case 'profile-skip': {
       draft[step] = document.getElementById('profile-value')?.value.trim() || ''
+      if (step === facultyStep && !facultyConfirmed) draft[step] = ''
       if (step < fields.length - 1) { step++; render() }
       else document.getElementById('profile-step').requestSubmit()
       break
     }
+    case 'faculty-confirm-custom':
+      draft[facultyStep] = document.getElementById('profile-value').value.trim()
+      facultyConfirmed = Boolean(draft[facultyStep])
+      renderFacultyOptions()
+      break
+    case 'faculty-change':
+      facultyConfirmed = false
+      document.getElementById('profile-value').focus()
+      renderFacultyOptions()
+      break
     case 'whatsapp-start': await dispatch({ type: 'whatsapp.start' }); break
     case 'refresh-chats': await dispatch({ type: 'whatsapp.refreshChats' }); break
     case 'copy-code': await window.finemchi.copyText(state.whatsapp.pairingCode); notice('Code copié.'); break

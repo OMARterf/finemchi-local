@@ -1,5 +1,7 @@
 import { basename } from 'node:path'
 import { assertPdf, normalizeLabel, pdfCandidates } from './documents.js'
+import { matchExchangeField } from './exchange-fields.js'
+import { matchRankedDestination, rankedDestinationIndex } from './ranked-destinations.js'
 
 export class LocalFormError extends Error {}
 
@@ -11,7 +13,7 @@ const responseUrl = url => (formIdentity(url) && /\/viewform(?:[?#]|$)/.test(url
 function inspect() {
   const form = document.querySelector('form[action*="/formResponse"]')
   if (!form) return { error: 'Le formulaire Google est inaccessible.' }
-  const visible = element => element.getClientRects().length > 0 && getComputedStyle(element).visibility !== 'hidden'
+  const visible = element => element.getClientRects().length > 0 && getComputedStyle(element).visibility !== 'hidden' && !element.closest('[hidden], [aria-hidden="true"]')
   const value = element => element.dataset.value ?? element.dataset.answerValue ?? element.getAttribute('aria-label') ?? element.innerText.trim()
   const questions = [...form.querySelectorAll('[role=listitem]')].map((item, index) => ({ item, index })).filter(({ item }) => visible(item)).map(({ item, index }) => {
     const heading = item.querySelector('[role=heading], legend')?.innerText ?? ''
@@ -21,23 +23,36 @@ function inspect() {
     const file = !!item.querySelector('input[type=file], [data-upload], [aria-label*="Add file"], [aria-label*="Ajouter un fichier"]') || /^(add file|ajouter un fichier|upload file|importer un fichier)$/i.test(item.querySelector('[role=button], button')?.innerText.trim() ?? '')
     const list = item.querySelector('[role=listbox]')
     const selector = list ? '[role=option]' : item.querySelector('[role=radio]') ? '[role=radio]' : '[role=checkbox]'
-    const choices = [...item.querySelectorAll(selector)].filter(element => element.getAttribute('aria-disabled') !== 'true')
-    const options = choices.map(value).filter(option => option && option !== '__other_option__')
+    const popup = list?.getAttribute('aria-controls') ? document.getElementById(list.getAttribute('aria-controls')) : null
+    const choices = (list?.getAttribute('aria-controls') ? [...(popup?.querySelectorAll('[role=option]') ?? [])] : [...item.querySelectorAll(selector)])
+      .filter(element => element.getAttribute('aria-disabled') !== 'true')
+    const placeholder = option => /^(choose|select|choisir|choisissez|selectionner|selectionnez)(?: une reponse| an option)?$/.test(String(option).normalize('NFD').replace(/\p{M}/gu, '').toLowerCase())
+    const validChoice = element => {
+      const option = value(element)
+      return option && option !== '__other_option__' && !(list && placeholder(option))
+    }
+    const options = choices.filter(validChoice).map(value)
     const text = item.querySelector('textarea, input:not([type]), input[type=text], input[type=email], input[type=number], input[type=tel]')
-    const kind = file ? 'file' : options.length ? 'choice' : text ? 'text' : 'unsupported'
+    const kind = file ? 'file' : list || options.length ? 'choice' : text ? 'text' : 'unsupported'
+    const selectedChoices = choices.filter(element => validChoice(element) && (element.getAttribute('aria-checked') === 'true' || element.getAttribute('aria-selected') === 'true')).map(value)
+    const displayed = list?.dataset.value ?? list?.dataset.answerValue ?? list?.getAttribute('aria-valuetext')
     const selected = kind === 'text' ? (text.value ? [text.value] : []) :
       kind === 'file' ? [item, ...item.querySelectorAll('[data-uploaded-file], [data-file-name], [title], [aria-label]')].map(element =>
         element.getAttribute('data-file-name') || element.getAttribute('data-uploaded-file') || element.getAttribute('title') || element.getAttribute('aria-label')).filter(name => /\.pdf$/i.test(name ?? ''))
         .concat([...item.querySelectorAll('input[type=file]')].flatMap(input => [...input.files].map(file => file.name)))
         .concat(item.innerText.split(/\n+/).map(line => line.trim()).filter(line => /^[^\n]+\.pdf$/i.test(line))) :
-      choices.filter(element => element.getAttribute('aria-checked') === 'true' || element.getAttribute('aria-selected') === 'true').map(value)
+      selectedChoices.length ? selectedChoices : displayed && !placeholder(displayed) ? [displayed] : []
     return { index, label, required, kind, options, selected, dropdown: !!list, checkbox: selector === '[role=checkbox]', email: text?.name === 'emailAddress' || text?.type === 'email' }
   })
-  const buttons = [...form.querySelectorAll('button, [role=button]')].filter(visible)
+  const buttons = [...form.querySelectorAll('button, [role=button]')].filter(button => visible(button) && !button.disabled && button.getAttribute('aria-disabled') !== 'true')
   const next = buttons.find(button => /^(next|suivant|continuer)$/i.test(button.innerText.trim()))
   const submit = buttons.find(button => /^(submit|envoyer)$/i.test(button.innerText.trim()))
   const title = document.querySelector('h1, [role=heading][aria-level="1"]')?.innerText.trim() ?? ''
   return { title, action:form.action, questions, next: !!next, submit: !!submit, signature: questions.map(question => question.label).join('\u241f') }
+}
+
+function memberStatus(value) {
+  return /^(nouveau|ancien)(?: membre)?$/.exec(normalizeLabel(value))?.[1] ?? null
 }
 
 function matchSaved(question, profile) {
@@ -62,12 +77,40 @@ function matchSaved(question, profile) {
     }
     return null
   }
+  const statusQuestion = /^(vous etes|statut de membre|type de membre)$/.test(label)
+  const statusField = statusQuestion && field?.labels?.some(alias => /^(vous etes|statut de membre|type de membre)$/.test(normalizeLabel(alias)))
   if (question.kind === 'text') return values[0] ?? null
   for (const value of values) {
     const matches = question.options.filter(option => normalizeLabel(option) === normalizeLabel(value))
     if (matches.length === 1) return matches[0]
+    if (statusField && memberStatus(value)) {
+      const equivalents = question.options.filter(option => memberStatus(option) === memberStatus(value))
+      if (equivalents.length === 1) return equivalents[0]
+    }
   }
   return null
+}
+
+async function inspectPage(page, state) {
+  if (state.error) return state
+  for (const question of state.questions.filter(question => question.dropdown && !question.options.length && !question.selected.length)) {
+    const item = (await page.$$(formSelector + ' [role=listitem]'))[question.index]
+    const list = await item?.$('[role=listbox]')
+    if (!list) continue
+    await list.click()
+    await page.waitForFunction(root => {
+      const list = root.querySelector('[role=listbox]')
+      const popup = list?.getAttribute('aria-controls') ? document.getElementById(list.getAttribute('aria-controls')) : null
+      const options = list?.getAttribute('aria-controls') ? popup?.querySelectorAll('[role=option]') ?? [] : root.querySelectorAll('[role=option]')
+      return [...options].some(option => option.getAttribute('aria-disabled') !== 'true' && (option.dataset.value || option.dataset.answerValue))
+    }, { timeout:3000 }, item).catch(() => {})
+    const opened = await page.evaluate(inspect)
+    const options = opened.questions.find(current => current.index === question.index)?.options ?? []
+    question.options = options
+    question.kind = options.length ? 'choice' : question.kind
+    await list.click().catch(() => {})
+  }
+  return state
 }
 
 async function answerQuestion(page, question, answer, pdfDirectory) {
@@ -83,9 +126,14 @@ async function answerQuestion(page, question, answer, pdfDirectory) {
     }, answer)
   } else if (question.kind === 'choice') {
     if (!question.options.includes(answer)) throw new LocalFormError('Choix indisponible : ' + question.label)
+    if (question.options.filter(option => option === answer).length !== 1) {
+      throw new LocalFormError('Plusieurs choix identiques pour « ' + question.label + ' ». Sélectionne le bon choix directement dans Chrome, puis reprends le formulaire.')
+    }
     if (question.dropdown) await (await item.$('[role=listbox]')).click()
     const handle = await page.waitForFunction((root, expected) => {
-      const options = root.querySelectorAll('[role=option], [role=radio], [role=checkbox]')
+      const list = root.querySelector('[role=listbox]')
+      const popup = list?.getAttribute('aria-controls') ? document.getElementById(list.getAttribute('aria-controls')) : null
+      const options = list?.getAttribute('aria-controls') ? [...(popup?.querySelectorAll('[role=option]') ?? [])] : root.querySelectorAll('[role=option], [role=radio], [role=checkbox]')
       for (const element of options) {
         const value = element.dataset.value ?? element.dataset.answerValue ?? element.getAttribute('aria-label') ?? element.innerText.trim()
         if (value === expected && element.getAttribute('aria-disabled') !== 'true' && element.getClientRects().length) return element
@@ -148,13 +196,22 @@ async function uploadPdf(page, item, path, pdfDirectory) {
 }
 
 async function verify(page, question, answer) {
+  const item = (await page.$$(formSelector + ' [role=listitem]'))[question.index]
+  if (question.dropdown) {
+    await page.waitForFunction((root, expected) => {
+      const list = root.querySelector('[role=listbox]')
+      if (!list || list.getAttribute('aria-expanded') === 'true') return false
+      if (list.dataset.value === expected || list.dataset.answerValue === expected || list.getAttribute('aria-valuetext') === expected) return true
+      return [...root.querySelectorAll('[role=option][aria-selected="true"]')].some(option =>
+        (option.dataset.value ?? option.dataset.answerValue ?? option.getAttribute('aria-label') ?? option.innerText.trim()) === expected)
+    }, { timeout:3000 }, item, answer).catch(() => { throw new LocalFormError('Google Forms n’a pas retenu le choix pour cette liste : ' + question.label) })
+  }
   const current = await page.evaluate(inspect)
   const after = current.questions.find(item => item.index === question.index && item.label === question.label)
   if (!after) throw new LocalFormError('La question a changé après la saisie : ' + question.label)
   if (question.kind !== 'file' && (after.selected.length !== 1 || after.selected[0] !== answer)) {
     throw new LocalFormError('Google Forms n’a pas retenu la réponse : ' + question.label)
   }
-  const item = (await page.$$(formSelector + ' [role=listitem]'))[question.index]
   if (await item.$('[aria-invalid=true], input:invalid, textarea:invalid')) {
     throw new LocalFormError('Google Forms signale une réponse invalide : ' + question.label)
   }
@@ -178,13 +235,16 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory =
   const answers = []
   while (section++ < 30) {
     signal?.throwIfAborted()
-    const state = await page.evaluate(inspect)
-    if (state.error) throw new LocalFormError(state.error)
-    if (formIdentity(page.url()) !== id || formIdentity(state.action) !== id || !/\/formResponse(?:[/?#]|$)/.test(state.action)) {
+    const initial = await page.evaluate(inspect)
+    if (initial.error) throw new LocalFormError(initial.error)
+    if (formIdentity(page.url()) !== id || formIdentity(initial.action) !== id || !/\/formResponse(?:[/?#]|$)/.test(initial.action)) {
       throw new LocalFormError('L’adresse d’envoi Google ne correspond pas au formulaire ouvert.')
     }
+    const state = await inspectPage(page, initial)
+    if (state.error) throw new LocalFormError(state.error)
+    if (formIdentity(page.url()) !== id) throw new LocalFormError('Le formulaire a changé pendant la préparation.')
     if (profile.formTitle && normalizeLabel(state.title) !== normalizeLabel(profile.formTitle)) throw new LocalFormError('Le titre du formulaire diffère de celui du profil.')
-    if (!state.questions.length) throw new LocalFormError('Aucune question visible dans cette section.')
+    if (!state.questions.length && !state.next && !state.submit) throw new LocalFormError('Aucune question visible dans cette section.')
     for (const question of state.questions) {
       signal?.throwIfAborted()
       if (question.kind === 'unsupported') throw new LocalFormError('Question à remplir manuellement : ' + question.label)
@@ -192,8 +252,12 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory =
         answers.push({ label:question.label, value:question.selected[0] })
         continue
       }
-      let answer = question.kind === 'file' ? (await pdfCandidates(question, pdfDirectory, pdfMappings)).selected : matchSaved(question, profile)
-      if (answer === null && (question.required || question.kind === 'file' || question.kind === 'choice')) {
+      if (question.dropdown && !question.options.length) throw new LocalFormError('Les choix de cette liste ne sont pas disponibles dans Google Forms : ' + question.label)
+      const ranked = matchRankedDestination(question, profile.destinations)
+      const exchange = ranked === undefined ? matchExchangeField(question, profile.fields ?? []) : undefined
+      let answer = question.kind === 'file' ? (await pdfCandidates(question, pdfDirectory, pdfMappings)).selected :
+        ranked !== undefined ? ranked : exchange !== undefined ? exchange : matchSaved(question, profile)
+      if (answer === null && (question.required || question.kind === 'file' || question.kind === 'choice' || rankedDestinationIndex(question.label) !== null)) {
         if (!ask) throw new LocalFormError('Réponse requise : ' + question.label)
         const candidates = question.kind === 'file' ? (await pdfCandidates(question, pdfDirectory, pdfMappings)).candidates : []
         answer = await ask({ ...question, type:question.kind, options:question.kind === 'file' ? candidates : question.options, title:state.title })
@@ -206,24 +270,33 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory =
       await verify(page, question, answer)
       answers.push({ label:question.label, value:question.kind === 'file' ? basename(answer) : answer })
     }
-    if (await page.$(formSelector + ' [aria-invalid=true], ' + formSelector + ' input:invalid, ' + formSelector + ' textarea:invalid')) {
+    if (await page.evaluate(() => [...document.querySelectorAll('form[action*="/formResponse"] [aria-invalid=true], form[action*="/formResponse"] input:invalid, form[action*="/formResponse"] textarea:invalid')]
+      .some(element => element.getClientRects().length && !element.closest('[hidden], [aria-hidden="true"]')))) {
       throw new LocalFormError('Google Forms signale une réponse invalide dans cette section.')
     }
     if (state.submit) return { status:'ready', title:state.title, answers }
     if (!state.next) throw new LocalFormError('Section suivante introuvable.')
-    const before = state.signature
+    const marker = await page.evaluate(() => {
+      const marker = Math.random().toString(36).slice(2)
+      for (const item of document.querySelectorAll('form[action*="/formResponse"] [role=listitem], form[action*="/formResponse"] button, form[action*="/formResponse"] [role=button]')) {
+        if (item.getClientRects().length && !item.closest('[hidden], [aria-hidden="true"]')) item.dataset.finemchiPage = marker
+      }
+      return marker
+    })
     await page.evaluate(() => {
       const form = document.querySelector('form[action*="/formResponse"]')
-      const button = [...form.querySelectorAll('button, [role=button]')].find(button => /^(next|suivant|continuer)$/i.test(button.innerText.trim()) && button.getClientRects().length)
-      button?.click()
+      const button = [...form.querySelectorAll('button, [role=button]')].find(button => /^(next|suivant|continuer)$/i.test(button.innerText.trim()) && button.getClientRects().length && !button.closest('[hidden], [aria-hidden="true"]') && !button.disabled && button.getAttribute('aria-disabled') !== 'true')
+      if (button) {
+        button.addEventListener('click', event => event.preventDefault(), { once:true })
+        button.click()
+      }
     })
     await page.waitForFunction(previous => {
       const form = document.querySelector('form[action*="/formResponse"]')
       if (!form) return false
-      const labels = [...form.querySelectorAll('[role=listitem]')].filter(item => item.getClientRects().length)
-        .map(item => (item.querySelector('[role=heading], legend')?.innerText ?? '').replace(/\s*\*\s*$/, '').trim()).join('\u241f')
-      return labels !== previous
-    }, { timeout:5000 }, before).catch(() => { throw new LocalFormError('La section suivante ne s’est pas ouverte. Vérifie les champs dans Chrome.') })
+      const first = [...form.querySelectorAll('[role=listitem], button, [role=button]')].find(item => item.getClientRects().length && !item.closest('[hidden], [aria-hidden="true"]'))
+      return first && first.dataset.finemchiPage !== previous
+    }, { timeout:5000 }, marker).catch(() => { throw new LocalFormError('La section suivante ne s’est pas ouverte. Vérifie les champs dans Chrome.') })
   }
   throw new LocalFormError('Trop de sections dans le formulaire.')
 }

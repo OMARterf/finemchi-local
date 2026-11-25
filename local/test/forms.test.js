@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import puppeteer from 'puppeteer'
 import { assertPdf, pdfCandidates } from '../documents.js'
 import { isFormSubmitted, prepareLocalForm } from '../forms.js'
+import { matchRankedDestination } from '../ranked-destinations.js'
 
 const url = 'https://docs.google.com/forms/d/e/local-test/viewform'
 const item = (label, content) => `<div role="listitem"><div role="heading">${label} *</div>${content}</div>`
@@ -74,6 +75,140 @@ test('Chrome prépare plusieurs sections avec choix et PDF sans jamais envoyer',
   }, { resume:true, onOpened:async current => { opened = current }, ask:() => assert.fail('Les réponses existantes doivent être conservées') })
   assert.equal(opened, url)
   assert.equal(resumed.status, 'ready')
+  assert.equal(posts, 0)
+})
+
+test('classement : conserve chaque rang, exige un choix pour les contrats ambigus', () => {
+  const question = (label, options) => ({ label, kind:'choice', options })
+  const destinations = ['République tchèque', 'Italy*: 1 (juillet)', 'Égypte', 'France', 'Allemagne']
+  assert.equal(matchRankedDestination(question('Quel est votre pays de 1er choix ?', ['Czech Republic : 2']), destinations), 'Czech Republic : 2')
+  assert.equal(matchRankedDestination(question('Quel est votre pays de 2eme choix ?', ['Italy*: 1 (mars)', 'Italy*: 1 (juillet)']), destinations), 'Italy*: 1 (juillet)')
+  assert.equal(matchRankedDestination(question('Quel est votre pays de 3ème choix ?', ['Egypt : 1 GAP', 'Egypt : 1']), destinations), null)
+  assert.equal(matchRankedDestination(question('Quel est votre pays de 4ème choix ?', ['France : 1']), destinations), 'France : 1')
+  assert.equal(matchRankedDestination(question('Quel est votre pays de 5eme choix ?', ['Germany : 1']), destinations), 'Germany : 1')
+  assert.equal(matchRankedDestination(question('Quel est votre pays de 5eme choix ?', ['France : 1']), destinations), null)
+  assert.equal(matchRankedDestination(question('Quel est votre pays de 3ème choix ?', ['Egypt : 1']), destinations.slice(0, 2)), null)
+  assert.equal(matchRankedDestination(question('Quel est votre pays de 2ème choix ?', ['Italy*: 1 (mars)']), destinations), null)
+  assert.equal(matchRankedDestination(question('Quel est votre pays de deuxième choix ?', ['Italy*: 1 (juillet)']), destinations), 'Italy*: 1 (juillet)')
+  assert.equal(matchRankedDestination(question('Quel est votre pays de 3ème choix ?', ['Egypt : 1']), ['France', '', 'Égypte']), 'Egypt : 1')
+})
+
+test('liste Google : ouvre les options différées et ignore le choix provisoire', async t => {
+  const browser = await puppeteer.launch({ channel:'chrome', headless:true, args:['--disable-background-networking'] })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  await page.setRequestInterception(true)
+  let posts = 0
+  const body = `<html><meta charset="utf-8"><h1>Test</h1><form action="./formResponse">
+    ${item('Quel est votre pays de 1er choix ?', `<div role="listbox" aria-controls="popup" aria-expanded="false" onclick="const popup=document.getElementById('popup'); const open=this.getAttribute('aria-expanded')!=='true'; this.setAttribute('aria-expanded',open); popup.hidden=!open; if(open) setTimeout(()=>popup.firstElementChild.setAttribute('aria-disabled','false'),100)">Sélectionnez une réponse</div>`)}
+    <div id="popup" hidden><div role="option" data-value="Czech Republic : 2" aria-disabled="true" onclick="document.querySelector('[role=listbox]').dataset.value=this.dataset.value; document.querySelector('[role=listbox]').setAttribute('aria-expanded','false'); this.parentNode.hidden=true">Czech Republic : 2</div></div>
+    <button type="submit">Envoyer</button></form></html>`
+  page.on('request', request => {
+    if (request.method() === 'POST') { posts++; return request.abort() }
+    if (request.url() === url) return request.respond({ contentType:'text/html; charset=utf-8', body })
+    return request.abort()
+  })
+  const result = await prepareLocalForm(page, { url }, { destinations:['République tchèque'] }, { ask:() => assert.fail('La liste contient un pays unique') })
+  assert.equal(result.status, 'ready')
+  assert.equal(await page.$eval('[role=listbox]', element => element.dataset.value), 'Czech Republic : 2')
+  assert.equal(posts, 0)
+})
+
+test('Chrome suit tous les rangs et deux sections homonymes, puis attend Envoyer sans POST', async t => {
+  const browser = await puppeteer.launch({ channel:'chrome', headless:true, args:['--disable-background-networking'] })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  await page.setRequestInterception(true)
+  let posts = 0
+  const radio = values => values.map(value => `<div role="radio" data-value="${value}" aria-checked="false" onclick="this.parentNode.querySelectorAll('[role=radio]').forEach(x=>x.setAttribute('aria-checked',x===this))">${value}</div>`).join('')
+  const dropdown = values => `<div role="listbox" onclick="this.querySelector('.menu').hidden=!this.querySelector('.menu').hidden"><div role="option" data-value="" aria-selected="true">Choisir</div><div class="menu" hidden>${values.map(value => `<div role="option" data-value="${value}" aria-selected="false" onclick="event.stopPropagation(); this.parentNode.parentNode.querySelectorAll('[role=option]').forEach(x=>x.setAttribute('aria-selected',x===this)); this.parentNode.hidden=true">${value}</div>`).join('')}</div></div>`
+  const section = (index, content, last = false) => `<section id="page-${index}" ${index !== -1 ? 'hidden' : ''}>${content}<button type="submit" ${last ? '' : `onclick="advance(${index})"`}>${last ? 'Envoyer' : 'Suivant'}</button></section>`
+  const body = `<html><meta charset="utf-8"><h1>Échange local</h1><form action="./formResponse" method="post">
+    ${section(-1, '<p>Instructions du formulaire</p>')}
+    ${section(0, item('Quel est votre pays de 1er choix ?', radio(['Czech Republic : 2', 'France : 1'])))}
+    ${section(1, item('Quel est votre pays de 2eme choix ?', dropdown(['Italy*: 1 (mars)', 'Italy*: 1 (juillet)'])))}
+    ${section(2, item('Quel est votre pays de 3ème choix ?', radio(['Egypt : 1 GAP', 'Egypt : 1'])))}
+    ${section(3, item('Quel est votre pays de 4eme choix ?', radio(['France : 1', 'Germany : 1'])))}
+    ${section(4, item('Quel est votre pays de 5eme choix ?', radio(['Germany : 1', 'France : 1'])))}
+    ${section(5, item('Programme', radio(['SCORE', 'SCOPE', 'SCORE et SCOPE'])))}
+    ${section(6, item('Programme', radio(['SCORE', 'SCOPE', 'SCORE et SCOPE'])))}
+    ${section(7, item('Nom', '<input required>'), true)}
+    </form><script>function advance(index) { document.getElementById('page-'+index).hidden=true; document.getElementById('page-'+(index+1)).hidden=false }</script></html>`
+  page.on('request', request => {
+    if (request.method() === 'POST') { posts++; return request.abort() }
+    if (request.url() === url) return request.respond({ contentType:'text/html; charset=utf-8', body })
+    return request.abort()
+  })
+  const asked = []
+  const result = await prepareLocalForm(page, { url }, {
+    destinations:['République tchèque', 'Italy*: 1 (juillet)', 'Égypte', 'France', 'Allemagne'],
+    fields:[{ labels:['Type de programme'], value:'SCORE et SCOPE' }, { labels:['Nom'], value:'Essai' }]
+  }, { ask:async question => { asked.push(question.label); return 'Egypt : 1 GAP' } })
+  assert.equal(result.status, 'ready')
+  assert.deepEqual(asked, ['Quel est votre pays de 3ème choix ?'])
+  assert.deepEqual(result.answers.map(answer => answer.value), ['Czech Republic : 2', 'Italy*: 1 (juillet)', 'Egypt : 1 GAP', 'France : 1', 'Germany : 1', 'SCORE et SCOPE', 'SCORE et SCOPE', 'Essai'])
+  assert.equal(await page.$eval('#page-7', element => element.hidden), false)
+  assert.equal(posts, 0)
+})
+
+test('choix identiques : demande de sélectionner directement dans Chrome', async t => {
+  const browser = await puppeteer.launch({ channel:'chrome', headless:true, args:['--disable-background-networking'] })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  await page.setRequestInterception(true)
+  let posts = 0
+  page.on('request', request => {
+    if (request.method() === 'POST') { posts++; return request.abort() }
+    if (request.url() === url) return request.respond({ contentType:'text/html; charset=utf-8', body:`<html><h1>Test</h1><form action="./formResponse">${item('Année d’études', '<div role="radio" data-value="1ère année Médecine Générale">1ère année Médecine Générale</div><div role="radio" data-value="1ère année Médecine Générale">1ère année Médecine Générale</div>')}<button type="submit">Envoyer</button></form></html>` })
+    return request.abort()
+  })
+  await assert.rejects(prepareLocalForm(page, { url }, { fields:[{ labels:['Année d’études'], value:'1ère année Médecine Générale' }] }, { ask:async () => '1ère année Médecine Générale' }), /Plusieurs choix identiques.*Chrome/)
+  assert.equal(posts, 0)
+})
+
+test('années et statut : équivalence unique, question ambiguë demandée et année civile préservée', async t => {
+  const browser = await puppeteer.launch({ channel:'chrome', headless:true, args:['--disable-background-networking'] })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  await page.setRequestInterception(true)
+  let body = ''
+  let posts = 0
+  page.on('request', request => {
+    if (request.method() === 'POST') { posts++; return request.abort() }
+    if (request.url() === url) return request.respond({ contentType:'text/html; charset=utf-8', body })
+    return request.abort()
+  })
+  const choice = value => `<div role="radio" data-value="${value}" aria-checked="false" onclick="this.setAttribute('aria-checked','true')">${value}</div>`
+  const optional = (label, content) => `<div role="listitem"><div role="heading">${label}</div>${content}</div>`
+  const form = questions => `<html><meta charset="utf-8"><h1>Test</h1><form action="./formResponse">${questions}<button type="submit">Envoyer</button></form></html>`
+  body = form(
+    item('Année d’études', choice('3e année') + choice('4e année')) +
+    item('Statut de membre', choice('Nouveau') + choice('Ancien')) +
+    optional('Année universitaire', '<input>') +
+    item('Matricule', '<input>') +
+    optional('CNE', '<input>'))
+  const fields = [
+    { labels:['Année universitaire', 'Année d’études'], value:'3A' },
+    { labels:['Statut de membre'], value:'Nouveau membre' },
+    { labels:['Matricule'], value:'00AB17' }
+  ]
+  const result = await prepareLocalForm(page, { url }, { fields }, { ask:() => assert.fail('Choix non ambigu') })
+  assert.equal(result.status, 'ready')
+  assert.equal(await page.$eval('[data-value="3e année"]', element => element.getAttribute('aria-checked')), 'true')
+  assert.equal(await page.$eval('[data-value="Nouveau"]', element => element.getAttribute('aria-checked')), 'true')
+  assert.equal(await page.$eval('[role=listitem]:nth-child(3) input', element => element.value), '')
+  assert.equal(await page.$eval('[role=listitem]:nth-child(4) input', element => element.value), '00AB17')
+  assert.equal(await page.$eval('[role=listitem]:nth-child(5) input', element => element.value), '')
+
+  body = form(item('Année d’études', choice('3e année') + choice('3ème année')))
+  const asked = []
+  await prepareLocalForm(page, { url }, { fields }, { ask:async question => { asked.push(question.label); return '3ème année' } })
+  assert.deepEqual(asked, ['Année d’études'])
+
+  body = form(item('Année universitaire', '<input>'))
+  const calendar = await prepareLocalForm(page, { url }, { fields:[{ labels:['Année universitaire'], value:'2025–2026' }] })
+  assert.equal(calendar.status, 'ready')
+  assert.equal(await page.$eval('[role=listitem] input', element => element.value), '2025–2026')
   assert.equal(posts, 0)
 })
 
