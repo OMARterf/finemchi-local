@@ -16,6 +16,8 @@ test('envoie uniquement les données autorisées à DeepSeek et valide une répo
   assert.equal(body.model, 'deepseek-flash')
   assert.equal(body.reasoning.effort, 'none')
   assert.equal(body.text.format.type, 'json_schema')
+  assert.equal('store' in body, false)
+  assert.equal('strict' in body.text.format, false)
   assert.equal(body.input.includes('hidden'), false)
   assert.deepEqual(result.get('q'), decision())
 })
@@ -53,4 +55,28 @@ test('une annulation interrompt aussi la lecture du corps', async () => {
   const pending = suggestFormAnswers({ ...input, signal:controller.signal }, { fetchImpl:async () => ({ ok:true, json:() => new Promise(() => {}) }) })
   controller.abort()
   await assert.rejects(pending, { name:'AbortError' })
+})
+
+const statusOf = async (args, fetchImpl, options = {}) => {
+  const seen = []
+  await suggestFormAnswers({ ...input, ...args, onStatus:code => seen.push(code) }, { fetchImpl, ...options })
+  return seen
+}
+
+test('onStatus est appelé une fois avec le bon code', async () => {
+  assert.deepEqual(await statusOf({}, async () => reply([])), ['ok'])
+  assert.deepEqual(await statusOf({ apiKey:'' }, async () => { throw new Error('non') }), ['no-key'])
+  assert.deepEqual(await statusOf({}, async () => ({ ok:false, status:401 })), ['http 401'])
+  assert.deepEqual(await statusOf({}, () => new Promise(() => {}), { timeoutMs:20 }), ['timeout'])
+  assert.deepEqual(await statusOf({}, async () => ({ ok:true, json:async () => ({ output:[{ content:[{ type:'output_text', text:'not json' }] }] }) })), ['invalid'])
+  assert.deepEqual(await statusOf({}, async () => ({ ok:true, json:async () => ({ status:'incomplete' }) })), ['invalid'])
+  assert.deepEqual(await statusOf({}, async () => { throw new Error('secret') }), ['network'])
+  assert.deepEqual(await statusOf({ questions:[] }, async () => reply([])), [])
+})
+
+test('propose est accepté pour text et choice, refusé pour file ou option inconnue', async () => {
+  const questions = [{ id:'t', kind:'text' }, { id:'c', kind:'choice', options:[{ id:'a', label:'A' }] }, { id:'x', kind:'choice', options:[{ id:'a', label:'A' }] }, { id:'file', kind:'file' }]
+  const propose = changes => decision({ action:'propose', fieldId:null, sources:[], ...changes })
+  const result = await suggestFormAnswers({ ...input, questions }, { fetchImpl:async () => reply([propose({ id:'t', text:'Oui' }), propose({ id:'c', optionIds:['a'] }), propose({ id:'x', optionIds:['zzz'] }), propose({ id:'file', text:'x' })]) })
+  assert.deepEqual([...result.keys()], ['t', 'c'])
 })

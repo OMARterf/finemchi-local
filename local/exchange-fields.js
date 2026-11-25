@@ -42,12 +42,15 @@ function committeeChoice(option, committee, answerKind) {
 }
 
 function studyYear(value) {
-  const label = normalizeLabel(value)
-  const numeric = /^([1-7]) ?(?:a|e|eme|re|ere)(?: annee)?(?: (?:de )?medecine generale)?(?: et plus)?$/.exec(label)?.[1]
+  // le suffixe « 2025 2026 » (parenthèses normalisées en espaces) est ignoré
+  const label = normalizeLabel(value).replace(/ (?:20)?\d{2} (?:20)?\d{2}$/, '')
+  const tail = '(?: (?:annee|year))?(?: (?:de )?medecine(?: generale)?)?(?: et plus)?'
+  const numeric = new RegExp(`^([1-7]) ?(?:a|e|eme|re|ere|er|st|nd|rd|th)?${tail}$`).exec(label)?.[1] ?? /^year ([1-7])$/.exec(label)?.[1]
   if (numeric) return numeric
   const ordinals = ['premiere', 'deuxieme', 'troisieme', 'quatrieme', 'cinquieme', 'sixieme', 'septieme']
-  const word = /^([a-z]+) annee(?: (?:de )?medecine generale)?(?: et plus)?$/.exec(label)?.[1]
-  const index = ordinals.indexOf(word)
+  const english = ['first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh']
+  const word = /^([a-z]+) (?:annee|year)(?: (?:de )?medecine(?: generale)?)?(?: et plus)?$/.exec(label)?.[1]
+  const index = Math.max(ordinals.indexOf(word), english.indexOf(word))
   return index < 0 ? null : String(index + 1)
 }
 

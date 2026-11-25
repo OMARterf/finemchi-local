@@ -49,9 +49,11 @@ Dans **Assistant IA**, choisissez un mode et configurez une clé API pour le fou
 
 | Mode | Comportement |
 | --- | --- |
-| **Désactivé** | Finemchi utilise la fiche et les règles locales, puis pose les questions restantes dans l’application. |
-| **Assisté** | Finemchi affiche les propositions IA dans **Questions**. Vous pouvez les modifier ou les valider. Lorsqu’une proposition reprend un champ de la fiche, vous pouvez mémoriser la correspondance avant de la valider. |
-| **Auto** | Finemchi applique les propositions admissibles et demande les informations manquantes ou ambiguës. Une nouvelle association de PDF demande une confirmation avant l’import. |
+| **Manuel** | La fiche répond ; sinon Finemchi pose la question dans **Questions**. Aucun appel IA. |
+| **Assisté** | La fiche d’abord ; sinon l’IA propose une réponse dans **Questions** (signalée comme absente de la fiche). Vous la validez avec **OK** ou la corrigez (double-clic ou **Modifier**). |
+| **IA** | Tout est rempli sans rien demander ; Finemchi signale les réponses proposées par l’IA et les questions laissées vides. Le formulaire reste ouvert dans Chrome : vérifiez-le puis cliquez vous-même sur **Envoyer**. |
+
+Sur une question posée, la case **Retenir cette réponse pour les prochains formulaires** ajoute la réponse à votre fiche. Le dernier statut de l’appel IA (réussi, clé refusée, délai dépassé…) s’affiche dans **Assistant IA**.
 
 Finemchi applique d’abord ses règles locales. Lorsqu’il reste des questions sur une page, il envoie au fournisseur sélectionné un seul lot avec les libellés, les choix et les données utiles à leur interprétation. Les fichiers PDF et leurs chemins restent sur le PC pendant cette étape. Si la clé manque, si le service dépasse cinq secondes ou si une proposition est inexploitable, Finemchi reprend via **Questions**. Le clic final sur **Envoyer** se fait dans Chrome.
 

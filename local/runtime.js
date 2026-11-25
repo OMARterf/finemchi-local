@@ -6,6 +6,7 @@ import { createRuntimeStore } from './runtime-store.js'
 import { chatSummary, cleanPhone, createWhatsAppSession, isChatId } from './runtime-whatsapp.js'
 import { prepareLocalForm, isFormSubmitted } from './forms.js'
 import { suggestFormAnswers } from './form-ai.js'
+import { normalizeLabel } from './documents.js'
 import { committees, faculties, programs } from './exchange-options.js'
 
 const formPath = /^\/forms\/(?:u\/\d+\/)?d\/((?:e\/)?[\w-]+)\/viewform\/?$/i
@@ -55,7 +56,8 @@ const initial = () => ({
   question: null,
   notice: '',
   ai: { mode: 'off', provider: 'deepseek' },
-  aiRemembered: {}
+  aiRemembered: {},
+  aiStatus: ''
 })
 
 function view(state) {
@@ -297,15 +299,16 @@ export function createLocalRuntime({
       const aiSettings = { ...state.ai }
       const revision = aiRevision
       const aiKey = aiSettings.mode === 'off' ? '' : await readKey(aiSettings.provider)
-      const ai = aiKey ? { mode: aiSettings.mode, remembered: { ...state.aiRemembered }, suggest: async args => {
+      const remembered = { ...state.aiRemembered }
+      const ai = aiKey ? { mode: aiSettings.mode, remembered, suggest: async args => {
         if (revision !== aiRevision || run.abort.signal.aborted) return new Map()
         const controller = new AbortController()
         aiRequest = controller
         const abort = () => controller.abort()
         run.abort.signal.addEventListener('abort', abort, { once: true })
-        try { return await suggest({ ...args, provider: aiSettings.provider, apiKey: aiKey, signal: controller.signal }) }
+        try { return await suggest({ ...args, provider: aiSettings.provider, apiKey: aiKey, signal: controller.signal, onStatus: code => { state.aiStatus = String(code || ''); background(save()) } }) }
         finally { run.abort.signal.removeEventListener('abort', abort); if (aiRequest === controller) aiRequest = null }
-      } } : { mode: 'off' }
+      } } : { mode: 'off', remembered }
       const result = await withAbort(prepareForm(page, job, profile, {
         ai,
         ask: question => new Promise((resolve, reject) => {
@@ -330,7 +333,7 @@ export function createLocalRuntime({
         }
       }))
       if (run.abort.signal.aborted || state.activeJob?.id !== run.id) return
-      state.activeJob = { ...state.activeJob, status: 'ready', title: result.title, answers: result.answers }
+      state.activeJob = { ...state.activeJob, status: 'ready', title: result.title, answers: result.answers, invented: result.invented ?? [], empty: result.empty ?? [], notice: result.notice ?? '' }
       state.question = null
       await save()
     } catch (error) {
@@ -475,8 +478,13 @@ export function createLocalRuntime({
         if (!answerQuestion || (action.answer !== null && typeof action.answer !== 'string' && !(Array.isArray(action.answer) && action.answer.every(value => typeof value === 'string')))) throw Error('Aucune question en attente ou réponse invalide.')
         if (action.remember === true && state.question?.rememberSuggestion && action.answer === state.question.rememberSuggestion.value) {
           const { key, fieldLabel } = state.question.rememberSuggestion
-          const normalize = value => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
-          if (typeof key === 'string' && typeof fieldLabel === 'string' && state.profile.fields.some(field => field.labels.some(label => normalize(label) === normalize(fieldLabel)))) state.aiRemembered[key] = fieldLabel
+          if (typeof key === 'string' && typeof fieldLabel === 'string' && state.profile.fields.some(field => field.labels.some(label => normalizeLabel(label) === normalizeLabel(fieldLabel)))) state.aiRemembered[key] = fieldLabel
+        }
+        if (action.saveAnswer === true && typeof action.answer === 'string' && action.answer.trim() && typeof state.question?.label === 'string' && state.question.type !== 'file' && !state.question.checkbox) {
+          const wanted = normalizeLabel(state.question.label)
+          const field = state.profile.fields.find(item => item.labels.some(label => normalizeLabel(label) === wanted))
+          if (!field) state.profile.fields.push({ labels: [state.question.label], value: action.answer })
+          else if (!String(field.value ?? '').trim()) field.value = action.answer
         }
         answerQuestion.resolve(action.answer)
         answerQuestion = null
@@ -614,6 +622,7 @@ export function createLocalRuntime({
     if (saved) state = { ...initial(), ...saved, whatsapp: { ...initial().whatsapp, ...saved.whatsapp, status: 'idle', pairingCode: '', chats: [] }, browser: { mode: 'dedicated', status: 'idle' }, question: null }
     if (!['off', 'assisted', 'auto'].includes(state.ai?.mode) || !['deepseek', 'cerebras'].includes(state.ai?.provider)) state.ai = initial().ai
     else state.ai = { mode: state.ai.mode, provider: state.ai.provider }
+    if (typeof state.aiStatus !== 'string' || state.aiStatus.length > 40) state.aiStatus = ''
     if (!state.aiRemembered || typeof state.aiRemembered !== 'object' || Array.isArray(state.aiRemembered)) state.aiRemembered = {}
     aiKeyPresent = Boolean(await readKey(state.ai.provider))
     for (const job of [state.activeJob, ...state.parked]) {

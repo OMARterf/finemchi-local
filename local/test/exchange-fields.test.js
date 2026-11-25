@@ -56,6 +56,18 @@ test('année d’études : variantes médicales et doublons de première année'
   assert.equal(matchExchangeField(text('Année universitaire'), field(['Année universitaire'], '2025–2026')), '2025–2026')
 })
 
+test('année d’études : formes courtes, ordinaux, suffixe d’année et anglais', () => {
+  const fields = field(['Année universitaire'], '3A')
+  assert.equal(matchExchangeField(choice('Année d’études', ['1', '2', '3', '4']), fields), '3')
+  assert.equal(matchExchangeField(choice('Année d’études', ['1er', '2e', '3e', '4e']), fields), '3e')
+  assert.equal(matchExchangeField(choice('Année d’études', ['1re', '3e année de médecine']), fields), '3e année de médecine')
+  assert.equal(matchExchangeField(choice('Année d’études', ['2ème année (2025-2026)', '3ème année (2025-2026)']), fields), '3ème année (2025-2026)')
+  assert.equal(matchExchangeField(choice('Année d’études', ['1st year', '2nd year', '3rd year']), fields), '3rd year')
+  assert.equal(matchExchangeField(choice('Année d’études', ['Year 1', 'Year 3']), fields), 'Year 3')
+  assert.equal(matchExchangeField(choice('Année d’études', ['First year', 'Second year', 'Third year']), fields), 'Third year')
+  assert.equal(matchExchangeField(choice('Année d’études', ['1ere année', '1re année']), field(['Année universitaire'], '1')), null)
+})
+
 test('programme : SCORE seul et SCORE avec SCOPE restent distincts', () => {
   const options = ['SCOPE', 'SCORE (GAP inclus)', 'SCORE (GAP inclut) et SCOPE']
   assert.equal(matchExchangeField(choice('Type de programme', options), field(['Type de programme'], 'SCORE (GAP inclut)')), 'SCORE (GAP inclus)')

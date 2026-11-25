@@ -104,6 +104,51 @@ test('les clés IA restent hors de l’état et une correspondance ne se mémori
   } finally { await rm(dataDir, { recursive: true, force: true }) }
 })
 
+test('statut IA stocké, associations transmises sans clé, réponse retenue sans doublon et résultats copiés', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'finemchi-save-'))
+  const seen = []
+  let n = 0
+  try {
+    const deps = mockDependencies(async (_page, _job, _profile, { ask, ai }) => {
+      seen.push(ai)
+      if (n++ === 0) { await ai.suggest?.({}); await ask({ type: 'text', label: 'Ville' }) }
+      else await ask({ type: 'text', label: 'ville' })
+      return { title: 'Essai', answers: [], invented: ['Pays'], empty: ['Âge'], notice: 'Bouton inconnu' }
+    })
+    const secrets = { get: async () => 'k', set: async () => {}, clear: async () => {} }
+    const runtime = createLocalRuntime({ dataDir, ...deps, secrets, suggest: async ({ onStatus }) => { onStatus('http 401'); return new Map() } })
+    await runtime.start()
+    await runtime.dispatch({ type: 'profile.save', profile: { fields: [] } })
+    await runtime.dispatch({ type: 'ai.save', mode: 'assisted', provider: 'deepseek', key: '' })
+    await runtime.dispatch({ type: 'whatsapp.start' })
+    await waitFor(() => runtime.getState().whatsapp.status === 'ready')
+    await runtime.dispatch({ type: 'chat.select', chatId: groupId })
+    await runtime.dispatch({ type: 'monitor.start' })
+    deps.sessions[0].emit('message_create', message(groupId, 'https://docs.google.com/forms/d/e/FORM1/viewform', 'a'))
+    await waitFor(() => runtime.getState().question)
+    assert.equal(runtime.getState().aiStatus, 'http 401')
+    await runtime.dispatch({ type: 'question.answer', answer: 'Tunis', saveAnswer: true })
+    await waitFor(() => runtime.getState().activeJob?.status === 'ready')
+    const job = runtime.getState().activeJob
+    assert.deepEqual([job.invented, job.empty, job.notice], [['Pays'], ['Âge'], 'Bouton inconnu'])
+    assert.deepEqual(runtime.getState().profile.fields, [{ labels: ['Ville'], value: 'Tunis' }])
+    await runtime.dispatch({ type: 'form.cancel' })
+    deps.sessions[0].emit('message_create', message(groupId, 'https://docs.google.com/forms/d/e/FORM2/viewform', 'b'))
+    await waitFor(() => runtime.getState().question)
+    await runtime.dispatch({ type: 'question.answer', answer: 'Sfax', saveAnswer: true })
+    await waitFor(() => runtime.getState().activeJob?.status === 'ready')
+    assert.deepEqual(runtime.getState().profile.fields, [{ labels: ['Ville'], value: 'Tunis' }])
+    await runtime.dispatch({ type: 'form.cancel' })
+    await runtime.dispatch({ type: 'ai.save', mode: 'off', provider: 'deepseek', key: '' })
+    n = 1
+    deps.sessions[0].emit('message_create', message(groupId, 'https://docs.google.com/forms/d/e/FORM3/viewform', 'c'))
+    await waitFor(() => runtime.getState().question)
+    assert.equal(seen.at(-1).mode, 'off')
+    assert.deepEqual(seen.at(-1).remembered, {})
+    await runtime.stop()
+  } finally { await rm(dataDir, { recursive: true, force: true }) }
+})
+
 test('accepte seulement les liens Google Forms et valide le numéro de liaison', () => {
   assert.deepEqual(formLinks('Voir https://forms.gle/abc. et https://docs.google.com/forms/d/e/FORM123/viewform?x=1'),
     ['https://forms.gle/abc', 'https://docs.google.com/forms/d/e/FORM123/viewform?x=1'])

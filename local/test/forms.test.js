@@ -299,7 +299,7 @@ test('IA locale : regroupe les questions, protège les données et ne soumet jam
   page.on('request', request => {
     if (request.method() === 'POST') { posts++; return request.abort() }
     if (request.url() === url) return request.respond({ contentType:'text/html; charset=utf-8', body:`<html><h1>Test</h1><form action="./formResponse"><h2>Vos informations</h2>
-      ${item('Nom', '<input required>')}${item('Autre nom', '<input required>')}${item('Motivation', '<textarea required></textarea>')}
+      ${item('Nom', '<input required>')}${item('Question privée', '<input required>')}${item('Motivation', '<textarea required></textarea>')}
       <button type="submit">Envoyer</button></form></html>` })
     return request.abort()
   })
@@ -315,8 +315,9 @@ test('IA locale : regroupe les questions, protège les données et ne soumet jam
     return new Map([[payload.questions[0].id, { action:'field', fieldId:'f0' }], [payload.questions[1].id, { action:'draft', text:'Ma proposition' }]])
   } }, ask:async question => { asked.push(question); return question.suggestedAnswer } })
   assert.equal(calls, 1)
-  assert.equal(asked.length, 1)
-  assert.equal(asked[0].suggestedAnswer, 'Ma proposition')
+  assert.equal(asked.length, 0)
+  assert.deepEqual(result.invented, ['Motivation'])
+  assert.deepEqual(result.empty, [])
   assert.equal(result.status, 'ready')
   assert.equal(posts, 0)
   assert.equal(await page.$eval('textarea', element => element.value), 'Ma proposition')
@@ -343,7 +344,7 @@ test('IA locale : valeurs du profil et association mémorisée utilisent la vale
   t.after(() => browser.close())
   const page = await browser.newPage()
   await page.setRequestInterception(true)
-  page.on('request', request => request.url() === url ? request.respond({ contentType:'text/html; charset=utf-8', body:`<html><h1>Test</h1><form action="./formResponse">${item('Nom affiché', '<input required>')}${item('Autre question', '<input required>')}<button type="submit">Envoyer</button></form></html>` }) : request.abort())
+  page.on('request', request => request.url() === url ? request.respond({ contentType:'text/html; charset=utf-8', body:`<html><h1>Test</h1><form action="./formResponse">${item('Identité', '<input required>')}${item('Autre question', '<input required>')}<button type="submit">Envoyer</button></form></html>` }) : request.abort())
   const fields = [
     { labels:['Nom'], value:'Nouvelle valeur' },
     { labels:['Année universitaire', 'Année d’études'], value:'4A' },
@@ -352,7 +353,7 @@ test('IA locale : valeurs du profil et association mémorisée utilisent la vale
     { labels:['Faculté', 'Université'], value:'FMPC' }
   ]
   let calls = 0
-  await prepareLocalForm(page, { url }, { fields }, { ai:{ mode:'assisted', remembered:{ 'test:1:nom affiche:text':'Nom' }, suggest:async payload => {
+  await prepareLocalForm(page, { url }, { fields }, { ai:{ mode:'assisted', remembered:{ 'test:1:identite:text':'Nom' }, suggest:async payload => {
     calls++
     assert.deepEqual(payload.fields.slice(1).map(field => [field.label, field.value]), [
       ['Année d’études', '4A'], ['Type de programme', 'SCORE (GAP inclut) et SCOPE'], ['Comité local', 'Casablanca'], ['Faculté', 'FMPC']
@@ -364,7 +365,7 @@ test('IA locale : valeurs du profil et association mémorisée utilisent la vale
   assert.equal(await page.$eval('[role=listitem] input', input => input.value), 'Nouvelle valeur')
   await page.reload({ waitUntil:'domcontentloaded' })
   await page.$eval('[role=listitem]:nth-child(2) input', input => { input.value = 'Déjà rempli' })
-  await prepareLocalForm(page, { url }, { fields }, { resume:true, ai:{ mode:'assisted', remembered:{ 'test:1:nom affiche:text':'Nom' }, suggest:() => assert.fail('Aucun appel nécessaire') }, ask:() => assert.fail('Association mémorisée') })
+  await prepareLocalForm(page, { url }, { fields }, { resume:true, ai:{ mode:'assisted', remembered:{ 'test:1:identite:text':'Nom' }, suggest:() => assert.fail('Aucun appel nécessaire') }, ask:() => assert.fail('Association mémorisée') })
   assert.equal(await page.$eval('[role=listitem] input', input => input.value), 'Nouvelle valeur')
 })
 
@@ -445,4 +446,58 @@ test('confirmation d’envoi : arabe ou lien structurel acceptés, page quelconq
   const other = await localPage(t, '', '<p>Erreur</p>')
   await other.page.goto(url.replace('viewform', 'formResponse'))
   assert.equal(await isFormSubmitted(other.page, 'form:local-test'), false)
+})
+
+const radios = values => values.map(value => `<div role="radio" data-value="${value}" aria-checked="false" onclick="this.parentNode.querySelectorAll('[role=radio]').forEach(x=>x.setAttribute('aria-checked',x===this))">${value}</div>`).join('')
+const decisions = (...pairs) => async payload => new Map(pairs.map(([label, decision]) => [payload.questions.find(question => question.label === label)?.id, decision]))
+
+test('mode Assisté : applique fiche et choix fondé sans demander, demande pour une réponse inventée', async t => {
+  const { page, stats } = await localPage(t, `${item('Identité', '<input required>')}${item('Où habitez-vous', radios(['Casablanca centre', 'Rabat']))}${item('Loisir', '<input required>')}<button type="submit">Envoyer</button>`)
+  const asked = []
+  const fields = [{ labels:['Nom'], value:'Exemple' }, { labels:['Ville'], value:'Casablanca' }]
+  const result = await prepareLocalForm(page, { url }, { fields }, { ai:{ mode:'assisted', suggest:decisions(
+    ['Identité', { action:'field', fieldId:'f0' }], ['Où habitez-vous', { action:'choice', optionIds:['o0'], sources:['f1'] }], ['Loisir', { action:'propose', text:'Lecture' }]) },
+  ask:async question => { asked.push(question); return question.suggestedAnswer } })
+  assert.equal(result.status, 'ready')
+  assert.deepEqual(asked.map(question => question.label), ['Loisir'])
+  assert.equal(asked[0].suggestedAnswer, 'Lecture')
+  assert.equal(asked[0].suggestionInvented, true)
+  assert.equal(await page.$eval('[role=listitem] input', input => input.value), 'Exemple')
+  assert.equal(await page.$eval('[data-value="Casablanca centre"]', element => element.getAttribute('aria-checked')), 'true')
+  assert.equal(stats.posts, 0)
+})
+
+test('mode IA : ne demande jamais, remplit les propositions, laisse consentements et inconnues vides', async t => {
+  const { page, stats } = await localPage(t, `${item('Loisir', '<input required>')}${item('أوافق على الشروط', toggle('Oui'))}${item('Autre', '<input required>')}<button type="submit">Envoyer</button>`)
+  const result = await prepareLocalForm(page, { url }, { fields:[] }, { ai:{ mode:'auto', suggest:decisions(
+    ['Loisir', { action:'propose', text:'Lecture' }], ['أوافق على الشروط', { action:'choice', optionIds:['o0'] }]) },
+  ask:() => assert.fail('Le mode IA ne pose jamais de question') })
+  assert.equal(result.status, 'ready')
+  assert.deepEqual(result.invented, ['Loisir'])
+  assert.deepEqual(result.empty, ['أوافق على الشروط', 'Autre'])
+  assert.equal(await page.$eval('input', input => input.value), 'Lecture')
+  assert.equal(await page.$eval('[role=checkbox]', element => element.getAttribute('aria-checked')), 'false')
+  assert.equal(stats.posts, 0)
+})
+
+test('mode Manuel : association mémorisée appliquée sans IA, « Nom de famille » rempli via l’alias « Nom »', async t => {
+  const { page } = await localPage(t, `${item('Identité', '<input required>')}${item('Nom de famille', '<input required>')}<button type="submit">Envoyer</button>`)
+  await prepareLocalForm(page, { url }, { fields:[{ labels:['Nom'], value:'Exemple' }] }, { ai:{ mode:'off', remembered:{ 'test:1:identite:text':'Nom' }, suggest:() => assert.fail('Mode manuel') }, ask:() => assert.fail('Tout est connu') })
+  assert.deepEqual(await page.$$eval('input', inputs => inputs.map(input => input.value)), ['Exemple', 'Exemple'])
+})
+
+test('plusieurs pages : section identique après Suivant refusée, bouton inconnu signalé', async t => {
+  const same = await localPage(t, `<section id="one"><h2>Partie</h2>${item('Nom', '<input required>')}<div role="button" jsname="OCpkoe" onclick="document.querySelector('#one').hidden=true; document.querySelector('#two').hidden=false">Suivant</div></section>
+    <section id="two" hidden><h2>Partie</h2>${item('Nom', '<input required>')}<div role="button" jsname="M2UYVd">Envoyer</div></section>`)
+  await assert.rejects(prepareLocalForm(same.page, { url }, { fields:[{ labels:['Nom'], value:'A' }] }, {}), /section suivante ne s’est pas ouverte/)
+  const unknown = await localPage(t, `${item('Nom', '<input required>')}<div role="button">Zzz</div>`)
+  const result = await prepareLocalForm(unknown.page, { url }, { fields:[{ labels:['Nom'], value:'A' }] }, {})
+  assert.equal(result.notice, 'Bouton non reconnu : continue le formulaire dans Chrome.')
+})
+
+test('mode IA : une question obligatoire vide arrête le remplissage avant Suivant', async t => {
+  const { page } = await localPage(t, `${item('Inconnue', '<input required>')}<div role="button" jsname="OCpkoe">Suivant</div>`)
+  const result = await prepareLocalForm(page, { url }, { fields:[] }, { ai:{ mode:'auto', suggest:async () => new Map() }, ask:() => assert.fail('Le mode IA ne pose jamais de question') })
+  assert.deepEqual(result.empty, ['Inconnue'])
+  assert.equal(result.notice, 'Question obligatoire sans réponse : complète-la dans Chrome, puis continue le formulaire.')
 })

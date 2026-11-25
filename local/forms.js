@@ -3,6 +3,7 @@ import { access, constants } from 'node:fs/promises'
 import { assertPdf, normalizeLabel, pdfCandidates } from './documents.js'
 import { matchExchangeField } from './exchange-fields.js'
 import { committees, faculties, programs } from './exchange-options.js'
+import { findProfileField, formatAnswer } from './label-match.js'
 import { matchRankedDestination, rankedDestinationIndex } from './ranked-destinations.js'
 
 export class LocalFormError extends Error {}
@@ -61,12 +62,13 @@ function inspect() {
   const navigation = buttons.filter(button => !button.closest('[role=listitem]'))
   const known = button => /^(back|retour|précédent|precedent|previous|السابق|clear form|effacer le formulaire|مسح النموذج)$/i.test(label(button))
   const next = navigation.find(button => button.getAttribute('jsname') === 'OCpkoe' || /^(next|suivant|continuer|continue|التالي)$/i.test(label(button)))
-  const submit = navigation.find(button => button !== next && (button.getAttribute('jsname') === 'M2UYVd' || button.type === 'submit' || /^(submit|envoyer|إرسال|ارسال)$/i.test(label(button)))) ??
-    (next ? undefined : navigation.find(button => !known(button) && label(button)))
+  const explicit = navigation.find(button => button !== next && (button.getAttribute('jsname') === 'M2UYVd' || button.type === 'submit' || /^(submit|envoyer|إرسال|ارسال)$/i.test(label(button))))
+  const guessed = explicit || next ? undefined : navigation.find(button => !known(button) && label(button))
+  const submit = explicit ?? guessed
   if (next) next.dataset.finemchiRole = 'next'
   const title = document.querySelector('h1, [role=heading][aria-level="1"]')?.innerText.trim() ?? ''
   const sectionTitle = [...form.querySelectorAll('h2, h3, [role=heading][aria-level="2"], [role=heading][aria-level="3"]')].find(element => visible(element) && !element.closest('[role=listitem]') && element.innerText.trim() !== title)?.innerText.trim().slice(0, 200) ?? ''
-  return { title, sectionTitle, action:form.action, questions, next: !!next, submit: !!submit, signature: questions.map(question => question.label).join('\u241f') }
+  return { title, sectionTitle, action:form.action, questions, next: !!next, submit: !!submit, unknownButton: !!guessed, signature: questions.map(question => question.label).join('\u241f') }
 }
 
 // Valeur normalisée (date AAAA-MM-JJ, heure HH:MM) ou null si illisible.
@@ -91,7 +93,7 @@ function memberStatus(value) {
 function matchSaved(question, profile) {
   const fields = profile.fields ?? []
   const label = normalizeLabel(question.label)
-  const field = fields.find(field => field.labels?.some(alias => normalizeLabel(alias) === label))
+  const field = findProfileField(question, fields)
   const values = field ? (field.ranked?.length ? field.ranked : [field.value]).filter(Boolean) : []
   if (question.email && !values.length) {
     const email = fields.find(field => field.labels?.some(alias => /^(email|e mail|adresse e mail|courriel|adresse electronique)$/.test(normalizeLabel(alias))))
@@ -112,7 +114,7 @@ function matchSaved(question, profile) {
   }
   const statusQuestion = /^(vous etes|statut de membre|type de membre)$/.test(label)
   const statusField = statusQuestion && field?.labels?.some(alias => /^(vous etes|statut de membre|type de membre)$/.test(normalizeLabel(alias)))
-  if (question.kind === 'text') return values[0] ?? null
+  if (question.kind === 'text') return formatAnswer(question, values[0] ?? null)
   if (question.kind === 'date' || question.kind === 'time') return canon(question, values[0])
   if (question.checkbox) {
     const parts = values.flatMap(value => String(value).split(/\s*[;|]\s*/)).filter(Boolean)
@@ -323,6 +325,8 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory =
   await onOpened?.(page.url())
   let section = 0
   const answers = []
+  const inventedLabels = []
+  const empty = []
   while (section++ < 30) {
     signal?.throwIfAborted()
     const initial = await page.evaluate(inspect)
@@ -336,6 +340,8 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory =
     if (profile.formTitle && normalizeLabel(state.title) !== normalizeLabel(profile.formTitle)) throw new LocalFormError('Le titre du formulaire diffère de celui du profil.')
     if (!state.questions.length && !state.next && !state.submit) throw new LocalFormError('Aucune question visible dans cette section.')
     const unresolved = []
+    const emptyBefore = empty.length
+    let blocked = false
     for (const question of state.questions) {
       signal?.throwIfAborted()
       if (question.kind === 'unsupported') {
@@ -363,7 +369,7 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory =
     const context = aiContext(profile, pdfMappings)
     const sectionId = state.sectionTitle || section
     const memoryKey = question => `${normalizeLabel(state.title) || id}:${normalizeLabel(sectionId) || section}:${normalizeLabel(question.label)}:${question.kind}`
-    if (ai?.mode !== 'off' && ai?.remembered) {
+    if (ai?.remembered) {
       for (const question of unresolved.filter(question => question.kind === 'text' && rankedDestinationIndex(question.label) === null)) {
         const key = memoryKey(question)
         const label = ai.remembered instanceof Map ? ai.remembered.get(key) : ai.remembered[key]
@@ -389,16 +395,19 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory =
       const decision = decisions.get(`q${question.index}`)
       let proposal = null
       let sources = []
+      const choiceIds = Array.isArray(decision?.optionIds) && decision.optionIds.length && (question.checkbox || decision.optionIds.length === 1)
       if (decision && rankedDestinationIndex(question.label) === null) {
+        const text = typeof decision.text === 'string' ? decision.text.trim() : ''
         if (decision.action === 'field' && question.kind === 'text') {
           const field = context.fields.find(field => field.id === decision.fieldId)
           const saved = field && profile.fields[Number(field.id.slice(1))]
-          if (typeof saved?.value === 'string' && saved.value) { proposal = saved.value; sources = [field.label] }
-        } else if (decision.action === 'choice' && question.kind === 'choice' && Array.isArray(decision.optionIds) && decision.optionIds.length && (question.checkbox || decision.optionIds.length === 1)) {
+          if (typeof saved?.value === 'string' && saved.value) { proposal = formatAnswer(question, saved.value); sources = [field.label] }
+        } else if ((decision.action === 'choice' || decision.action === 'propose') && question.kind === 'choice' && choiceIds) {
           const values = decision.optionIds.map(id => { const match = /^o(\d+)$/.exec(id); return match && question.options[Number(match[1])] })
           if (values.every(value => value && question.options.filter(option => option === value).length === 1) && new Set(values).size === values.length) proposal = question.checkbox ? values : values[0]
-        } else if (decision.action === 'draft' && question.kind === 'text' && typeof decision.text === 'string' && decision.text.trim()) {
-          proposal = decision.text.trim()
+        } else if ((decision.action === 'draft' && question.kind === 'text') || (decision.action === 'propose' && ['text', 'date', 'time'].includes(question.kind))) {
+          const value = question.kind === 'text' ? formatAnswer(question, text) : canon(question, text)
+          if (value && value.length <= 2000) proposal = value
         } else if (decision.action === 'document' && question.kind === 'file') {
           const document = context.documents.find(document => document.id === decision.categoryId)
           if (document) {
@@ -410,33 +419,45 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory =
         }
         if (Array.isArray(decision.sources)) sources = decision.sources.flatMap(id => context.fields.find(field => field.id === id)?.label ?? [])
       }
-      const consent = /\b(consent|agree|accept|declare|declaration|certif|autorise|authorize|permission|engage|terms|conditions|confirm)\w*/i.test(normalizeLabel(question.label))
+      // Les motifs arabes sont écrits sans signes combinants : normalizeLabel retire le hamza (أ devient ا).
+      const consent = /\b(consent|agree|accept|declare|declaration|certif|autorise|authorize|permission|engage|terms|conditions|confirm)\w*|(?:^| )(?:اوافق|موافق|اقر|اتعهد|اصرح|اشهد)/i.test(normalizeLabel(question.label))
       const grounded = Array.isArray(decision?.sources) && decision.sources.length && decision.sources.every(id => context.fields.some(field => field.id === id && field.value))
-      const openDraft = decision?.action === 'draft' && /\b(motivation|pourquoi|projet|motivat|why|project)\w*/i.test(normalizeLabel(question.label)) && typeof proposal === 'string' && proposal.length <= 1000 && grounded
-      const supported = decision?.action === 'field' || (decision?.action === 'choice' && grounded) || openDraft
-      let answer = (ai?.mode === 'auto' || decision?.remembered) && !consent && supported && question.kind !== 'file' ? proposal : null
-      if (answer === null && (proposal !== null || decision?.action === 'ask' || question.required || question.kind === 'file' || question.kind === 'choice' || rankedDestinationIndex(question.label) !== null)) {
+      const sourceValues = grounded ? decision.sources.map(id => normalizeLabel(context.fields.find(field => field.id === id).value)).filter(Boolean) : []
+      const groundedChoice = decision?.action === 'choice' && question.kind === 'choice' && sourceValues.length > 0 && [].concat(proposal ?? []).every(pick => sourceValues.some(value => normalizeLabel(pick).includes(value)))
+      const invented = proposal !== null && ['propose', 'draft', 'choice'].includes(decision.action) && !groundedChoice
+      const auto = ai?.mode === 'auto'
+      const apply = proposal !== null && !consent && question.kind !== 'file' &&
+        (auto || decision.remembered || (ai?.mode === 'assisted' && (decision.action === 'field' || groundedChoice)))
+      let answer = apply ? proposal : null
+      if (answer === null && !auto && (proposal !== null || decision?.action === 'ask' || question.required || question.kind === 'file' || question.kind === 'choice' || rankedDestinationIndex(question.label) !== null)) {
         if (!ask) throw new LocalFormError('Réponse requise : ' + question.label)
         const candidates = question.kind === 'file' ? (await pdfCandidates(question, pdfDirectory, pdfMappings)).candidates : []
         answer = await ask({ ...question, type:question.kind, options:question.kind === 'file' ? candidates : question.options, title:state.title,
           ...(proposal !== null ? { suggestedAnswer:proposal } : {}),
+          ...(invented ? { suggestionInvented:true } : {}),
           ...(proposal !== null && decision?.action === 'field' && question.kind === 'text' ? { rememberSuggestion:{ key:memoryKey(question), fieldLabel:context.fields.find(field => field.id === decision.fieldId)?.label, value:proposal } } : {}),
           ...(typeof decision?.question === 'string' && decision.question.trim() ? { suggestedQuestion:decision.question.trim() } : {}),
           ...(sources.length ? { suggestionSources:sources } : {}) })
       }
       if (answer === null || answer === undefined || answer === '') {
+        if (auto) { empty.push(question.label); if (question.required) blocked = true; continue }
         if (question.required) throw new LocalFormError('Réponse requise : ' + question.label)
         continue
       }
       await answerQuestion(page, question, answer, pdfDirectory)
       await verify(page, question, answer)
+      if (apply && invented) inventedLabels.push(question.label)
       answers.push({ label:question.label, value:question.kind === 'file' ? basename(answer) : answer })
     }
-    if (await page.evaluate(() => [...document.querySelectorAll('form[action*="/formResponse"] [aria-invalid=true], form[action*="/formResponse"] input:invalid, form[action*="/formResponse"] textarea:invalid')]
+    // Mode IA : les champs laissés vides volontairement rendent la section « invalide » pour Chrome.
+    if (empty.length === emptyBefore && await page.evaluate(() => [...document.querySelectorAll('form[action*="/formResponse"] [aria-invalid=true], form[action*="/formResponse"] input:invalid, form[action*="/formResponse"] textarea:invalid')]
       .some(element => element.getClientRects().length && !element.closest('[hidden], [aria-hidden="true"]')))) {
       throw new LocalFormError('Google Forms signale une réponse invalide dans cette section.')
     }
-    if (state.submit) return { status:'ready', title:state.title, answers }
+    // Google bloque « Suivant » tant qu'une question obligatoire est vide : on s'arrête sur cette page.
+    if (state.submit || (blocked && state.next)) return { status:'ready', title:state.title, answers, ...(ai?.mode === 'auto' ? { invented:inventedLabels, empty } : {}),
+      ...(blocked && state.next ? { notice:'Question obligatoire sans réponse : complète-la dans Chrome, puis continue le formulaire.' } :
+        state.unknownButton ? { notice:'Bouton non reconnu : continue le formulaire dans Chrome.' } : {}) }
     if (!state.next) throw new LocalFormError('Section suivante introuvable.')
     const marker = await page.evaluate(() => {
       const marker = Math.random().toString(36).slice(2)
@@ -458,7 +479,11 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory =
       if (!form) return false
       const first = [...form.querySelectorAll('[role=listitem], button, [role=button]')].find(item => item.getClientRects().length && !item.closest('[hidden], [aria-hidden="true"]'))
       return first && first.dataset.finemchiPage !== previous
-    }, { timeout:5000 }, marker).catch(() => { throw new LocalFormError('La section suivante ne s’est pas ouverte. Vérifie les champs dans Chrome.') })
+    }, { timeout:10000 }, marker).catch(() => { throw new LocalFormError('La section suivante ne s’est pas ouverte. Vérifie les champs dans Chrome.') })
+    const after = await page.evaluate(inspect)
+    if (after.signature && after.signature === state.signature && after.sectionTitle && after.sectionTitle === state.sectionTitle) {
+      throw new LocalFormError('La section suivante ne s’est pas ouverte. Vérifie les champs dans Chrome.')
+    }
   }
   throw new LocalFormError('Trop de sections dans le formulaire.')
 }
