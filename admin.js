@@ -1,11 +1,12 @@
 import { fork } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { listUsers, validUserId } from './users.js'
-import { completeProfile, isChatId, normalizeGroupIds, validate } from './profile.js'
+import { completeProfile, isChatId, normalizeGroupIds, saveProfile, studentProfile, updateStudentProfile, validate } from './profile.js'
 import { askTelegram, sharedTelegram, tokenInstructions, listenForMasterCommands, listenForProfileCommands, telegramChat, notifyTelegram, notifyTelegramMaster } from './telegram.js'
 import { masterAlerts } from './master-alerts.js'
 import { accountInUse, lockAccount } from './account-lock.js'
@@ -13,6 +14,9 @@ import { removeTelegramBindings } from './telegram-inbox.js'
 import { readDashboardState, writeDashboardState } from './dashboard-state.js'
 import { normalizeProfileTestConfig } from './profile-test-flow.js'
 import { readProfileTestConfig, writeProfileTestConfig, readProfileTestEmail, emailTestInstructions } from './profile-test-settings.js'
+import { createFinemchiServer, finemchiUrl, readFinemchiPrefill } from './finemchi.js'
+import { startFinemchiTunnel } from './finemchi-tunnel.js'
+import { validateDestination } from './destinations.js'
 
 const testStages = {
   checking:'Vérification du groupe d’essai', invitation:'Invitation WhatsApp envoyée sur Telegram',
@@ -35,7 +39,7 @@ const events = {
   listening: 'En écoute', reconnecting: 'Reconnexion WhatsApp', detected: 'Lien de formulaire détecté',
   groupsChanged: 'Groupe WhatsApp ajouté',
   opening: 'Ouverture du formulaire', opened: 'Formulaire ouvert', waiting: 'Réponse attendue sur Telegram',
-  waitEnded: 'Fin de l’attente Telegram', simulated: 'Simulation terminée', confirmed: 'Réponse confirmée par Google',
+  waitEnded: 'Fin de l’attente Telegram', simulated: 'Simulation terminée', prefilled: 'Lien prérempli transmis sur Telegram · envoi manuel', confirmed: 'Réponse confirmée par Google',
   reserved: 'Envoi déjà réservé ou traité', uncertain: 'Envoi à vérifier dans Google',
   formError: 'Formulaire interrompu · vérifier Chrome', setup: tokenInstructions,
   occupied: 'Compte déjà ouvert ailleurs', stopping: 'Arrêt demandé', stopped: 'Arrêté',
@@ -55,18 +59,31 @@ const whatsAppFailures = new Map([
   ['startupIncomplete', 'WhatsApp Web n’a pas terminé l’initialisation de l’écoute après un nouvel essai.']
 ])
 
+const appEvents = {
+  pairing:'Numéro WhatsApp demandé dans Finemchi', codeSent:'Code de liaison disponible dans Finemchi',
+  fillingSelected:'Mode de remplissage choisi dans Finemchi', waiting:'Réponse attendue dans Finemchi',
+  waitEnded:'Réponse reçue dans Finemchi', prefilled:'Lien prérempli disponible dans Finemchi'
+}
+const eventLabel = (run, event) => (run.app && appEvents[event]) || events[event]
+const testLabel = (run, stage) => run.app && stage === 'invitation' ? 'Invitation WhatsApp disponible dans Finemchi'
+  : run.app && stage === 'review' ? 'Validation attendue dans Finemchi'
+  : run.app && stage === 'failed' ? 'Essai interrompu · vérifier Finemchi et les réglages' : testStages[stage]
+const deliveryLabel = (mode, app) => mode === 'real' ? 'Envoi réel' : mode === 'prefill'
+  ? (app ? 'Lien prérempli dans Finemchi' : 'Lien prérempli sur Telegram') : 'Simulation'
+const deliveryMode = label => label === 'Envoi réel' ? 'real' : label.startsWith('Lien prérempli') ? 'prefill' : 'simulation'
+
 const fillingLabel = mode => mode === 'manual' ? 'Manuel' : 'Automatique (IA)'
 
 function record(run, event, value) {
   if (event === 'profileTest') {
     if (!run.profileTest || !Object.hasOwn(testStages, value)) return
     run.profileTestStatus = value
-    run.history.push({ label:testStages[value], at:Date.now() })
+    run.history.push({ label:testLabel(run, value), at:Date.now() })
     if (run.history.length > 80) run.history.shift()
     return
   }
   if (!Object.hasOwn(events, event)) return
-  let label = events[event]
+  let label = eventLabel(run, event)
   if (event === 'whatsAppFailure') label = whatsAppFailures.get(value) ?? label
   if (event === 'fillingSelected') {
     if (value !== 'auto' && value !== 'manual') return
@@ -98,7 +115,7 @@ function record(run, event, value) {
       run.form = label
       break
     case 'opened': run.form = label; break
-    case 'simulated': case 'confirmed': case 'reserved': run.form = ''; break
+    case 'simulated': case 'prefilled': case 'confirmed': case 'reserved': run.form = ''; break
     case 'setup': case 'uncertain': case 'submissionUncertain': case 'formError': case 'failed': case 'occupied': case 'intervention':
       if (event === 'uncertain' || !run.issue) run.issue = label
       run.form = ''
@@ -112,6 +129,23 @@ const assets = new Map([
 ])
 
 const problem = (status, message) => Object.assign(Error(message), { status })
+
+function sendToFinemchiWorker(run, command) {
+  if (!run?.child?.connected || run.stopping) throw problem(409, 'La session est terminée. Actualise Finemchi.')
+  const requestId = randomUUID()
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => finish(problem(503, 'La session tarde à répondre. Actualise Finemchi.')), 5000)
+    function finish(error) {
+      clearTimeout(timer)
+      run.requests.delete(requestId)
+      if (error) reject(error)
+      else resolve()
+    }
+    run.requests.set(requestId, finish)
+    try { run.child.send({ ...command, requestId }, error => { if (error) finish(problem(409, 'La session est interrompue.')) }) }
+    catch { finish(problem(409, 'La session est interrompue.')) }
+  })
+}
 
 async function parameters(req) {
   const chunks = []
@@ -151,7 +185,8 @@ async function createAccount({ id, groupId = '' }) {
   }
 }
 
-export function createAdmin({ onLifecycle = () => {}, forkWorker = fork, telegramForProfile = sharedTelegram } = {}) {
+export function createAdmin({ onLifecycle = () => {}, forkWorker = fork, telegramForProfile = sharedTelegram, miniAppUrl, automaticTunnel = false } = {}) {
+  miniAppUrl = finemchiUrl(miniAppUrl)
   const runs = new Map()
   const deleting = new Set()
   const operations = new Map()
@@ -187,7 +222,7 @@ export function createAdmin({ onLifecycle = () => {}, forkWorker = fork, telegra
     const state = await readDashboardState(directory(id))
     await writeDashboardState(directory(id), { ...state,
       intended:state.enabled && (run.mode !== 'Envoi réel' || state.allowReal || (state.intended && state.period === run.period)),
-      mode:run.mode === 'Envoi réel' ? 'real' : 'simulation', filling:run.filling === 'Manuel' ? 'manual' : 'auto',
+      mode:deliveryMode(run.mode), filling:run.filling === 'Manuel' ? 'manual' : 'auto',
       groupId:run.group, groupIds:run.groupIds ?? [run.group], period:run.period, startedAt:run.startedAt })
   }
 
@@ -212,19 +247,19 @@ export function createAdmin({ onLifecycle = () => {}, forkWorker = fork, telegra
     const testStatus = run?.profileTestStatus
     if (external) state = 'Ouvert ailleurs'
     else if (run?.stopping && active) state = 'Arrêt en cours'
-    else if (run?.profileTest && testStatus) state = testStages[testStatus]
-    else if (active) state = run.retrying ? events.retrying : run.waits ? events.waiting : run.form || (run.issue ? 'Intervention requise' : run.connection)
+    else if (run?.profileTest && testStatus) state = testLabel(run, testStatus)
+    else if (active) state = run.retrying ? events.retrying : run.waits ? eventLabel(run, 'waiting') : run.form || (run.issue ? 'Intervention requise' : run.connection)
     else if (run?.issue) state = 'Intervention requise'
     return { id, name: id === '@main' ? 'Compte principal' : id, state, group,
       active, external, connection: active ? run.connection : '', stopping: active && run.stopping, issue: run?.issue || '',
       mode: active ? run.mode : external ? 'Externe' : '—', filling: active ? run.filling : '',
       resumeEnabled:saved.enabled, intended:saved.intended, allowReal:saved.allowReal,
-      testConfigured:Boolean(testInfo), testing:Boolean(active && run?.profileTest), profileTestStatus:testStatus,
+      miniAppEnabled:Boolean(miniAppUrl), testConfigured:Boolean(testInfo), testing:Boolean(active && run?.profileTest), profileTestStatus:testStatus,
       retry:run?.retrying ? { attempt:run.retryAttempt, nextAt:run.retryAt } : null,
       link: active && !run.stopping ? run.link : '', history: run?.history ?? [] }
   }
 
-  async function start(id, mode, resumeState, profileTest) {
+  async function start(id, mode, resumeState, profileTest, filling = resumeState?.filling, fromMiniApp = false) {
     if (deleting.has(id)) return false
     if (await accountInUse(directory(id)).catch(error => {
       if (error.code !== 'ENOENT') throw error
@@ -240,17 +275,21 @@ export function createAdmin({ onLifecycle = () => {}, forkWorker = fork, telegra
     }
     const run = { history: prior?.history ?? [], waits: 0, group: resumeState?.groupId ?? '', groupIds:resumeState?.groupIds ?? [], stopping: false,
       profileTest:Boolean(profileTest), profileTestStatus:profileTest ? undefined : prior?.profileTestStatus,
-      mode: profileTest ? 'Essai' : mode === 'real' ? 'Envoi réel' : 'Simulation',
-      filling: profileTest ? 'Fiche du profil' : resuming ? fillingLabel(resumeState.filling) : 'À choisir sur Telegram',
+      app:Boolean(miniAppUrl), requests:new Map(),
+      mode: profileTest ? 'Essai' : deliveryLabel(mode, miniAppUrl),
+      filling: profileTest ? 'Fiche du profil' : filling ? fillingLabel(filling) : miniAppUrl ? 'À choisir dans Finemchi' : 'À choisir sur Telegram',
       period:resumeState?.period || randomUUID(), startedAt:resumeState?.startedAt || Date.now(), retryAttempt:resumeState?.attempt || 0 }
     const log = message => console.log('[%s] [%s] %s', new Date().toISOString(), id, message)
     log('Démarrage · ' + run.mode)
     record(run, 'starting')
     if (!profileTest) lifecycle(id, run, 'starting')
-    const args = ['--remote', ...(!resuming && !profileTest ? ['--choose-filling'] : run.filling === 'Manuel' ? ['--manual'] : [])]
+    const args = ['--remote']
+    if (!filling && !profileTest) args.push('--choose-filling')
+    if (filling === 'manual') args.push('--manual')
     if (id !== '@main') args.push('--user', id)
     if (mode === 'real') args.push('--submit')
-    const dashboardRun = { period:run.period, startedAt:run.startedAt, resume:resuming,
+    else if (mode === 'prefill' && !profileTest) args.push('--prefill')
+    const dashboardRun = { period:run.period, startedAt:run.startedAt, resume:resuming, ...(miniAppUrl && { finemchi:miniAppUrl, fromMiniApp }),
       ...(resuming && { groupId:run.group, groupIds:run.groupIds }), ...(profileTest && { profileTest }) }
     const child = forkWorker(new URL('./admin-worker.js', import.meta.url), args, {
       stdio: ['ignore', 'ignore', 'ignore', 'ipc'], windowsHide: true,
@@ -259,12 +298,29 @@ export function createAdmin({ onLifecycle = () => {}, forkWorker = fork, telegra
     run.child = child
     runs.set(id, run)
     child.on('message', ({ event, value }) => {
+      if (event === 'finemchiGroups' && miniAppUrl && Array.isArray(value)) {
+        run.groupNames = new Map(value.filter(entry => Array.isArray(entry) && isChatId(entry[0]) && typeof entry[1] === 'string'))
+        return
+      }
+      if (miniAppUrl && event === 'finemchiAck') {
+        run.requests.get(value?.requestId)?.(value.ok ? undefined : problem(409, value.error || 'Cette demande a expiré.'))
+        return
+      }
+      if (miniAppUrl && event === 'finemchiQuestion') { run.question = value?.id ? value : null; return }
+      if (miniAppUrl && event === 'finemchiCanAddGroup') { run.canAddGroup = value === true; return }
+      if (miniAppUrl && event === 'finemchiNotice') { run.notice = typeof value === 'string' ? value : ''; return }
+      if (miniAppUrl && event === 'selectionCancelled') {
+        run.selectionCancelled = true
+        run.notice = 'Sélection annulée. L’écoute n’a pas démarré.'
+        return
+      }
+      if (miniAppUrl && event === 'finemchiPairingCode') { run.pairingCode = typeof value === 'string' ? value : ''; return }
       if (event === 'diagnostic') {
         log(value)
         return
       }
       record(run, event, value)
-      if (profileTest) return
+      if (profileTest && event !== 'intervention') return
       if (event === 'groupsChanged') void serialize(id, () => saveRun(id, run)).catch(() => {})
       if (event === 'intervention') {
         run.intervention = true
@@ -286,7 +342,7 @@ export function createAdmin({ onLifecycle = () => {}, forkWorker = fork, telegra
       if (event === 'intervention') lifecycle(id, run, 'intervention')
       if (event === 'sessionEndNotified') run.endNotified = true
       if (['connecting', 'pairing', 'codeSent', 'telegramLink', 'telegramReady', 'startupNoticeFailed', 'listening', 'historyGap', 'submissionUncertain',
-        'reconnecting', 'occupied', 'setup'].includes(event)) log(events[event])
+        'reconnecting', 'occupied', 'setup'].includes(event)) log(eventLabel(run, event))
       if (event === 'whatsAppFailure') {
         log(whatsAppFailures.get(value) ?? events.whatsAppFailure)
         if (value === 'startupIncomplete') run.issue = ''
@@ -297,16 +353,30 @@ export function createAdmin({ onLifecycle = () => {}, forkWorker = fork, telegra
       log('Échec du lancement du processus.')
       record(run, 'failed')
     })
+    const clearInteraction = () => {
+      run.question = null
+      run.pairingCode = ''
+      run.canAddGroup = false
+      for (const finish of run.requests.values()) finish(problem(409, 'La session est terminée.'))
+    }
+    child.once('disconnect', clearInteraction)
     child.once('close', (code, signal) => {
+      clearInteraction()
       void serialize(id, async () => {
         log('Processus terminé · ' + (signal ?? 'code ' + code))
         run.child = null
-        const stopped = run.stopping
+        const stopped = run.stopping || run.selectionCancelled
         if (profileTest) {
           if (!['validated', 'correction', 'cancelled', 'email_failed', 'uncertain', 'failed'].includes(run.profileTestStatus)) {
             record(run, 'profileTest', stopped ? 'cancelled' : 'failed')
           }
+          if (['validated', 'correction', 'cancelled'].includes(run.profileTestStatus)) run.notice = ''
           return
+        }
+        if (run.selectionCancelled) {
+          const state = await readDashboardState(directory(id))
+          await writeDashboardState(directory(id), { ...state, intended:false })
+          lifecycle(id, run, 'stopped')
         }
         if (stopped) record(run, 'stopped')
         if (!stopped && !closing) {
@@ -321,7 +391,7 @@ export function createAdmin({ onLifecycle = () => {}, forkWorker = fork, telegra
             lifecycle(id, run, 'intervention')
           }
         }
-        if (closing || run.endNotified || run.retrying) return
+        if (run.app || closing || run.endNotified || run.retrying) return
         const profile = id === '@main' ? 'Compte principal' : id
         const notice = sharedTelegram(process.cwd(), id).then(async bot => {
           if (!bot) return
@@ -353,6 +423,7 @@ export function createAdmin({ onLifecycle = () => {}, forkWorker = fork, telegra
       lifecycle(id, run, 'stopped')
     }
     run.stopping = true
+    run.notice = ''
     cancelRetry(run)
     record(run, run.child ? 'stopping' : 'stopped')
     if (run.child?.connected) run.child.send('stop', () => {})
@@ -380,24 +451,22 @@ export function createAdmin({ onLifecycle = () => {}, forkWorker = fork, telegra
     }))
   }
 
-  async function startTest(id) {
-    return serialize(id, async () => {
-      const config = await readProfileTestConfig(directory(id)).catch(() => undefined)
-      if (!config) throw problem(400, 'Configure le groupe, l’invitation et le formulaire d’essai dans le tableau de bord.')
-      if ((await profileGroups(id)).includes(config.groupId)) {
-        throw problem(400, 'Retire le groupe d’essai des discussions en écoute.')
-      }
-      await readProfileTestEmail(process.cwd()).catch(() => { throw problem(400, emailTestInstructions) })
-      if (!await telegramForProfile(process.cwd(), id).catch(() => null)) throw problem(400, tokenInstructions)
-      if (!await start(id, 'simulation', undefined, config)) {
-        throw problem(409, 'Arrête l’écoute du compte avant de lancer un essai.')
-      }
-    })
+  async function startTest(id, fromMiniApp = false) {
+    const config = await readProfileTestConfig(directory(id)).catch(() => undefined)
+    if (!config) throw problem(400, 'Configure le groupe, l’invitation et le formulaire d’essai dans le tableau de bord.')
+    if ((await profileGroups(id)).includes(config.groupId)) {
+      throw problem(400, 'Retire le groupe d’essai des discussions en écoute.')
+    }
+    await readProfileTestEmail(process.cwd()).catch(() => { throw problem(400, emailTestInstructions) })
+    if (!await telegramForProfile(process.cwd(), id).catch(() => null)) throw problem(400, tokenInstructions)
+    if (!await start(id, 'simulation', undefined, config, undefined, fromMiniApp)) {
+      throw problem(409, 'Arrête l’écoute du compte avant de lancer un essai.')
+    }
   }
 
   function savedRun(id, state) {
     if (!runs.has(id)) {
-      runs.set(id, { history:[], waits:0, group:state.groupId, groupIds:state.groupIds, mode:state.mode === 'real' ? 'Envoi réel' : 'Simulation',
+      runs.set(id, { app:Boolean(miniAppUrl), history:[], waits:0, group:state.groupId, groupIds:state.groupIds, mode:deliveryLabel(state.mode, miniAppUrl),
         filling:fillingLabel(state.filling), period:state.period, startedAt:state.startedAt })
     }
     return runs.get(id)
@@ -470,6 +539,103 @@ export function createAdmin({ onLifecycle = () => {}, forkWorker = fork, telegra
     }
   }
 
+  async function loadStudent(id) {
+    const filename = join(directory(id), 'profile.json')
+    const raw = await readFile(filename, 'utf8')
+    return { filename, profile:validate(JSON.parse(raw), { requireGroup:false }),
+      revision:createHash('sha256').update(raw).digest('hex') }
+  }
+
+  const miniApp = (miniAppUrl || automaticTunnel) && createFinemchiServer({
+    botForApp:() => telegramForProfile(process.cwd()),
+    parameters,
+    accessProfile:(id, chatId, data) => serialize(id, async () => {
+      if (closing || deleting.has(id) || !(await ids()).includes(id)) throw problem(404, 'Profil introuvable dans le tableau de bord.')
+      if (data) {
+        const run = runs.get(id)
+        const question = run?.question
+        if (data.action === 'start') {
+          if (!['manual', 'auto'].includes(data.filling)) throw problem(400, 'Choisis un mode de remplissage.')
+          await loadStudent(id)
+          if (!await start(id, 'prefill', undefined, undefined, data.filling, true)) throw problem(409, 'Le profil est déjà occupé.')
+        } else if (data.action === 'start-test') {
+          await startTest(id, true)
+        } else if (data.action === 'answer') {
+          if (!question || question.id !== data.id || ['profile', 'destinations'].includes(question.type)) {
+            throw problem(409, 'Cette question a changé. Actualise Finemchi.')
+          }
+          if (typeof data.answer !== 'string' || !data.answer.trim()) throw problem(400, 'Saisis une réponse.')
+          await sendToFinemchiWorker(run, { action:'finemchiAnswer', id:question.id, answer:data.answer })
+        } else if (data.action === 'add-group') {
+          if (!run?.canAddGroup || question) throw problem(409, 'Termine l’étape en cours avant d’ajouter un groupe.')
+          await sendToFinemchiWorker(run, { action:'finemchiAddGroup' })
+        } else if (data.action === 'stop') {
+          if (!await stop(id)) throw problem(409, 'Ce profil est déjà arrêté ou ouvert ailleurs.')
+        } else {
+          if (!['profile', 'destinations', 'remove-group'].includes(data.action)) throw problem(400, 'Action inconnue.')
+          // Pendant cette étape le worker détient le verrou du compte et attend la sauvegarde avant de relire la fiche.
+          const waitingForSave = question && question.type === data.action && question.id === data.id && !run.stopping
+          if (!waitingForSave && (data.id !== undefined || run?.child || run?.retrying)) {
+            throw problem(409, 'La fiche a changé ou l’écoute est en cours. Actualise Finemchi.')
+          }
+          const release = !waitingForSave && await lockAccount(directory(id)).catch(error => {
+            if (error.cause?.code === 'EADDRINUSE') throw problem(409, 'Ferme la fiche ou le profil ouvert ailleurs, puis réessaie.')
+            throw error
+          })
+          try {
+            const { filename, profile, revision } = await loadStudent(id)
+            if (revision !== data.revision) throw problem(409, 'La fiche a changé. Actualise Finemchi avant de réessayer.')
+            if (data.action === 'profile') {
+              try { updateStudentProfile(profile, data.values) }
+              catch (error) { throw problem(400, error.message) }
+            } else if (data.action === 'destinations') {
+              const { countries, zones } = data
+              if (![countries, zones].every(values => Array.isArray(values) && new Set(values).size === values.length) || zones.includes('Europe')) {
+                throw problem(400, 'Vérifie le classement des pays et des zones.')
+              }
+              const destination = { countries, continents:zones, confirmed:true }
+              try { validateDestination(destination) }
+              catch (error) { throw problem(400, error.message) }
+              profile.destination = destination
+            } else {
+              const groups = normalizeGroupIds(profile)
+              if (!Number.isInteger(data.index) || !groups[data.index]) throw problem(400, 'Discussion introuvable.')
+              groups.splice(data.index, 1)
+              profile.groupId = groups[0] ?? ''
+              profile.groupIds = groups
+            }
+            if (waitingForSave && run.question !== question) throw problem(409, 'Cette étape est terminée.')
+            await saveProfile(filename, validate(profile, { requireGroup:false }))
+            if (waitingForSave) await sendToFinemchiWorker(run, { action:'finemchiAnswer', id:question.id, answer:'saved' })
+          } finally { if (release) await release() }
+        }
+      }
+      const account = await snapshot(id)
+      const { profile, revision } = await loadStudent(id)
+      const run = runs.get(id)
+      const active = Boolean(account?.active)
+      const interactive = Boolean(run?.child?.connected && !account?.stopping)
+      const editable = !active && !account?.external
+      const connection = active && !account.stopping && !account.retry && run.connection === events.listening
+      const groupIds = normalizeGroupIds(profile)
+      const groups = groupIds.map((groupId, index) => run?.groupNames?.get(groupId) || 'Discussion ' + (index + 1))
+      const saved = await readDashboardState(directory(id))
+      return {
+        revision, profile:studentProfile(profile), editable, active, external:Boolean(account?.external), stopping:Boolean(account?.stopping),
+        listening:connection, groupCount:connection ? run.groupIds?.length ?? 0 : 0, groups,
+        status:connection ? 'Écoute active' : account?.connection === events.listening ? account.state : account?.state ?? 'Arrêté',
+        filling:run?.filling === fillingLabel('manual') ? 'manual' : run?.filling === fillingLabel('auto') ? 'auto' : saved.filling,
+        delivery:active ? run.mode : '', question:interactive ? run.question ?? null : null,
+        pairingCode:interactive ? run.pairingCode ?? '' : '', canAddGroup:interactive && Boolean(run.canAddGroup) && !run.question,
+        notice:account?.issue && account.issue !== events.formError ? account.issue : run?.notice || account?.issue || '',
+        testConfigured:Boolean(account?.testConfigured), testing:Boolean(account?.testing),
+        countries:profile.destination?.draft ?? profile.destination?.countries ?? [],
+        zones:profile.destination?.continentDraft ?? profile.destination?.continents ?? [],
+        prefilledForm:await readFinemchiPrefill(directory(id), chatId)
+      }
+    })
+  })
+
   const server = createServer(async (req, res) => {
     function reply(code, data, type = 'application/json') {
       res.writeHead(code, { 'Content-Type': type + '; charset=utf-8', 'Cache-Control': 'no-store',
@@ -508,11 +674,11 @@ export function createAdmin({ onLifecycle = () => {}, forkWorker = fork, telegra
         await serialize(id, () => deleteAccount(id))
         return reply(200, true)
       }
-      if (action === 'test') await startTest(id)
+      if (action === 'test') await serialize(id, () => startTest(id))
       else if (action === 'test-config') await configureTest(id, data)
       else if (action === 'start') {
-        const { mode = 'simulation' } = data
-        if (!['simulation', 'real'].includes(mode)) return reply(400, 'Mode de lancement invalide.')
+        const { mode = 'prefill' } = data
+        if (!['prefill', 'simulation', 'real'].includes(mode)) return reply(400, 'Mode de lancement invalide.')
         let bot
         try { bot = await telegramForProfile(process.cwd(), id) } catch { return reply(400, tokenInstructions) }
         if (!bot) return reply(400, tokenInstructions)
@@ -526,7 +692,7 @@ export function createAdmin({ onLifecycle = () => {}, forkWorker = fork, telegra
             ['Automatique (IA)', 'Manuel'].includes(run.filling)
           const intended = data.enabled && (state.intended || (ready && (run.mode !== 'Envoi réel' || data.allowReal)))
           await writeDashboardState(directory(id), { ...state, enabled:data.enabled, allowReal:data.allowReal,
-            ...(ready && { mode:run.mode === 'Envoi réel' ? 'real' : 'simulation',
+            ...(ready && { mode:deliveryMode(run.mode),
               filling:run.filling === 'Manuel' ? 'manual' : 'auto', groupId:run.group, groupIds:run.groupIds ?? [run.group],
               period:run.period, startedAt:run.startedAt }), intended:Boolean(intended) })
           if (!data.enabled && run?.retrying) cancelRetry(run)
@@ -546,10 +712,10 @@ export function createAdmin({ onLifecycle = () => {}, forkWorker = fork, telegra
         if (!(await ids()).includes(id)) {
           return 'Associe d’abord ton profil à cette discussion depuis le tableau de bord.'
         }
-        if (!(await serialize(id, () => start(id, 'simulation')))) return 'Le bot est déjà démarré pour ce profil.'
+        if (!(await serialize(id, () => start(id, 'prefill')))) return 'Le bot est déjà démarré pour ce profil.'
       }, async id => {
         if (!(await ids()).includes(id)) return 'Associe d’abord ton profil depuis le tableau de bord.'
-        try { await startTest(id) }
+        try { await serialize(id, () => startTest(id)) }
         catch (error) { if (error.status) return error.message; throw error }
       }, async (id, chatId) => {
         if (!(await ids()).includes(id)) return 'Associe d’abord ton profil depuis le tableau de bord.'
@@ -573,7 +739,7 @@ export function createAdmin({ onLifecycle = () => {}, forkWorker = fork, telegra
           if (deadline.aborted) return 'La fiche a expiré. Les réponses déjà enregistrées sont conservées. Envoie /profil pour continuer.'
           throw error
         } finally { await release() }
-      })
+      }, miniAppUrl)
       const supervisor = listenForMasterCommands(bot, commandListener.signal, async () => {
         const states = await Promise.all((await ids()).map(async id => {
           const account = await snapshot(id).catch(() => ({ id, state:'État temporairement indisponible' }))
@@ -618,11 +784,12 @@ export function createAdmin({ onLifecycle = () => {}, forkWorker = fork, telegra
     commands = acceptCommands()
     startup = resumeSaved().catch(() => { if (!closing) console.error('Impossible de charger les reprises enregistrées.') })
   })
-  return { server, close() {
+  return { server, miniApp, activateMiniApp(url) { miniAppUrl = finemchiUrl(url) }, close() {
     closed ??= (async () => {
       closing = true
       commandListener.abort()
       const stopped = [commands, startup, new Promise(resolve => server.close(resolve))]
+      if (miniApp) stopped.push(new Promise(resolve => miniApp.close(resolve)))
       for (const [id, run] of runs) {
         stopped.push(run.finished, serialize(id, () => stop(id, { clearIntent:false })))
       }
@@ -635,24 +802,67 @@ export function createAdmin({ onLifecycle = () => {}, forkWorker = fork, telegra
   } }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const args = process.argv.slice(2)
-  if (args.length) {
-    try {
-      const { runBot } = await import('./bot.js')
-      await runBot(args)
-    } catch (error) {
+export async function runDashboard(telegramOnly, dashboardPort = 4317, miniAppPort = 4318) {
+  const configuredUrl = telegramOnly ? undefined : finemchiUrl(process.env.FINEMCHI_URL)
+  const miniAppUrl = configuredUrl && !new URL(configuredUrl).hostname.endsWith('.trycloudflare.com') ? configuredUrl : undefined
+  const automaticTunnel = !telegramOnly && !miniAppUrl
+  const admin = createAdmin({ miniAppUrl, automaticTunnel })
+  const shutdown = new AbortController()
+  const stop = () => { shutdown.abort(); return admin.close() }
+  function tunnelFailed(error) {
+    console.error(error.message)
+    process.exitCode = 1
+    void stop()
+  }
+  process.once('SIGINT', stop)
+  process.once('SIGTERM', stop)
+  async function listen(server, port) {
+    shutdown.signal.throwIfAborted()
+    server.listen(port, '127.0.0.1')
+    try { await once(server, 'listening') }
+    catch (error) {
+      if (error.code !== 'EADDRINUSE') throw error
+      throw Error('Port ' + port + ' occupé. Ferme le dashboard déjà ouvert, puis relance npm.cmd start.')
+    }
+  }
+  try {
+    if (admin.miniApp) {
+      await listen(admin.miniApp, miniAppPort)
+      const origin = 'http://127.0.0.1:' + admin.miniApp.address().port
+      const address = miniAppUrl || await startFinemchiTunnel(origin, shutdown.signal, tunnelFailed)
+      admin.activateMiniApp(address)
+      console.log('Mini App Finemchi · ' + address)
+    }
+    await listen(admin.server, dashboardPort)
+    console.log('Dashboard administrateur · http://127.0.0.1:' + admin.server.address().port)
+    return { ...admin, close:stop }
+  } catch (error) {
+    if (!shutdown.signal.aborted) {
       console.error(error.message)
       process.exitCode = 1
     }
-  } else {
-    const admin = createAdmin()
-    admin.server.on('error', error => {
-      console.error(error.code === 'EADDRINUSE' ? 'Port 4317 occupé. Vérifie si le dashboard est déjà ouvert.' : error.message)
-      process.exitCode = 1
-    })
-    admin.server.listen(4317, '127.0.0.1', () => console.log('Dashboard administrateur · http://127.0.0.1:4317'))
-    process.once('SIGINT', admin.close)
-    process.once('SIGTERM', admin.close)
+    await stop()
+  } finally {
+    const removeHandlers = () => {
+      process.removeListener('SIGINT', stop)
+      process.removeListener('SIGTERM', stop)
+    }
+    if (admin.server.listening) admin.server.once('close', removeHandlers)
+    else removeHandlers()
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const args = process.argv.slice(2)
+  try {
+    if (!args.length || args.length === 1 && args[0] === '--telegram-only') {
+      await runDashboard(args[0] === '--telegram-only')
+    } else {
+      const { runBot } = await import('./bot.js')
+      await runBot(args)
+    }
+  } catch (error) {
+    console.error(error.message)
+    process.exitCode = 1
   }
 }

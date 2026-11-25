@@ -1,8 +1,10 @@
 import { runBot } from './bot.js'
+import { createFinemchiBridge } from './finemchi-worker.js'
 
 const shutdown = new AbortController()
 const stop = () => shutdown.abort()
-process.on('message', message => { if (message === 'stop') stop() })
+const bridge = createFinemchiBridge(report)
+process.on('message', message => { if (message === 'stop') stop(); else bridge.receive(message) })
 process.once('disconnect', stop)
 shutdown.signal.addEventListener('abort', () => {
   setTimeout(() => process.exit(1), 15000).unref()
@@ -17,7 +19,7 @@ try {
   const dashboard = process.env.BOT_DASHBOARD_RUN
   delete process.env.BOT_DASHBOARD_RUN
   await runBot(process.argv.slice(2), {
-    signal: shutdown.signal, report, showTelegramLink: url => report('telegramLink', url),
+    signal: shutdown.signal, report, bridge, showTelegramLink: url => report('telegramLink', url),
     dashboard: dashboard ? JSON.parse(dashboard) : undefined,
     showWhatsApp: process.platform === 'win32' && process.env.WHATSAPP_HEADLESS !== '1'
   })

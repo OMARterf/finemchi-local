@@ -1,6 +1,7 @@
 import { readFile, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { decide } from './decisions.js'
 import { formId } from './messages.js'
 import { normalize } from './profile.js'
@@ -224,7 +225,7 @@ export async function fill(page, profile, ask, deepseek, capture) {
       await applyAnswer(page, item, question, answers[index])
       continue
     }
-    let prompt = email ? { ...question, label: 'Adresse e-mail', required: emailRequired } : question
+    let prompt = email ? { ...question, type:'email', label: 'Adresse e-mail', required: emailRequired } : question
     do {
       let answer = await ask(prompt, before.title || 'Formulaire Google')
       while (email && (answer === null ? emailRequired : !isEmailAddress(answer))) {
@@ -266,6 +267,16 @@ export async function prefilledUrl(page) {
     url.search = ''
     url.hash = ''
     url.searchParams.set('usp', 'pp_url')
+    function entryKey(element) {
+      const raw = element.getAttribute('data-params')
+      if (!raw) return
+      try {
+        const data = JSON.parse(raw.startsWith('%.@.') ? '[' + raw.slice(4) : raw)
+        const entries = data?.[0]?.[4]
+        if (entries?.length === 1 && Number.isSafeInteger(entries[0]?.[0])) return 'entry.' + entries[0][0]
+      } catch {}
+    }
+
     for (const item of form.querySelectorAll('[role=listitem]')) {
       const text = item.querySelector(textSelector)
       const values = text ? (text.value ? [text.value] : []) :
@@ -274,22 +285,28 @@ export async function prefilledUrl(page) {
       if (!values.length) continue
       const names = [...item.querySelectorAll('[name]')].map(input => input.name)
       let key = names.map(name => /^(entry\.\d+)(?:_sentinel)?$/.exec(name)?.[1]).find(Boolean)
-      if (!key && text?.name === 'emailAddress') key = 'emailAddress'
       if (!key) {
-        const raw = item.getAttribute('data-params')
-        try {
-          const data = JSON.parse(raw?.startsWith('%.@.') ? '[' + raw.slice(4) : raw)
-          const entries = data?.[0]?.[4]
-          if (entries?.length === 1 && Number.isSafeInteger(entries[0][0])) key = 'entry.' + entries[0][0]
-        } catch {}
+        // Google peut mettre les métadonnées sur le contrôle sous le bloc de la question.
+        const keys = new Set([item, ...item.querySelectorAll('[data-params]')].map(entryKey).filter(Boolean))
+        if (keys.size === 1) [key] = keys
+        if (keys.size === 0 && (text?.name === 'emailAddress' || text?.matches('input[type=email][autocomplete=email]'))) {
+          key = 'emailAddress'
+        }
       }
-      if (!key || values.some(value => typeof value !== 'string')) return { error:true }
+      if (!key || url.searchParams.has(key) || values.some(value => typeof value !== 'string')) {
+        const label = item.querySelector('[role=heading], legend')?.innerText ?? text?.getAttribute('aria-label') ?? ''
+        return { error:true, label:label.replace(/\s*\*\s*$/, '').trim() }
+      }
       for (const value of values) url.searchParams.append(key, value)
     }
     return { url:url.href }
   }, formSelector, textSelector)
-  if (result.error || formId(result.url) !== formId(page.url())) {
-    throw new FormError('Impossible de créer un lien prérempli fiable pour ces champs. Aucune réponse n’a été envoyée.')
+  if (result.error) {
+    const field = result.label ? ' pour le champ « ' + result.label + ' »' : ' pour un champ du formulaire'
+    throw new FormError('Impossible de créer un lien prérempli fiable' + field + '. Aucune réponse n’a été envoyée.')
+  }
+  if (formId(result.url) !== formId(page.url())) {
+    throw new FormError('L’adresse du lien prérempli ne correspond pas au formulaire ouvert. Aucune réponse n’a été envoyée.')
   }
   return result.url
 }
@@ -322,16 +339,30 @@ export async function processForm(page, url, profile, { submit, directory, ask, 
     signal?.throwIfAborted()
     const link = await prefilledUrl(page)
     const expected = await page.evaluate(readForm, formSelector, textSelector)
-    await page.goto(link, { waitUntil:'domcontentloaded', timeout:20000 })
-    const reopened = await page.evaluate(readForm, formSelector, textSelector)
-    if (reopened.error || formId(page.url()) !== id ||
-        !answersMatch(expected, reopened, expected.questions.map(question => question.selected[0] ?? null))) {
+    const answers = expected.questions.map(question => question.selected[0] ?? null)
+    await page.goto(link, { waitUntil:'domcontentloaded', timeout:20000 }).catch(() => {
+      throw new FormError('Impossible de rouvrir le lien prérempli dans Chrome. Aucune réponse n’a été envoyée.')
+    })
+    // Google applique certaines réponses après le premier chargement du document.
+    const deadline = Date.now() + 5000
+    let verified = false
+    while (formId(page.url()) === id) {
+      signal?.throwIfAborted()
+      const reopened = await page.evaluate(readForm, formSelector, textSelector)
+      if (!reopened.error && answersMatch(expected, reopened, answers)) {
+        verified = true
+        break
+      }
+      if (Date.now() >= deadline) break
+      await delay(100, undefined, { signal })
+    }
+    if (!verified) {
       throw new FormError('Le lien prérempli ne restitue pas toutes les réponses. Aucun lien n’a été transmis et aucune réponse n’a été envoyée.')
     }
     signal?.throwIfAborted()
-    await deliverPrefill(link)
+    const deliveryNotice = await deliverPrefill(link)
     report('prefilled')
-    return 'Lien prérempli transmis sur Telegram. Envoi manuel à effectuer dans ton navigateur. Le bot ne peut pas confirmer cet envoi.'
+    return deliveryNotice ?? 'Lien prérempli transmis sur Telegram. Envoi manuel à effectuer dans ton navigateur. Le bot ne peut pas confirmer cet envoi.'
   }
   if (!submit) {
     report('simulated')

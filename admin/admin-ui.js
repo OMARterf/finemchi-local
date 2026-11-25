@@ -150,6 +150,13 @@ function showDetail(account) {
 
 function render() {
   el('add').disabled = !live
+  const channel = el('student-channel')
+  channel.hidden = !live || !accounts.length
+  channel.textContent = accounts.length && accounts[0].miniAppEnabled === undefined
+    ? 'La mise à jour de Finemchi est prête. Relance le dashboard dans son terminal pour l’activer.'
+    : accounts[0]?.miniAppEnabled
+    ? 'Finemchi activée · Démarrer invite l’étudiant à ouvrir l’application dans Telegram.'
+    : 'Parcours par messages Telegram. Pour activer Finemchi, définis FINEMCHI_URL puis relance le dashboard.'
   el('total').textContent = accounts.length
   el('running').textContent = accounts.filter(a => a.active || a.external).length
   el('attention').textContent = accounts.filter(a => a.issue && !a.external).length
@@ -166,7 +173,7 @@ function render() {
       }
       row.cells[0].append(name)
       row.cells[1].className = 'group'
-      const mode = selectMode('Envoi · ' + account.name, [['simulation','Simulation'],['real','Envoi réel']])
+      const mode = selectMode('Envoi · ' + account.name, [['prefill','Lien prérempli'],['simulation','Simulation'],['real','Envoi réel']])
       mode.onchange = render
       row.cells[2].append(mode, node('span', '', 'Externe'))
       row.cells[4].append(node('span', 'state', ''), invitationControls(account.name))
@@ -196,8 +203,8 @@ function render() {
     const mode = row.cells[2].firstChild
     row.cells[3].textContent = account.filling || '—'
     if (account.active && !account.testing) {
-      mode.value = account.mode === 'Envoi réel' ? 'real' : 'simulation'
-    } else if (row.dataset.active === 'true') mode.value = 'simulation'
+      mode.value = account.mode === 'Envoi réel' ? 'real' : account.mode.startsWith('Lien prérempli') ? 'prefill' : 'simulation'
+    } else if (row.dataset.active === 'true') mode.value = 'prefill'
     row.dataset.active = String(account.active)
     mode.hidden = account.external || account.testing
     mode.nextSibling.hidden = !account.external && !account.testing

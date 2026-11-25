@@ -1,0 +1,40 @@
+{
+  "name": "finemchi-local",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Application Windows locale pour surveiller des discussions et préparer des formulaires",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test",
+    "pack": "electron-builder --win portable"
+  },
+  "dependencies": {
+    "archiver-utils": "5.0.2",
+    "puppeteer": "24.38.0",
+    "whatsapp-web.js": "1.34.8"
+  },
+  "devDependencies": {
+    "electron": "45.4.1",
+    "electron-builder": "25.1.8"
+  },
+  "build": {
+    "appId": "ma.finemchi.local",
+    "productName": "Finemchi Local",
+    "artifactName": "Finemchi-Local-${version}-${arch}.${ext}",
+    "directories": { "output": "dist" },
+    "files": [
+      "*.js",
+      "*.cjs",
+      "renderer/**/*",
+      "package.json",
+      "!test/**/*",
+      "!dist/**/*",
+      "!data/**/*"
+    ],
+    "asar": true,
+    "asarUnpack": ["node_modules/whatsapp-web.js/**/*"],
+    "win": { "signAndEditExecutable": false, "target": [{ "target": "portable", "arch": ["x64"] }] }
+  }
+}

@@ -270,7 +270,7 @@ export async function askWhatsAppNumber(userLabel, ask, signal) {
     button: 'Connecter WhatsApp', options: [], required: true, selected: []
   }, title, signal)
   const question = {
-    label: 'Quel numéro utilises-tu sur WhatsApp ?',
+    type:'tel', label: 'Quel numéro utilises-tu sur WhatsApp ?',
     replyHint: 'Réponds à ce message avec l’indicatif du pays et ton numéro, par exemple +212 6 XX XX XX XX.',
     options: [], required: true, selected: []
   }
@@ -290,10 +290,14 @@ function internationalNumber(answer) {
   return /^[1-9]\d{6,14}$/.test(digits) ? digits : null
 }
 
-export async function sendWhatsAppCode(code, userLabel, notify, signal) {
+export function validateWhatsAppCode(code) {
   if (!/^[A-Z0-9]{4}-?[A-Z0-9]{4}$/i.test(code)) {
     throw new WhatsAppError('Le code fourni par WhatsApp Web est invalide. Relance le compte pour obtenir un nouveau code.')
   }
+}
+
+export async function sendWhatsAppCode(code, userLabel, notify, signal) {
+  validateWhatsAppCode(code)
   await notify([
     'Code de liaison WhatsApp · ' + userLabel,
     code,
@@ -327,7 +331,7 @@ export async function askGroupInTerminal({ label, options }, _title, signal) {
   }
 }
 
-export async function selectWhatsAppChat(session, savedId, ask, signal, { byName = false, groupsOnly = false } = {}) {
+export async function selectWhatsAppChat(session, savedId, ask, signal, { byName = false, groupsOnly = false, finemchi = false } = {}) {
   const allowed = groupsOnly ? isGroupId : isChatId
   if (allowed(savedId)) {
     const saved = await session.getChatById(savedId).catch(() => null)
@@ -335,7 +339,7 @@ export async function selectWhatsAppChat(session, savedId, ask, signal, { byName
   }
   const title = groupsOnly ? 'Groupe à ajouter à l’écoute WhatsApp' : 'Discussion à surveiller sur WhatsApp'
   const question = { options: [], required: true, selected: [] }
-  const query = byName ? await ask({ ...question,
+  const query = byName && !finemchi ? await ask({ ...question,
     label: groupsOnly ? 'Quel groupe veux-tu ajouter ?' : 'Dans quelle discussion le bot doit-il chercher les formulaires ?',
     replyHint: groupsOnly ? 'Réponds à ce message avec le nom du groupe WhatsApp.' : 'Réponds à ce message avec le nom d’un groupe ou d’une conversation privée.'
   }, title, signal) : ''
@@ -353,7 +357,7 @@ export async function selectWhatsAppChat(session, savedId, ask, signal, { byName
     return kind + ' · ' + name + suffix
   })
   let label = 'Choisis la discussion où le bot cherchera les formulaires.'
-  if (byName) {
+  if (byName && !finemchi) {
     const key = normalize(query)
     const exact = chats.filter((_, i) => key ? keys[i] === key : names[i] === query.trim())
     const matches = exact.length || !key ? exact : chats.filter((_, i) => keys[i].includes(key))
@@ -367,7 +371,9 @@ export async function selectWhatsAppChat(session, savedId, ask, signal, { byName
         'Je n’ai trouvé aucune discussion avec ce nom. Choisis-en une dans la liste.'
     }
   }
-  const index = await ask({ ...question, label, options: labels, returnIndex: true }, title, signal)
+  const index = await ask({ ...question, label:finemchi && groupsOnly ? 'Choisis le groupe à ajouter.' : label,
+    options: labels, returnIndex: true, ...(finemchi && { type:'whatsapp-chat' }) }, title, signal)
+  if (index === null && finemchi) return null
   return chats[index]
 }
 

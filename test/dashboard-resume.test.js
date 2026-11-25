@@ -29,7 +29,7 @@ test('le dashboard reprend seulement une intention validée et l’arrêt manuel
   const userDirectory = join(directory, 'users', 'alice')
   await mkdir(userDirectory, { recursive:true })
   await writeFile(join(userDirectory, 'profile.json'), JSON.stringify({ groupId:'123@g.us', fields:[{ labels:['Nom'], value:'Test' }] }))
-  const state = { enabled:true, intended:true, allowReal:false, mode:'simulation', filling:'manual', groupId:'456@lid',
+  const state = { enabled:true, intended:true, allowReal:false, mode:'prefill', filling:'manual', groupId:'456@lid',
     period:'saved-period', startedAt:12345 }
   await writeDashboardState(userDirectory, state)
   const launched = []
@@ -43,10 +43,10 @@ test('le dashboard reprend seulement une intention validée et l’arrêt manuel
   try {
     for (let i = 0; i < 50 && launched.length === 0; i++) await new Promise(resolve => setTimeout(resolve, 20))
     assert.equal(launched.length, 1)
-    assert.deepEqual(launched[0].args, ['--remote', '--manual', '--user', 'alice'])
+    assert.deepEqual(launched[0].args, ['--remote', '--manual', '--user', 'alice', '--prefill'])
     assert.deepEqual(launched[0].dashboard, { period:'saved-period', startedAt:12345, resume:true, groupId:'456@lid', groupIds:['456@lid'] })
     const account = (await (await fetch(base + '/api/accounts')).json()).find(item => item.id === 'alice')
-    assert.equal(account.mode, 'Simulation')
+    assert.equal(account.mode, 'Lien prérempli sur Telegram')
     assert.equal(account.filling, 'Manuel')
 
     launched[0].emit('close', 1, null)
@@ -97,8 +97,12 @@ test('le dashboard reprend seulement une intention validée et l’arrêt manuel
     await new Promise(resolve => setTimeout(resolve, 100))
     assert.equal(unauthorized.length, 0)
     const base = 'http://127.0.0.1:' + third.server.address().port
-    const account = (await (await fetch(base + '/api/accounts')).json())
-      .find(item => item.id === 'alice')
+    let account
+    for (let i = 0; i < 100; i++) {
+      account = (await (await fetch(base + '/api/accounts')).json()).find(item => item.id === 'alice')
+      if (account.issue) break
+      await new Promise(resolve => setTimeout(resolve, 20))
+    }
     assert.match(account.issue, /autorisée à nouveau/)
     const manual = await fetch(base + '/api/accounts/alice/start', { method:'POST',
       headers:{ Origin:base, 'X-Admin-Action':'1' }, body:JSON.stringify({ mode:'simulation' }) })

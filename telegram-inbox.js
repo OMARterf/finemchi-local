@@ -79,7 +79,7 @@ export async function boundChat(bot, chatId, signal) {
 function route(update) {
   const message = update.message
   if (message?.chat?.type === 'private') {
-    if (message.from?.id === message.chat.id && /^\/(?:connecter|essai|profil)(?:\s|$)/.test(message.text)) return 'commands'
+    if (message.from?.id === message.chat.id && /^\/(?:connecter|essai|profil|finemchi)(?:\s|$)/.test(message.text)) return 'commands'
     if (message.from?.id === message.chat.id && /^\d+$/.test(message.chat.id) && message.text?.trim() === '/ajoutergroupe') {
       return 'groups-' + message.chat.id
     }
@@ -105,7 +105,8 @@ async function distribute(directory, poll, signal) {
     if (!Number.isSafeInteger(update.update_id)) throw Error('Identifiant de mise à jour Telegram invalide.')
     const key = route(update)
     if (!key) continue
-    for (const name of entries.filter(n => n.startsWith(key + '_'))) {
+    const groupCommand = key.startsWith('groups-')
+    for (const name of entries.filter(n => n.startsWith(key + '_') || (groupCommand && n.startsWith('commands_')))) {
       try { await writeJson(join(directory, name, update.update_id + '.json'), update) }
       catch (error) { if (error.code !== 'ENOENT') throw error }
     }

@@ -18,6 +18,7 @@
     </section>
     <section class="board" aria-labelledby="board-title">
       <header><h2 id="board-title">Comptes</h2><button id="add" class="action" disabled>Nouveau compte</button></header>
+      <p id="student-channel" hidden></p>
       <div class="scroll" tabindex="0" aria-label="Liste des comptes">
         <table><thead><tr><th>Compte</th><th>Discussions WhatsApp</th><th>Envoi</th><th>Remplissage</th><th>État</th><th>Dernière activité</th><th>Reprise</th><th>Actions</th></tr></thead><tbody id="rows"></tbody></table>
       </div>
@@ -31,7 +32,7 @@
     <form id="create-form">
       <label>Identifiant du compte<input name="id" required pattern="[a-z0-9][a-z0-9_\-]{0,39}" maxlength="40" placeholder="sara"></label>
       <label>IDs des discussions WhatsApp, séparés par des virgules (facultatif)<input name="groupId" placeholder="123456789@g.us, 987654321@g.us"></label>
-      <small>Tu peux aussi choisir les discussions à écouter dans Telegram au démarrage.</small>
+      <small>L’étudiant peut aussi choisir ses discussions au démarrage.</small>
       <button class="action" type="submit">Créer le compte</button>
       <p id="create-error" role="alert"></p>
     </form>

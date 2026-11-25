@@ -227,7 +227,7 @@ async function pollFixture(replies, opts) {
   return Response.json({ok:true,result:result.map((u, i) => ({ ...u, update_id:offset+i }))})
 }
 
-test('dashboard : comptes isolés, création, liaison et quatre modes de lancement', { timeout: 90000 }, async t => {
+test('dashboard : liens préremplis privés par défaut, isolation et modes de lancement', { timeout: 90000 }, async t => {
   const root = process.cwd()
   const temp = await mkdtemp(join(tmpdir(), 'stages-dashboard-'))
   const admin = createAdmin()
@@ -275,11 +275,12 @@ test('dashboard : comptes isolés, création, liaison et quatre modes de lanceme
             await appendFile('posts.txt', 'POST\\n')
             return request.respond({contentType:'text/html', body:'<div class="vHW8K">Confirmation</div>'})
           }
-          if (!request.url().endsWith('/viewform')) return request.abort()
+          if (!new URL(request.url()).pathname.endsWith('/viewform')) return request.abort()
+          const value = new URL(request.url()).searchParams.get('entry.101') ?? ''
           const label = process.argv.includes('alice') || process.argv.includes('vide') ? 'Créneau préféré' : 'Nom complet'
           return request.respond({contentType:'text/html; charset=utf-8', body:
             '<h1>Essai</h1><form method="post" action="./formResponse"><div role="listitem"><div role="heading">' +
-            label + ' *</div><input required type="text"></div><button>Envoyer</button></form>'})
+            label + ' *</div><input required type="text" name="entry.101" value="' + value.replaceAll('&', '&amp;').replaceAll(String.fromCharCode(34), '&quot;') + '"></div><button>Envoyer</button></form>'})
         } : fn)
         return browser
       }
@@ -304,6 +305,7 @@ test('dashboard : comptes isolés, création, liaison et quatre modes de lanceme
         if (url.endsWith('/answerCallbackQuery')) return Response.json({ok:true,result:true})
         if (!url.endsWith('/sendMessage')) throw Error('Service inattendu')
         const message = JSON.parse(opts.body)
+        if (message.text.startsWith('Formulaire prérempli')) await appendFile('prefills.jsonl', JSON.stringify(message) + '\\n')
         if (message.text.startsWith('Bot démarré')) await appendFile('demarrages.jsonl', JSON.stringify(message) + '\\n')
         const chat = { type:'private', id:Number(message.chat_id) }
         let update
@@ -383,7 +385,7 @@ test('dashboard : comptes isolés, création, liaison et quatre modes de lanceme
     await page.locator('[aria-label="Démarrer · Compte principal"]').click()
     await page.locator('[aria-label="Démarrer · alice"]').click()
     await page.exposeFunction('aliceFormWaiting', () => access('users/alice/question-formulaire.txt').then(() => true, () => false))
-    await page.waitForFunction(() => document.querySelector('#rows').textContent.includes('Simulation terminée') &&
+    await page.waitForFunction(() => document.querySelector('#rows').textContent.includes('Lien prérempli transmis sur Telegram') &&
       document.querySelector('#rows').textContent.includes('Réponse attendue sur Telegram'))
     await page.waitForFunction(() => window.aliceFormWaiting(), { polling:100 })
     const names = await readFile('users/alice/discussions.txt', 'utf8')
@@ -401,7 +403,7 @@ test('dashboard : comptes isolés, création, liaison et quatre modes de lanceme
     await page.click('.name')
     await page.waitForSelector('dialog[open]')
     const log = await page.$eval('#timeline', node => node.textContent)
-    for (const event of ['En écoute', 'Lien de formulaire détecté', 'Formulaire ouvert', 'Simulation terminée']) assert.ok(log.includes(event), event)
+    for (const event of ['En écoute', 'Lien de formulaire détecté', 'Formulaire ouvert', 'Lien prérempli transmis sur Telegram']) assert.ok(log.includes(event), event)
     assert.doesNotMatch(JSON.stringify(await accounts()), /Donnée privée|111:test|222:test|https:\/\/docs.google/)
     await page.click('#close')
     await assert.rejects(access('posts.txt'), { code:'ENOENT' })
@@ -420,7 +422,16 @@ test('dashboard : comptes isolés, création, liaison et quatre modes de lanceme
     }))))
     await rename(join(replies,'form.tmp'), join(replies,'form.json'))
     await page.waitForFunction(() => [...document.querySelectorAll('#rows tr')]
-      .filter(row => row.cells[5].textContent.includes('Simulation terminée')).length === 3)
+      .filter(row => row.cells[5].textContent.includes('Lien prérempli transmis sur Telegram')).length === 3)
+    await page.screenshot({ path:join(tmpdir(), 'whatsapp-dashboard-prefill.png'), fullPage:true })
+    for (const [directory, chatId, answer] of [['.', '333', 'Donnée privée de test Donnée privée de test'], ['users/alice', '444', 'Créneau 444'], ['users/vide', '666', 'Créneau 666']]) {
+      const delivered = JSON.parse((await readFile(join(directory, 'prefills.jsonl'), 'utf8')).trim())
+      assert.equal(delivered.chat_id, chatId)
+      const link = delivered.text.split('\n').at(-1)
+      assert.equal(new URL(link).searchParams.get('entry.101'), answer)
+      assert.equal(delivered.link_preview_options.is_disabled, true)
+    }
+    assert.equal((await readFile('users/alice/.dashboard-state.json', 'utf8')).includes('"mode": "prefill"'), true)
     await page.click('[aria-label="Arrêter · vide"]')
     await page.click('[aria-label="Arrêter · alice"]')
     await page.waitForFunction(() => document.querySelector('#running').textContent === '1')
@@ -475,7 +486,7 @@ test('dashboard : comptes isolés, création, liaison et quatre modes de lanceme
     await page.waitForFunction(() => Array.from(document.querySelectorAll('#rows tr'))
       .some(row => row.cells[0].textContent === 'sara' && row.cells[3].textContent === 'Manuel'))
     assert.deepEqual(JSON.parse(await readFile('users/sara/demarrages.jsonl','utf8')), {
-      chat_id:'555', text:'Bot démarré · sara\n\nMode : Simulation\nRemplissage : Manuel\n\nConnexion à WhatsApp en cours.'
+      chat_id:'555', text:'Bot démarré · sara\n\nMode : Lien prérempli sur Telegram · envoi manuel\nRemplissage : Manuel\n\nConnexion à WhatsApp en cours.'
     })
     assert.equal(JSON.parse(await readFile('users/alice/demarrages.jsonl','utf8')).chat_id, '444')
     const bindings = JSON.parse(await readFile(join(secure,'bot-999/bindings/accounts.json'),'utf8'))

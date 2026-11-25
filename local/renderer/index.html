@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'">
+  <title>Finemchi Local</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand"><span class="brand-icon">f</span><span>finemchi <small>LOCAL</small></span></div>
+      <p class="side-label">ESPACE PERSONNEL</p>
+      <nav aria-label="Navigation principale">
+        <button data-view="home" class="nav active"><span>◫</span> Accueil</button>
+        <button data-view="profile" class="nav"><span>◉</span> Ma fiche</button>
+        <button data-view="chats" class="nav"><span>▤</span> Discussions</button>
+        <button data-view="documents" class="nav"><span>▣</span> Documents PDF</button>
+        <button data-view="questions" class="nav"><span>?</span> Questions <span id="question-count" class="count" hidden>1</span></button>
+      </nav>
+      <div class="sidebar-bottom">
+        <span id="connection-dot" class="dot"></span><span id="connection-label">WhatsApp déconnecté</span>
+        <button id="theme-toggle" class="icon-button" aria-label="Changer le thème" title="Changer le thème">☾</button>
+      </div>
+    </aside>
+    <main>
+      <header class="topbar"><div><p class="eyebrow">APPLICATION LOCALE</p><h1 id="page-title">Tableau de bord</h1></div><span class="privacy">Envoi manuel des formulaires</span></header>
+      <div id="notice" class="notice" hidden role="status"></div>
+      <div id="content"></div>
+    </main>
+  </div>
+  <script src="app.js" defer></script>
+</body>
+</html>

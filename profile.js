@@ -66,9 +66,9 @@ export function validate(profile, { requireGroup = true } = {}) {
   }
   return profile
 }
-const familyName = { labels: ['Nom', 'Nom de famille', 'Last name'], label: 'Nom de famille' }
-const givenName = { labels: ['Prénom', 'First name'] }
-const emailQuestion = { labels: ['Adresse e-mail', 'Email'] }
+const familyName = { key:'lastName', labels: ['Nom', 'Nom de famille', 'Last name'], label: 'Nom de famille' }
+const givenName = { key:'firstName', labels: ['Prénom', 'First name'] }
+const emailQuestion = { key:'email', labels: ['Adresse e-mail', 'Email'] }
 
 function emailValue(field) {
   const value = field?.value ?? field?.ranked?.[0]
@@ -109,11 +109,48 @@ const setupQuestions = [
   familyName,
   givenName,
   emailQuestion,
-  { labels: ['Numéro de téléphone', 'Téléphone', 'N° de téléphone'] },
-  { labels: ['Vous êtes', 'Statut de membre', 'Type de membre'], label: 'Statut de membre', options: ['Nouveau membre', 'Ancien membre'] },
-  { labels: ['Année universitaire', 'Année d’études', 'Année d’étude'], options: ['1A', '2A', '3A', '4A', '5A', '6A', '7A'] },
-  { labels: ['Université', 'Université d’origine'], label: 'Dans quelle université étudies-tu ?\nIndique par exemple FMPR, UM6SS, UIR ou UIASS.' }
+  { key:'phone', labels: ['Numéro de téléphone', 'Téléphone', 'N° de téléphone'] },
+  { key:'status', labels: ['Vous êtes', 'Statut de membre', 'Type de membre'], label: 'Statut de membre', options: ['Nouveau membre', 'Ancien membre'] },
+  { key:'year', labels: ['Année universitaire', 'Année d’études', 'Année d’étude'], options: ['1A', '2A', '3A', '4A', '5A', '6A', '7A'] },
+  { key:'university', labels: ['Université', 'Université d’origine'], label: 'Dans quelle université étudies-tu ?\nIndique par exemple FMPR, UM6SS, UIR ou UIASS.' }
 ]
+
+function setupField(fields, question) {
+  return question === emailQuestion ? emailField(fields) : fieldForLabels(fields, question.labels)
+}
+
+function setSetupAnswer(profile, question, current, value) {
+  const { ranked, ifUnavailable, ...field } = current ?? { labels:question.labels }
+  field.value = value
+  if (question === familyName || question === givenName) field.confirmed = true
+  if (current) profile.fields[profile.fields.indexOf(current)] = field
+  else profile.fields.push(field)
+}
+
+export function studentProfile(profile) {
+  const { family, given, fromExample } = profileNameFields(profile.fields)
+  return Object.fromEntries(setupQuestions.map(question => {
+    const field = setupField(profile.fields, question)
+    const value = question === emailQuestion ? emailValue(field) :
+      fromExample && (field === family || field === given) ? '' : field?.value ?? field?.ranked?.[0]
+    return [question.key, value ?? '']
+  }))
+}
+
+export function updateStudentProfile(profile, values) {
+  const previous = studentProfile(profile)
+  for (const question of setupQuestions) {
+    const { key } = question
+    const value = typeof values?.[key] === 'string' ? values[key].trim() : ''
+    if (!hasText(value) || value.length > 120 ||
+        (question === emailQuestion && !isProfileEmail(value)) ||
+        (question.options && value !== previous[key] && !question.options.includes(value))) {
+      throw Error('Vérifie le champ « ' + question.labels[0] + ' ».')
+    }
+    if (value === previous[key]) continue
+    setSetupAnswer(profile, question, setupField(profile.fields, question), value)
+  }
+}
 
 const countryRanks = [
   'premier', 'deuxième', 'troisième', 'quatrième', 'cinquième',
@@ -131,7 +168,7 @@ function rankingLine(label, values) {
 export async function saveProfile(filename, profile) {
   const temp = filename + '.' + randomUUID() + '.tmp'
   try {
-    await writeFile(temp, JSON.stringify(profile, null, 2) + '\n', { flag: 'wx' })
+    await writeFile(temp, JSON.stringify(profile, null, 2) + '\n', { flag: 'wx', mode:0o600 })
     await rename(temp, filename)
   } finally {
     await unlink(temp).catch(() => {})
@@ -144,7 +181,7 @@ export async function completeProfile(profile, filename, ask, { notify, review =
   async function saveAnswer(setup, editing = false) {
     const { labels, label = labels[0], options = [] } = setup
     const isEmail = setup === emailQuestion
-    const find = fields => isEmail ? emailField(fields) : fieldForLabels(fields, labels)
+    const find = fields => setupField(fields, setup)
     const answered = field => isEmail ? Boolean(emailValue(field)) : Boolean(field && field.value !== '')
     const field = find(profile.fields)
     if (!editing && answered(field)) return
@@ -170,12 +207,7 @@ export async function completeProfile(profile, filename, ask, { notify, review =
     if (editing && JSON.stringify(current) !== JSON.stringify(field)) {
       throw Error('La réponse a été modifiée ailleurs. Rouvre la fiche pour la corriger.')
     }
-    const { ranked, ifUnavailable, ...entry } = current ?? { labels }
-    entry.value = answer
-    if (labels === familyName.labels || labels === givenName.labels) entry.confirmed = true
-    if (current) profile.fields[profile.fields.indexOf(current)] = entry
-    else profile.fields.push(entry)
-
+    setSetupAnswer(profile, setup, current, answer)
     await saveProfile(filename, profile)
   }
   for (const question of setupQuestions) await saveAnswer(question)

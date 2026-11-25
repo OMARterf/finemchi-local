@@ -18,7 +18,7 @@ export async function readDashboardState(directory) {
       enabled: state.enabled === true,
       intended: state.intended === true,
       allowReal: state.allowReal === true,
-      mode: state.mode === 'real' ? 'real' : 'simulation',
+      mode: ['prefill', 'real', 'simulation'].includes(state.mode) ? state.mode : 'prefill',
       filling: ['auto', 'manual'].includes(state.filling) ? state.filling : '',
       groupId: groupIds[0] ?? '',
       groupIds,
@@ -26,7 +26,7 @@ export async function readDashboardState(directory) {
       startedAt: Number.isSafeInteger(state.startedAt) ? state.startedAt : 0
     }
   } catch (error) {
-    if (error.code === 'ENOENT') return { enabled:false, intended:false, allowReal:false, mode:'simulation', filling:'', groupId:'', groupIds:[], period:'', startedAt:0 }
+    if (error.code === 'ENOENT') return { enabled:false, intended:false, allowReal:false, mode:'prefill', filling:'', groupId:'', groupIds:[], period:'', startedAt:0 }
     throw error
   }
 }

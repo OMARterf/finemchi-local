@@ -56,6 +56,21 @@ test('sélection par nom, confirmation et liste des discussions du numéro conne
   }
 })
 
+test('Finemchi propose directement les discussions et respecte une annulation', async () => {
+  const group = { id:{ _serialized:'123@g.us' }, name:'Stages' }
+  const person = { id:{ _serialized:'777@lid' }, name:'Alice' }
+  const session = { getChats:async () => [group, person] }
+  let questions = 0
+  const selected = await selectWhatsAppChat(session, undefined, async question => {
+    questions++
+    assert.equal(question.type, 'whatsapp-chat')
+    assert.deepEqual(question.options, ['Groupe · Stages'])
+    return null
+  }, new AbortController().signal, { byName:true, groupsOnly:true, finemchi:true })
+  assert.equal(selected, null)
+  assert.equal(questions, 1)
+})
+
 test('lie uniquement le chat privé avec le code local puis lui adresse une alerte', async t => {
   const cwd = process.cwd()
   const directory = await mkdtemp(join(tmpdir(), 'telegram-test-'))
@@ -207,6 +222,8 @@ test('chaque discussion ne peut démarrer que son propre profil', async t => {
     message(333, '/connecter intrus', { from:{ id:444 } }), message(333, '/connecter alice --submit'),
     message(444, '/essai'), message(333, '/essai', { from:{ id:444 } }),
     message(333, '/essai', { chat:{ type:'group', id:333 } }), message(333, '/essai', { date:date+300 }),
+    message(333, '/finemchi'), message(333, '/profil'), message(333, '/ajoutergroupe'), message(444, '/finemchi'),
+    message(333, '/finemchi', { chat:{ type:'group', id:333 } }),
     message(333, '/connecter'), message(333, '/connecter perso'), message(333, '/essai'), message(555, '/connecter')
   ]
   const replies = [], started = [], tested = []
@@ -222,12 +239,18 @@ test('chaque discussion ne peut démarrer que son propre profil', async t => {
   await assert.rejects(listenForProfileCommands(bot, stop.signal, async id => {
     started.push(id)
     if (id === 'perso') stop.abort()
-  }, async id => { tested.push(id) }), {name:'AbortError'})
+  }, async id => { tested.push(id) }, undefined, 'https://finemchi.example.test/'), {name:'AbortError'})
   assert.deepEqual(started, ['alice', 'perso'])
-  assert.deepEqual(tested, ['alice'])
-  assert.equal(replies.length, 2)
+  assert.deepEqual(tested, [])
+  assert.equal(replies.length, 7)
   assert.equal(replies[0].chat_id, '333')
   assert.match(replies[0].text, /envoie \/connecter/)
+  assert.equal(replies.filter(reply => reply.reply_markup).length, 4)
+  assert.deepEqual(replies.find(reply => reply.reply_markup), {
+    chat_id:'333', text:'Ouvre ton espace Finemchi.',
+    reply_markup:{ inline_keyboard:[[{ text:'Ouvrir Finemchi', web_app:{ url:'https://finemchi.example.test/' } }]] }
+  })
+  assert.match(replies.find(reply => reply.chat_id === '444').text, /Associe d’abord ton profil/)
 })
 
 test('la question Telegram attend une réponse privée à la demande courante et redemande un choix invalide', async t => {
@@ -389,4 +412,21 @@ test('WhatsApp Web réutilise la session et passe directement au code Telegram q
   assert.equal(await selectWhatsAppChat(session, '', ask, signal), expected)
   assert.match(prompts[3].text, /2\. Groupe · Stages \(456@g.us\)/)
   assert.equal(await selectWhatsAppChat(session, '456@g.us', () => assert.fail('Groupe déjà enregistré'), signal), expected)
+})
+
+test('sans Finemchi, la commande essai conserve le parcours Telegram', async t => {
+  const bot = await fixture(t)
+  await boundChat(bot, '333')
+  const stop = new AbortController()
+  let tested
+  const date = Math.floor(Date.now() / 1000)
+  t.mock.method(globalThis, 'fetch', async url => {
+    assert.ok(url.endsWith('/getUpdates'))
+    return Response.json({ ok:true, result:[{ update_id:1, message:{ chat:{ type:'private', id:333 }, from:{ id:333 }, date, text:'/essai' } }] })
+  })
+  await assert.rejects(listenForProfileCommands(bot, stop.signal, async () => {}, async id => {
+    tested = id
+    stop.abort()
+  }), { name:'AbortError' })
+  assert.equal(tested, 'alice')
 })

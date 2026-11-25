@@ -56,7 +56,7 @@ async function sendTelegramText(bot, chatId, text, signal) {
   if (text) await callTelegram(bot, 'sendMessage', { chat_id:chatId, text }, signal)
 }
 
-export async function listenForProfileCommands(bot, signal, startProfile, testProfile, editProfile) {
+export async function listenForProfileCommands(bot, signal, startProfile, testProfile, editProfile, miniAppUrl) {
   const edits = new Set()
   await inbox(bot, 'commands', signal, async next => {
     while (true) {
@@ -66,9 +66,16 @@ export async function listenForProfileCommands(bot, signal, startProfile, testPr
             !(message.date >= now - 120 && message.date <= now + 120)) continue
         const chatId = String(message.chat.id)
         const profiles = await profilesForChat(bot, chatId)
-        if (!profiles.length) continue
+        if (!profiles.length) {
+          if (miniAppUrl && message.text?.trim() === '/finemchi') {
+            await notifyTelegram(bot, chatId, 'Associe d’abord ton profil à cette discussion depuis le tableau de bord.', signal)
+              .catch(() => signal.throwIfAborted())
+          }
+          continue
+        }
         const command = /^\/connecter(?:\s+(@main|[a-z0-9][a-z0-9_-]{0,39}))?$/.exec(message.text?.trim())
-        const requestTest = message.text?.trim() === '/essai' && testProfile
+        if (message.text?.trim() === '/ajoutergroupe' && !miniAppUrl) continue
+        const requestTest = message.text?.trim() === '/essai' && testProfile && !miniAppUrl
         let reply = 'Pour démarrer le profil lié à cette discussion, envoie /connecter.'
         if (profiles.length !== 1) reply = 'Plusieurs profils sont liés à cette discussion.\n\nDepuis le tableau de bord, associe chaque profil à une discussion privée distincte.'
         else if (command && (!command[1] || command[1] === profiles[0])) {
@@ -78,6 +85,10 @@ export async function listenForProfileCommands(bot, signal, startProfile, testPr
         else if (requestTest) {
           try { reply = await testProfile(profiles[0]) }
           catch { reply = 'L’essai n’a pas démarré. Vérifie son état dans le tableau de bord.' }
+        }
+        else if (['/finemchi', '/profil', '/ajoutergroupe', '/essai'].includes(message.text?.trim()) && miniAppUrl) {
+          await inviteFinemchi(bot, chatId, miniAppUrl, signal).catch(() => signal.throwIfAborted())
+          continue
         }
         else if (message.text?.trim() === '/profil' && editProfile) {
           const edit = Promise.resolve().then(() => editProfile(profiles[0], chatId))
@@ -186,6 +197,11 @@ export async function linkTelegram(bot, { showLink, signal } = {}) {
     if (timeout.aborted) throw Error('Lien Telegram expiré. Relance le compte pour obtenir un nouveau lien.')
     throw error
   }
+}
+
+export function inviteFinemchi(bot, chatId, url, signal) {
+  return callTelegram(bot, 'sendMessage', { chat_id:chatId, text:'Ouvre ton espace Finemchi.',
+    reply_markup:{ inline_keyboard:[[{ text:'Ouvrir Finemchi', web_app:{ url } }]] } }, signal)
 }
 
 export function notifyTelegram(bot, chatId, text = 'Nouveau formulaire Google détecté sur WhatsApp.', signal) {

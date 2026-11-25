@@ -4,17 +4,18 @@ import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import puppeteer from 'puppeteer'
 import whatsapp from 'whatsapp-web.js'
-import { WhatsAppClient, WhatsAppError, PhoneNumberAuth, askWhatsAppNumber, sendWhatsAppCode, selectWhatsAppChat, alternateChatId, askGroupInTerminal } from './whatsapp-client.js'
+import { WhatsAppClient, WhatsAppError, PhoneNumberAuth, askWhatsAppNumber, sendWhatsAppCode, validateWhatsAppCode, selectWhatsAppChat, alternateChatId, askGroupInTerminal } from './whatsapp-client.js'
 import { launchOptions, prepareUserDirectory, tabScript } from './users.js'
 import { lockAccount } from './account-lock.js'
-import { completeProfile, isChatId, normalizeGroupIds, saveProfile, validate } from './profile.js'
+import { completeProfile, studentProfile, isChatId, normalizeGroupIds, saveProfile, validate } from './profile.js'
 import { readDeepSeekConfig } from './decisions.js'
 import { linksFromMessage } from './messages.js'
 import { createLinkJournal } from './link-journal.js'
 import { FormError, processForm } from './forms.js'
-import { sharedTelegram, tokenInstructions, linkTelegram, notifyTelegram, notifyPrefilledForm, askTelegram, telegramChat, listenForGroupRequests } from './telegram.js'
+import { sharedTelegram, tokenInstructions, linkTelegram, notifyTelegram, notifyPrefilledForm, inviteFinemchi, askTelegram, telegramChat, listenForGroupRequests } from './telegram.js'
 import { isProfileTestMessage, ProfileTestError, runProfileTest } from './profile-test-flow.js'
 import { readProfileTestConfig, readProfileTestEmail } from './profile-test-settings.js'
+import { saveFinemchiPrefill } from './finemchi.js'
 
 const chrome = { channel: 'chrome', headless: false }
 const submissionDirectory = '.sessions/submissions'
@@ -145,7 +146,11 @@ async function listenToSession(options, profile, receive, prepareProfileForChat,
   if (phoneLogin) {
     session.on('code', code => {
       if (!pairing || pairingAbort.signal.aborted) return
-      sendWhatsAppCode(code, userLabel, telegram.notify, pairingAbort.signal)
+      const deliverCode = async () => {
+        if (dashboard?.finemchi) { validateWhatsAppCode(code); report('finemchiPairingCode', code) }
+        else await sendWhatsAppCode(code, userLabel, telegram.notify, pairingAbort.signal)
+      }
+      deliverCode()
         .then(() => { if (!pairingAbort.signal.aborted) report('codeSent') })
         .catch(error => {
           if (pairingAbort.signal.aborted) return
@@ -160,6 +165,7 @@ async function listenToSession(options, profile, receive, prepareProfileForChat,
     else if (!phoneLogin) console.log('Scannez le QR dans WhatsApp Web et gardez la fenêtre ouverte pendant la connexion.')
   })
   session.on('authenticated', () => {
+    if (dashboard?.finemchi) report('finemchiPairingCode', '')
     if (clientReady || lifecycle.signal.aborted) return
     watchStartup()
     diagnostic('WhatsApp a accepté la liaison. Synchronisation des discussions.')
@@ -205,6 +211,7 @@ async function listenToSession(options, profile, receive, prepareProfileForChat,
 
       clearTimeout(pairingTimeout)
       pairingAbort.abort()
+      if (dashboard?.finemchi) report('finemchiPairingCode', '')
       lifecycle.signal.throwIfAborted()
       if (runTest) {
         testWork = runTest(session, lifecycle.signal)
@@ -238,13 +245,19 @@ async function listenToSession(options, profile, receive, prepareProfileForChat,
       }
       if (!useSaved) {
         const ask = telegram?.ask ?? askGroupInTerminal
-        chats = [await selectWhatsAppChat(session, undefined, ask, lifecycle.signal, { byName:phoneLogin })]
+        const first = await selectWhatsAppChat(session, undefined, ask, lifecycle.signal, { byName:phoneLogin, finemchi:Boolean(dashboard?.finemchi) })
+        if (!first) {
+          report('selectionCancelled')
+          finish('arrêt')
+          return
+        }
+        chats = [first]
         if (telegram) {
           while (true) {
             const choice = await ask({ label:'Discussions choisies : ' + chats.map(chat => chat.name || chat.id._serialized).join(', ') + '\n\nAjouter une discussion ou terminer ?', options:[], selected:[], required:true, buttons:['Ajouter', 'Terminer'] }, 'Discussions WhatsApp', lifecycle.signal)
             if (choice !== 'Ajouter') break
-            const next = await selectWhatsAppChat(session, undefined, ask, lifecycle.signal, { byName:true })
-            if (!chats.some(chat => chat.id._serialized === next.id._serialized)) chats.push(next)
+            const next = await selectWhatsAppChat(session, undefined, ask, lifecycle.signal, { byName:true, finemchi:Boolean(dashboard?.finemchi) })
+            if (next && !chats.some(chat => chat.id._serialized === next.id._serialized)) chats.push(next)
           }
         }
       }
@@ -255,17 +268,19 @@ async function listenToSession(options, profile, receive, prepareProfileForChat,
       lifecycle.signal.throwIfAborted()
       active = true
       report('listening', chats.map(chat => chat.id._serialized))
+      if (dashboard?.finemchi) report('finemchiGroups', chats.map(chat => [chat.id._serialized, chat.name ?? '']))
       const modeName = options.prefill ? 'lien prérempli sur Telegram' : mode === '--submit' ? 'envoi automatique' : 'simulation'
       const names = () => chats.map(chat => '« ' + (chat.name || chat.id._serialized.split('@')[0]) + ' »').join(', ')
       console.log('Écoute active dans %s (%s%s).', names(), modeName, manual ? ', réponses manuelles sur Telegram' : '')
       if (telegram) {
         const notifyListening = () => telegram.notify(['Surveillance WhatsApp active · ' + userLabel,
           'Le bot cherche les formulaires dans ' + names() + '.\n' +
-            (options.prefill ? 'Mode : lien prérempli sur Telegram. Tu effectues l’envoi dans ton navigateur.' : mode === '--submit' ? 'Mode : envoi réel.' : 'Mode : simulation. Aucune réponse ne sera envoyée.'),
-          'Pour ajouter un groupe WhatsApp, envoie /ajoutergroupe dans cette discussion.'].join('\n\n'), lifecycle.signal)
+            (options.prefill ? 'Mode : lien prérempli ' + (dashboard?.finemchi ? 'dans Finemchi' : 'sur Telegram') + '. Tu effectues l’envoi dans ton navigateur.' : mode === '--submit' ? 'Mode : envoi réel.' : 'Mode : simulation. Aucune réponse ne sera envoyée.'),
+          dashboard?.finemchi ? 'Ajoute un groupe WhatsApp depuis Finemchi.' : 'Pour ajouter un groupe WhatsApp, envoie /ajoutergroupe dans cette discussion.'].join('\n\n'), lifecycle.signal)
         groupRequests = telegram.groups(lifecycle.signal, async signal => {
           try {
-            const chat = await selectWhatsAppChat(session, undefined, telegram.ask, signal, { byName:true, groupsOnly:true })
+            const chat = await selectWhatsAppChat(session, undefined, telegram.ask, signal, { byName:true, groupsOnly:true, finemchi:Boolean(dashboard?.finemchi) })
+            if (!chat) { await telegram.notify('Ajout de groupe annulé. L’écoute continue.', signal); return }
             const id = chat.id._serialized
             if (chats.some(existing => existing.id._serialized === id)) {
               await telegram.notify('Ce groupe est déjà en écoute.', signal)
@@ -275,18 +290,20 @@ async function listenToSession(options, profile, receive, prepareProfileForChat,
             chats.push(chat)
             alternateIds.push(undefined)
             report('groupsChanged', chats.map(chat => chat.id._serialized))
+            if (dashboard?.finemchi) report('finemchiGroups', chats.map(chat => [chat.id._serialized, chat.name ?? '']))
             void scanHistory([chat]).catch(finish)
-            await notifyListening()
+            if (dashboard?.finemchi) await telegram.notify('Groupe ajouté à tes discussions suivies.', signal)
+            else await notifyListening()
           } catch (error) {
             if (lifecycle.signal.aborted) return
-            const detail = signal.aborted ? 'La demande a expiré. Renvoie /ajoutergroupe pour recommencer.' :
+            const detail = signal.aborted ? (dashboard?.finemchi ? 'La demande a expiré. Réessaie dans Finemchi.' : 'La demande a expiré. Renvoie /ajoutergroupe pour recommencer.') :
               error instanceof WhatsAppError ? error.message : 'Impossible d’ajouter le groupe. Vérifie WhatsApp et réessaie.'
             await telegram.notify(detail, lifecycle.signal).catch(() => {})
           }
         }).catch(() => {
           if (!lifecycle.signal.aborted) console.error('Commande Telegram /ajoutergroupe indisponible.')
         })
-        notifyListening().catch(() => console.error('Impossible de confirmer la connexion WhatsApp sur Telegram.'))
+        if (!dashboard?.finemchi) notifyListening().catch(() => console.error('Impossible de confirmer la connexion WhatsApp sur Telegram.'))
       }
       await scanHistory()
     } catch (error) {
@@ -314,6 +331,7 @@ async function listenToSession(options, profile, receive, prepareProfileForChat,
     clearTimeout(connectionTimeout)
     lifecycle.abort()
     pairingAbort.abort()
+    if (dashboard?.finemchi) report('finemchiPairingCode', '')
     stopSignal.removeEventListener('abort', onStop)
     await session.destroy().catch(() => {})
     await testWork?.catch(() => {})
@@ -321,7 +339,7 @@ async function listenToSession(options, profile, receive, prepareProfileForChat,
   }
 }
 
-export async function runBot(args, { report = () => {}, showTelegramLink, showWhatsApp = false, signal, dashboard } = {}) {
+export async function runBot(args, { report = () => {}, showTelegramLink, showWhatsApp = false, signal, dashboard, bridge } = {}) {
   const options = { ...launchOptions(args), showWhatsApp }
   const root = process.cwd()
   let directory = root
@@ -330,7 +348,7 @@ export async function runBot(args, { report = () => {}, showTelegramLink, showWh
   }
   const release = await lockAccount(directory)
   try {
-    await runAccount(options, directory, { report, showTelegramLink, signal, dashboard })
+    await runAccount(options, directory, { report, showTelegramLink, signal, dashboard, bridge })
   } catch (error) {
     if (error instanceof ResumeError && !signal?.aborted) report('intervention', error.message)
     throw error
@@ -340,7 +358,7 @@ export async function runBot(args, { report = () => {}, showTelegramLink, showWh
   }
 }
 
-async function runAccount(options, directory, { report, showTelegramLink, signal, dashboard }) {
+async function runAccount(options, directory, { report, showTelegramLink, signal, dashboard, bridge }) {
   const { user, mode, remote, chooseFilling } = options
   let { manual } = options
   const resume = dashboard?.resume === true
@@ -366,7 +384,7 @@ async function runAccount(options, directory, { report, showTelegramLink, signal
     report('waiting')
     try {
       const heading = title.endsWith(' · ' + userLabel) ? title : title + ' · ' + userLabel
-      return await askTelegram(sharedBot, chatId, question, heading, signal)
+      return dashboard?.finemchi ? await bridge.ask(question, heading, signal) : await askTelegram(sharedBot, chatId, question, heading, signal)
     } finally {
       report('waitEnded')
     }
@@ -396,12 +414,16 @@ async function runAccount(options, directory, { report, showTelegramLink, signal
         }
       } else chatId = await link()
       report('telegramReady')
-      const delivery = options.prefill ? 'Lien prérempli sur Telegram · envoi manuel' : mode === '--submit' ? 'Envoi réel' : 'Simulation'
+      if (dashboard?.finemchi && !resume && !dashboard.fromMiniApp) {
+        try { await inviteFinemchi(sharedBot, chatId, dashboard.finemchi, signal) }
+        catch (error) { report('intervention', 'Impossible d’ouvrir Finemchi dans Telegram. Vérifie la liaison et relance le profil.'); throw error }
+      }
+      const delivery = options.prefill ? 'Lien prérempli ' + (dashboard?.finemchi ? 'dans Finemchi' : 'sur Telegram') + ' · envoi manuel' : mode === '--submit' ? 'Envoi réel' : 'Simulation'
       if (chooseFilling && !resume) {
         const filling = await ask({
-          label: [
+          type:'filling', label: [
             mode === '--submit' ? 'Les réponses pourront être envoyées à Google Forms.' : 'Aucune réponse ne sera envoyée à Google Forms.',
-            'Manuel : le bot utilise ta fiche et te pose les questions restantes sur Telegram.',
+            'Manuel : le bot utilise ta fiche et te pose les questions restantes ' + (dashboard?.finemchi ? 'dans Finemchi.' : 'sur Telegram.'),
             'Automatique (IA) : le bot utilise ta fiche et peut faire appel à l’IA pour compléter les réponses.'
           ].join('\n\n'),
           options: [], selected: [], required: true, buttons: ['Manuel', 'Automatique (IA)']
@@ -410,7 +432,7 @@ async function runAccount(options, directory, { report, showTelegramLink, signal
         report('fillingSelected', manual ? 'manual' : 'auto')
       }
       const filling = manual ? 'Manuel' : 'Automatique (IA)'
-      if (!resume) await notifyTelegram(sharedBot, chatId, [
+      if (!resume && !dashboard?.finemchi) await notifyTelegram(sharedBot, chatId, [
         (profileTest ? 'Essai demandé · ' : 'Bot démarré · ') + userLabel,
         profileTest ? 'Préparation de la fiche et du groupe d’essai.' : 'Mode : ' + delivery + '\nRemplissage : ' + filling,
         'Connexion à WhatsApp en cours.'
@@ -448,7 +470,10 @@ async function runAccount(options, directory, { report, showTelegramLink, signal
   const period = dashboard?.period
   let journalState
   const historyState = { groups:{}, offline:false }
-  const notify = (text, signal = shutdown.signal) => notifyTelegram(sharedBot, chatId, text, signal)
+  const notify = (text, signal = shutdown.signal) => {
+    if (dashboard?.finemchi) { report('finemchiNotice', text); return Promise.resolve() }
+    return notifyTelegram(sharedBot, chatId, text, signal)
+  }
   const ownTestGroup = profileTest ? undefined : (await readProfileTestConfig(directory).catch(() => undefined))?.groupId
   let chooseChat = !resume && Boolean(chatId)
   async function saveGroupSelection(current, groupIds) {
@@ -467,7 +492,17 @@ async function runAccount(options, directory, { report, showTelegramLink, signal
     chooseChat = false
     if (chatId) {
       let prompted = false
-      profile = await completeProfile(profile, profileFile, (question, title) => {
+      if (dashboard?.finemchi) {
+        const missingProfile = () => Object.values(studentProfile(profile)).some(value => !value)
+        const missingDestinations = () => !profile.destination?.confirmed || !profile.destination.continents || profile.destination.continents.includes('Europe')
+        for (const [type, missing, label] of [['profile', missingProfile, 'Complète ta fiche.'], ['destinations', missingDestinations, 'Confirme tes destinations.']]) {
+          while (missing()) {
+            if (resume) throw new ResumeError('Fiche du profil à compléter. Relance le profil pour la compléter.')
+            await ask({ type, label, options:[], selected:[], required:true }, 'Compléter ton profil', signal)
+            profile = await loadProfile(profileOptions)
+          }
+        }
+      } else profile = await completeProfile(profile, profileFile, (question, title) => {
         if (resume) throw new ResumeError('Fiche du profil à compléter. Relance le profil pour répondre sur Telegram.')
         if (!prompted) console.log('Complète ton profil sur Telegram avant le début de l’écoute.')
         prompted = true
@@ -479,7 +514,7 @@ async function runAccount(options, directory, { report, showTelegramLink, signal
       try {
         journalState = await journal.begin({
           period, startedAt:dashboard.startedAt, conversationId:groupIds[0], conversationIds:groupIds,
-          mode:mode === '--submit' ? 'submit' : 'simulation', resume
+          mode:options.prefill ? 'prefill' : mode === '--submit' ? 'submit' : 'simulation', resume
         })
       } catch { throw journalFailure() }
       for (const id of groupIds) historyState.groups[id] = { startedAt:journalState.conversationStarts?.[id],
@@ -507,7 +542,7 @@ async function runAccount(options, directory, { report, showTelegramLink, signal
     historyState.groups[id] = { startedAt, checkpoint:startedAt, incomplete:true, scanning:false }
     profile = updated
   }
-  const telegram = chatId ? { ask, notify, groups:(signal, handler) => listenForGroupRequests(sharedBot, chatId, signal, handler) } : undefined
+  const telegram = chatId ? { ask, notify, groups:(signal, handler) => dashboard?.finemchi ? bridge.groups(signal, handler) : listenForGroupRequests(sharedBot, chatId, signal, handler) } : undefined
   let queue = Promise.resolve()
   try {
     if (stopping) return
@@ -556,7 +591,13 @@ async function runAccount(options, directory, { report, showTelegramLink, signal
     }
 
     const run = { submit: mode === '--submit', directory: submissionDirectory, deepseek, report, signal: shutdown.signal }
-    if (options.prefill) run.deliverPrefill = url => notifyPrefilledForm(sharedBot, chatId, url, shutdown.signal)
+    if (options.prefill) run.deliverPrefill = async url => {
+      if (dashboard?.finemchi) {
+        await saveFinemchiPrefill(directory, chatId, url)
+        return 'Lien prérempli disponible dans Finemchi. Envoi manuel à effectuer dans ton navigateur. Le bot ne peut pas confirmer cet envoi.'
+      }
+      await notifyPrefilledForm(sharedBot, chatId, url, shutdown.signal)
+    }
     if (manual) run.ask = ask
     const seenLinks = new Set()
 
@@ -604,7 +645,7 @@ async function runAccount(options, directory, { report, showTelegramLink, signal
         if (seenLinks.has(key)) continue
         seenLinks.add(key)
         report('detected')
-        if (chatId) notifyTelegram(sharedBot, chatId).catch(() => console.error('Échec de l’alerte Telegram. Vérifier la connexion et le bot.'))
+        if (chatId && !dashboard?.finemchi) notifyTelegram(sharedBot, chatId).catch(() => console.error('Échec de l’alerte Telegram. Vérifier la connexion et le bot.'))
         queue = queue.then(async () => {
           if (stopping || (journal && !await journal.claim(period, messageId, url))) return
           let result, finished = false, uncertain = false

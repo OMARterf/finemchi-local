@@ -47,23 +47,33 @@ test('Chrome rouvre le lien, vérifie les réponses puis le transmet sans soumis
     const params = new URL(request.url()).searchParams
     const name = broken ? '' : params.get('entry.101') ?? ''
     const country = params.get('entry.202') === 'Portugal'
+    const email = params.get('emailAddress') ?? ''
     const escape = value => value.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;')
     return request.respond({ contentType:'text/html; charset=utf-8', body:`
       <h1>Essai</h1><form action="./formResponse" method="post">
-      <div role="listitem"><div role="heading">Nom *</div><input required name="entry.101" value="${escape(name)}"></div>
+      <div role="listitem"><div role="heading">Adresse e-mail *</div><input type="email" autocomplete="email" required value="${escape(email)}"></div>
+      <div role="listitem"><div role="heading">Nom *</div><div data-params='%.@.[555,"Nom",null,0,[[101,null,true]]],"texte"]'>
+      <input required data-answer="${escape(name)}"></div></div>
       <div role="listitem" data-params='%.@.[999,"Pays",null,2,[[202,[],true]]]]'>
       <div role="heading">Pays *</div><div role="radio" data-value="Portugal" aria-checked="${country}" onclick="this.setAttribute('aria-checked','true')">Portugal</div></div>
-      <button>Envoyer</button></form>` })
+      <button>Envoyer</button></form>
+      <script>
+        const nameInput = document.querySelector('[data-answer]')
+        if (nameInput.dataset.answer) setTimeout(() => { nameInput.value = nameInput.dataset.answer }, 300)
+      </script>` })
   })
-  const profile = { fields:[{ labels:['Nom'], value:'Léa & Omar + test' }, { labels:['Pays'], value:'Portugal' }] }
+  const profile = { fields:[{ labels:['Nom'], value:'Léa & Omar + test' }, { labels:['Pays'], value:'Portugal' },
+    { labels:['Adresse e-mail'], value:'exemple@example.org' }] }
   const links = [], events = []
   const run = extra => processForm(page, url, profile, { directory, submit:false,
     deliverPrefill:async link => { links.push(link) }, report:event => events.push(event), ...extra }, Date.now())
   assert.match(await run(), /Envoi manuel/)
+  assert.equal(await run({ deliverPrefill:async () => 'Disponible dans Finemchi.' }), 'Disponible dans Finemchi.')
   const link = new URL(links[0])
   assert.equal(link.searchParams.get('entry.101'), 'Léa & Omar + test')
   assert.equal(link.searchParams.get('entry.202'), 'Portugal')
-  assert.equal(await page.$eval('input', input => input.value), 'Léa & Omar + test')
+  assert.equal(link.searchParams.get('emailAddress'), 'exemple@example.org')
+  assert.equal(await page.$eval('input:not([type=email])', input => input.value), 'Léa & Omar + test')
   assert.equal(posts, 0)
   assert.ok(events.includes('prefilled'))
   assert.ok(!events.includes('confirmed'))
@@ -81,6 +91,9 @@ test('Chrome rouvre le lien, vérifie les réponses puis le transmet sans soumis
   assert.equal(links.length, 1)
   assert.equal(posts, 0)
   await page.goto(url)
-  await page.$eval('input', input => { input.name = 'inconnu'; input.value = 'Test' })
-  await assert.rejects(prefilledUrl(page), /Impossible de créer/)
+  await page.$eval('input:not([type=email])', input => {
+    input.closest('[data-params]').removeAttribute('data-params')
+    input.value = 'Test'
+  })
+  await assert.rejects(prefilledUrl(page), /pour le champ « Nom »/)
 })

@@ -24,6 +24,7 @@ h1 { font-size:clamp(2.4rem,4.6vw,4.1rem); line-height:1; letter-spacing:-.045em
 .stats span,.legend { color:#4c5d72; }
 .board { margin:32px 0 0; background:white; border:1px solid #d1dbe6; border-radius:12px; overflow:hidden; }
 .board header { padding:20px 24px; }
+#student-channel { margin:0 24px 16px; color:#46546a; font-size:.88rem; }
 h2 { font-size:1.7rem; }
 .legend { border-left:3px solid #528098; padding-left:9px; }
 .scroll { overflow-x:auto; }
