@@ -20,6 +20,8 @@ npm.cmd run pack
 
 Le fichier `dist/Finemchi-Local-0.1.0-x64.exe` peut être copié et lancé directement. Chrome reste nécessaire pour WhatsApp et les formulaires. Le premier lancement de l’application peut se faire hors ligne ; la connexion WhatsApp et l’ouverture de Google nécessitent ensuite Internet.
 
+La description détaillée de chaque écran, de ses actions et de ses messages se trouve dans [UI.md](UI.md).
+
 ## Premier parcours
 
 1. Dans **Ma fiche**, complétez les étapes du questionnaire et enregistrez votre fiche. Le bouton **Passer** permet de laisser un champ vide. Enregistrez aussi le classement des pays dans la même vue.
