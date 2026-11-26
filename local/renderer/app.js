@@ -8,13 +8,16 @@ const fields = [
   ['Faculté', ['Faculté', 'Université', 'Université d’origine']],
   ['Programme', ['Type de programme', 'Type de programme(s) auquel(s) vous souhaitez participer', 'Programme']],
   ['Adresse e-mail', ['Adresse e-mail', 'Email']],
-  ['Numéro étudiant', ['Numéro étudiant', 'Matricule']]
+  ['Numéro étudiant', ['Numéro étudiant', 'Matricule']],
+  ['Niveau d’anglais', ['Niveau d’anglais', 'Niveau d\'anglais', 'Niveau en anglais', 'English level']],
+  ['Numéro de CIN', ['Numéro de CIN', 'N° CIN', 'CIN', 'Numéro de carte d’identité nationale']]
 ]
 const statusChoices = ['Nouveau membre', 'Ancien membre']
 const yearChoices = Array.from({ length: 7 }, (_, index) => [`${index + 1}A`, index === 6 ? '7e année et plus' : `${index + 1}${index === 0 ? 're' : 'e'} année`])
 const committeeStep = 5
 const facultyStep = 6
 const programStep = 7
+const englishStep = 10
 
 const bridge = window.finemchi
 const $ = selector => document.querySelector(selector)
@@ -89,8 +92,8 @@ const connected = () => state.whatsapp?.status === 'ready'
 const ai = () => state.ai ?? { mode: 'off', provider: 'deepseek' }
 const profileFields = () => state.profile?.fields ?? []
 const savedField = (current, labels) => current.find(field => field.labels?.some(label => labels.includes(label)))
-const exchangeOptions = () => state.exchangeOptions ?? { committees: [], faculties: [], programs: [] }
-const searchKey = value => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('fr').replace(/[^a-z0-9]+/g, ' ').trim()
+const exchangeOptions = () => state.exchangeOptions ?? { committees: [], faculties: [], programs: [], englishLevels: [] }
+const searchKey = value => value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
 
 function update(selector, html) {
   const element = $(selector)
@@ -197,7 +200,7 @@ function jobActions(job, isActive) {
 
 function currentForm() {
   const job = active()
-  if (!job) return ''
+  if (!job) return state.whatsappEnabled ? '' : '<h1>Aucun formulaire en cours</h1>'
   const count = questions.length
   const heading = {
     queued: jobStatuses.queued,
@@ -217,15 +220,16 @@ function currentForm() {
 
 function monitor() {
   const running = Boolean(state.monitoring)
-  const names = selected().map(id => chats().find(chat => chat.id === id)?.name || id)
+  const [id] = selected()
+  const name = chats().find(chat => chat.id === id)?.name || id
   const label = running ? 'Arrêter l’écoute' : 'Démarrer l’écoute'
-  return `${active() ? '<h2>Surveillance WhatsApp</h2>' : '<h1>Surveillance WhatsApp</h1><p class="lede">Finemchi ouvre les liens Google Forms reçus dans les discussions sélectionnées.</p>'}
-    ${names.length ? `<ul class="group-list">${names.map(name => `<li>${esc(name)}</li>`).join('')}</ul>` : '<p class="lede">Aucune discussion sélectionnée.</p>'}
+  return `${active() ? '<h2>Surveillance WhatsApp</h2>' : '<h1>Surveillance WhatsApp</h1><p class="lede">Finemchi ouvre les liens Google Forms reçus dans ton groupe.</p>'}
+    <p class="lede">${name ? esc(name) : 'Aucun groupe sélectionné.'}</p>
     <div class="actions">
-      <button class="btn go" data-action="${running ? 'monitor.stop' : 'monitor.start'}"${!running && !(connected() && names.length) ? ' disabled' : ''}>${label}</button>
+      <button class="btn go" data-action="${running ? 'monitor.stop' : 'monitor.start'}"${!running && !(connected() && id) ? ' disabled' : ''}>${label}</button>
       <span class="line"><span class="dot${running ? '' : ' off'}"></span>${running ? 'En écoute' : 'À l’arrêt'}</span>
     </div>
-    <p><button class="linkish" data-section="whatsapp">Configurer les discussions</button></p>`
+    <p><button class="linkish" data-section="whatsapp">Choisir le groupe</button></p>`
 }
 
 function jobLists() {
@@ -250,19 +254,19 @@ function homeSide() {
   const job = active()
   const answers = job?.answers ?? []
   const mode = modes[ai().mode] ?? modes.off
-  return `<section><h2>Lien reçu</h2>
+  return `${job || state.whatsappEnabled ? `<section><h2>Lien reçu</h2>
     ${job?.url ? `<div class="linkbox"><span class="u mono" title="${esc(job.url)}">${esc(job.url.replace(/^https?:\/\//, ''))}</span></div>
       <div class="link-actions">${button('open-link', `${icon('open')}Ouvrir`)}${button('copy-link', `${icon('copy')}Copier`)}</div>
       <details class="more" id="filled-answers">
         <summary>${answers.length} champ${answers.length === 1 ? ' rempli' : 's remplis'} depuis ta fiche</summary>
         ${answers.length ? `<div class="filled">${answers.map(({ label, value }) => `<div><span>${esc(label)}</span><span title="${esc(showValue(value))}">${esc(showValue(value))}</span></div>`).join('')}</div>` : ''}
-      </details>` : '<div class="empty">Aucun formulaire en cours.</div>'}</section>
+      </details>` : '<div class="empty">Aucun formulaire en cours.</div>'}</section>` : ''}
     <section class="kvs"><h2>Réglages actifs</h2>
       <div><div class="k">Mode</div><div class="seg wide" role="group" aria-label="Mode">
         ${Object.entries(modes).map(([value, [label]]) => `<button data-mode="${value}" aria-pressed="${value === ai().mode}">${label}</button>`).join('')}
       </div><p class="mode-help">${mode[1]}</p>
       ${ai().mode !== 'off' && ai().keyPresent === false ? '<p class="note notice-text">Sans clé API, Finemchi utilise le mode Manuel.</p>' : ''}</div>
-      <div><div class="k">WhatsApp</div><div class="line"><span class="dot${connected() ? '' : ' off'}"></span>${whatsapp()}</div></div>
+      ${state.whatsappEnabled ? `<div><div class="k">WhatsApp</div><div class="line"><span class="dot${connected() ? '' : ' off'}"></span>${whatsapp()}</div></div>` : ''}
       <button class="linkish" data-view="settings">Tous les réglages</button>
     </section>`
 }
@@ -363,6 +367,8 @@ function profileValues() {
   return fields.map(([, labels], index) => {
     if (profileDraft.has(index)) return profileDraft.get(index)
     const saved = savedField(profileFields(), labels)?.value ?? ''
+    if (index === programStep && !exchangeOptions().programs.includes(saved)) return ''
+    if (index === englishStep && !exchangeOptions().englishLevels.includes(saved)) return ''
     if (index !== committeeStep) return saved
     const committee = exchangeOptions().committees.find(item =>
       [item.city, item.association, ...(item.aliases ?? [])].some(name => name.toLocaleLowerCase('fr') === saved.toLocaleLowerCase('fr')))
@@ -371,25 +377,28 @@ function profileValues() {
 }
 
 function profileView() {
-  const { committees, programs } = exchangeOptions()
+  const { committees, programs, englishLevels } = exchangeOptions()
   const choices = {
     3: statusChoices.map(value => [value, value]),
     4: yearChoices,
     [committeeStep]: committees.map(item => [item.city, `${item.city} — ${item.association}`]),
-    [programStep]: programs.map(value => [value, value])
+    [programStep]: programs.map(value => [value, value]),
+    [englishStep]: englishLevels.map(value => [value, value])
   }
   const values = profileValues()
+  const rows = fields.map(([label], index) => {
+    const id = `profile-${index}`
+    const attrs = `id="${id}" data-profile-field="${index}"`
+    const value = values[index]
+    return `<label for="${id}">${esc(label)}</label>
+      ${choices[index] ? `<select ${attrs}>${optionsMarkup(choices[index], value)}</select>`
+        : `<input ${attrs} type="text" value="${esc(value)}" autocomplete="off"${index === facultyStep ? ' aria-describedby="faculty-options"' : ''}>`}
+      ${index === facultyStep ? '<div id="faculty-options" class="faculty-options" aria-live="polite"></div>' : ''}`
+  })
   return `<h1>Ma fiche</h1><p>Tes réponses de base, reprises dans chaque formulaire.</p>
     <form id="profile-form">
-      <div class="kv">${fields.map(([label], index) => {
-        const id = `profile-${index}`
-        const attrs = `id="${id}" data-profile-field="${index}"`
-        const value = values[index]
-        return `<label for="${id}">${esc(label)}</label>
-          ${choices[index] ? `<select ${attrs}>${optionsMarkup(choices[index], value)}</select>`
-            : `<input ${attrs} type="text" value="${esc(value)}" autocomplete="off"${index === facultyStep ? ' aria-describedby="faculty-options"' : ''}>`}
-          ${index === facultyStep ? '<div id="faculty-options" class="faculty-options" aria-live="polite"></div>' : ''}`
-      }).join('')}</div>
+      <div class="kv">${rows.slice(0, englishStep).join('')}</div>
+      <h3>Facultatif</h3><div class="kv">${rows.slice(englishStep).join('')}</div>
       <div class="actions"><button class="btn go" type="submit">Enregistrer ma fiche</button></div>
     </form>`
 }
@@ -446,13 +455,24 @@ async function saveProfile() {
 }
 
 function destinationsView() {
-  return `<h1>Destinations</h1><p>Classe tes destinations du 1er au 5e choix. Saisis un pays par ligne. Une ligne vide garde son rang.</p>
+  const values = destinationsDraft ?? state.destinations ?? []
+  return `<h1>Destinations</h1><p>Trois choix, du 1er au 3e. Une ligne vide = Aucun.</p>
     <form id="destinations-form">
-      <div class="field"><label for="destinations">Mon classement</label>
-        <textarea class="mono" id="destinations" rows="6" placeholder="France&#10;Espagne&#10;Belgique">${esc(destinationsDraft ?? (state.destinations ?? []).join('\n'))}</textarea>
-      </div>
+      <div class="kv">${['1er', '2e', '3e'].map((rank, index) => `<label for="dest-${index}">${rank} choix</label>
+        <input id="dest-${index}" name="destination" value="${esc(values[index])}" placeholder="Aucun" aria-describedby="dest-error">`).join('')}</div>
+      <p id="dest-error" class="error-text" aria-live="polite"></p>
       <div class="actions"><button class="btn go" type="submit">Enregistrer le classement</button></div>
     </form>`
+}
+
+function validateDestinations(form) {
+  const inputs = [...form.elements.namedItem('destination')]
+  const keys = inputs.map(input => input.value.trim() ? searchKey(input.value) : null)
+  const duplicates = keys.filter((key, index) => key !== null && keys.indexOf(key) !== index)
+  inputs.forEach((input, index) => input.setAttribute('aria-invalid', String(duplicates.includes(keys[index]))))
+  $('#dest-error').textContent = duplicates.length ? 'Un pays apparaît deux fois.' : ''
+  form.querySelector('[type=submit]').disabled = Boolean(duplicates.length)
+  return !duplicates.length
 }
 
 async function loadPdfs(directory) {
@@ -517,6 +537,8 @@ function aiView() {
 
 function whatsappView() {
   return `<h1>WhatsApp</h1>
+    <label class="wa-switch"><input id="wa-enabled" type="checkbox" role="switch" aria-controls="wa-settings">Surveiller un groupe WhatsApp</label>
+    <div id="wa-settings" hidden>
     <div class="wa-block">
       <h3>Connecter WhatsApp</h3>
       <p class="line" id="whatsapp-status"></p>
@@ -527,9 +549,10 @@ function whatsappView() {
       <div id="pair-code"></div>
     </div>
     <div class="wa-block">
-      <h3>Discussions à surveiller</h3>
+      <h3>Groupe à écouter</h3>
       <div id="whatsapp-chats"></div>
-      <div class="actions">${button('whatsapp.refreshChats', 'Actualiser')}<span class="note" id="selected-chats"></span></div>
+      <div class="actions">${button('whatsapp.refreshChats', 'Actualiser')}</div>
+    </div>
     </div>
     <div class="wa-block">
       <h3>Chrome pour les formulaires</h3>
@@ -547,15 +570,17 @@ function whatsappView() {
 function renderWhatsapp() {
   const code = state.whatsapp?.pairingCode
   const browser = state.browser ?? {}
+  $('#browser-status').textContent = `${browserModes[browser.mode] ?? browserModes.dedicated} · ${browserStatuses[browser.status] ?? browserStatuses.idle}`
+  $('#wa-enabled').checked = Boolean(state.whatsappEnabled)
+  $('#wa-settings').hidden = !state.whatsappEnabled
+  if (!state.whatsappEnabled) return
   $('#pair-form').hidden = connected()
   update('#whatsapp-status', `<span class="dot${connected() ? '' : ' off'}"></span>${whatsapp()}`)
   update('#pair-code', code ? `<div class="actions"><strong class="mono code">${esc(code)}</strong>${button('copy-code', `${icon('copy')}Copier`)}</div>
     <p class="note">Sur ton téléphone, ouvre WhatsApp, puis Appareils connectés → Connecter un appareil → Connecter plutôt avec un numéro de téléphone. Saisis le code et laisse la fenêtre Chrome de WhatsApp ouverte.</p>` : '')
   update('#whatsapp-chats', chats().length ? `<div class="chat-list">${chats().map(({ id, name, title }) => `<label>
-    <input type="checkbox" data-chat-id="${esc(id)}"${selected().includes(id) ? ' checked' : ''}><span>${esc(name || title || id)}<small>${esc(id)}</small></span></label>`).join('')}</div>`
-    : `<p class="empty">${connected() ? 'Aucune discussion trouvée. Patiente quelques instants, puis actualise.' : 'Connecte WhatsApp pour afficher tes discussions.'}</p>`)
-  $('#selected-chats').textContent = `${selected().length} discussion${selected().length === 1 ? ' sélectionnée' : 's sélectionnées'}`
-  $('#browser-status').textContent = `${browserModes[browser.mode] ?? browserModes.dedicated} · ${browserStatuses[browser.status] ?? browserStatuses.idle}`
+    <input type="radio" name="wa-group" data-chat-id="${esc(id)}"${selected().includes(id) ? ' checked' : ''}><span>${esc(name || title || id)}<small>${esc(id)}</small></span></label>`).join('')}</div>`
+    : `<p class="empty">${connected() ? 'Aucun groupe trouvé. Patiente quelques instants, puis actualise.' : 'Connecte WhatsApp pour afficher tes groupes.'}</p>`)
 }
 
 function renderSettings() {
@@ -584,7 +609,10 @@ function renderSettings() {
       break
     }
     case 'destinations':
-      if (changed) update('#settings-panel', destinationsView())
+      if (changed) {
+        update('#settings-panel', destinationsView())
+        validateDestinations($('#destinations-form'))
+      }
       break
     case 'documents':
       if (changed) {
@@ -634,7 +662,8 @@ function render() {
   update('#current-form', currentForm())
   update('#answered', answeredRows())
   update('#form-actions', job && job.status !== 'ready' ? jobActions(job, true) : '')
-  update('#monitor', monitor())
+  $('#monitor').hidden = !state.whatsappEnabled
+  update('#monitor', state.whatsappEnabled ? monitor() : '')
   update('#job-lists', jobLists())
   update('#home-side', homeSide())
   const messages = [state.notice, aiStatusText(state.aiStatus)].filter(Boolean)
@@ -682,17 +711,27 @@ document.addEventListener('input', ({ target }) => {
       renderFacultyOptions()
     }
   }
-  if (target.id === 'destinations') destinationsDraft = target.value
+  if (target.name === 'destination') {
+    destinationsDraft = new FormData(target.form).getAll('destination')
+    validateDestinations(target.form)
+  }
   if (mapLabel !== undefined) mappingDraft[Number(mapLabel)].label = target.value
   if (mapFile !== undefined) mappingDraft[Number(mapFile)].file = target.value
 })
 
 document.addEventListener('change', async ({ target }) => {
+  if (target.id === 'wa-enabled') {
+    target.disabled = true
+    await dispatch({ type: 'whatsapp.setEnabled', enabled: target.checked })
+    target.checked = state.whatsappEnabled
+    target.disabled = false
+    return
+  }
   const chatId = target.dataset.chatId
   if (!chatId) return
   target.disabled = true
-  await dispatch({ type: target.checked ? 'chat.select' : 'chat.deselect', chatId })
-  target.checked = selected().includes(chatId)
+  await dispatch({ type: 'chat.select', chatId })
+  document.querySelectorAll('[data-chat-id]').forEach(input => { input.checked = selected().includes(input.dataset.chatId) })
   target.disabled = false
 })
 
@@ -724,8 +763,8 @@ document.addEventListener('submit', async event => {
       await saveProfile()
       break
     case 'destinations-form': {
-      const destinations = $('#destinations').value.split(/\r?\n/).map(value => value.trim())
-      while (destinations.length && !destinations.at(-1)) destinations.pop()
+      if (!validateDestinations(form)) break
+      const destinations = new FormData(form).getAll('destination').map(value => value.trim())
       await dispatch({ type: 'destinations.save', destinations }, 'Classement enregistré.')
       break
     }

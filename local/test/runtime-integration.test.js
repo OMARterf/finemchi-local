@@ -82,6 +82,7 @@ test('WhatsApp simulé → Chrome réel → PDF et envoi manuel, avec reprise sa
     fields:[{ labels:['Nom'], value:'Essai' }], pdfDirectory:pdfDir, pdfMappings:{ CV:'cv.pdf' }
   } })
   await runtime.dispatch({ type:'destinations.save', destinations:['Italie', 'France'] })
+  await runtime.dispatch({ type: 'whatsapp.setEnabled', enabled: true })
   await runtime.dispatch({ type:'whatsapp.start' })
   await waitFor(() => runtime.getState().whatsapp.status === 'ready')
   await runtime.dispatch({ type:'chat.select', chatId:groupId })

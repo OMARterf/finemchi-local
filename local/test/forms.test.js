@@ -84,8 +84,8 @@ test('classement : conserve chaque rang, exige un choix pour les contrats ambigu
   assert.equal(matchRankedDestination(question('Quel est votre pays de 1er choix ?', ['Czech Republic : 2']), destinations), 'Czech Republic : 2')
   assert.equal(matchRankedDestination(question('Quel est votre pays de 2eme choix ?', ['Italy*: 1 (mars)', 'Italy*: 1 (juillet)']), destinations), 'Italy*: 1 (juillet)')
   assert.equal(matchRankedDestination(question('Quel est votre pays de 3ème choix ?', ['Egypt : 1 GAP', 'Egypt : 1']), destinations), null)
-  assert.equal(matchRankedDestination(question('Quel est votre pays de 4ème choix ?', ['France : 1']), destinations), 'France : 1')
-  assert.equal(matchRankedDestination(question('Quel est votre pays de 5eme choix ?', ['Germany : 1']), destinations), 'Germany : 1')
+  assert.equal(matchRankedDestination(question('Quel est votre pays de 4ème choix ?', ['France : 1']), destinations), null)
+  assert.equal(matchRankedDestination(question('Quel est votre pays de 5eme choix ?', ['Germany : 1', 'NONE']), destinations), 'NONE')
   assert.equal(matchRankedDestination(question('Quel est votre pays de 5eme choix ?', ['France : 1']), destinations), null)
   assert.equal(matchRankedDestination(question('Quel est votre pays de 3ème choix ?', ['Egypt : 1']), destinations.slice(0, 2)), null)
   assert.equal(matchRankedDestination(question('Quel est votre pays de 2ème choix ?', ['Italy*: 1 (mars)']), destinations), null)
@@ -128,8 +128,8 @@ test('Chrome suit tous les rangs et deux sections homonymes, puis attend Envoyer
     ${section(0, item('Quel est votre pays de 1er choix ?', radio(['Czech Republic : 2', 'France : 1'])))}
     ${section(1, item('Quel est votre pays de 2eme choix ?', dropdown(['Italy*: 1 (mars)', 'Italy*: 1 (juillet)'])))}
     ${section(2, item('Quel est votre pays de 3ème choix ?', radio(['Egypt : 1 GAP', 'Egypt : 1'])))}
-    ${section(3, item('Quel est votre pays de 4eme choix ?', radio(['France : 1', 'Germany : 1'])))}
-    ${section(4, item('Quel est votre pays de 5eme choix ?', radio(['Germany : 1', 'France : 1'])))}
+    ${section(3, item('Quel est votre pays de 4eme choix ?', radio(['France : 1', 'Aucun'])))}
+    ${section(4, item('Quel est votre pays de 5eme choix ?', radio(['Germany : 1', 'N/A'])))}
     ${section(5, item('Programme', radio(['SCORE', 'SCOPE', 'SCORE et SCOPE'])))}
     ${section(6, item('Programme', radio(['SCORE', 'SCOPE', 'SCORE et SCOPE'])))}
     ${section(7, item('Nom', '<input required>'), true)}
@@ -141,12 +141,12 @@ test('Chrome suit tous les rangs et deux sections homonymes, puis attend Envoyer
   })
   const asked = []
   const result = await prepareLocalForm(page, { url }, {
-    destinations:['République tchèque', 'Italy*: 1 (juillet)', 'Égypte', 'France', 'Allemagne'],
+    destinations:['République tchèque', 'Italy*: 1 (juillet)', 'Égypte'],
     fields:[{ labels:['Type de programme'], value:'SCORE et SCOPE' }, { labels:['Nom'], value:'Essai' }]
   }, { ask:async question => { asked.push(question.label); return 'Egypt : 1 GAP' } })
   assert.equal(result.status, 'ready')
   assert.deepEqual(asked, ['Quel est votre pays de 3ème choix ?'])
-  assert.deepEqual(result.answers.map(answer => answer.value), ['Czech Republic : 2', 'Italy*: 1 (juillet)', 'Egypt : 1 GAP', 'France : 1', 'Germany : 1', 'SCORE et SCOPE', 'SCORE et SCOPE', 'Essai'])
+  assert.deepEqual(result.answers.map(answer => answer.value), ['Czech Republic : 2', 'Italy*: 1 (juillet)', 'Egypt : 1 GAP', 'Aucun', 'N/A', 'SCORE et SCOPE', 'SCORE et SCOPE', 'Essai'])
   assert.equal(await page.$eval('#page-7', element => element.hidden), false)
   assert.equal(posts, 0)
 })
@@ -384,6 +384,28 @@ async function localPage(t, body, confirmation) {
   return { page, stats }
 }
 const optional = label => `<div role="listitem"><div role="heading">${label}</div><div>Zone inconnue</div></div>`
+
+test('CIN : le champ texte reçoit le numéro et le dépôt homonyme demande un PDF', async t => {
+  const folder = await mkdtemp(join(tmpdir(), 'finemchi-cin-'))
+  t.after(() => rm(folder, { recursive: true, force: true }))
+  const pdf = join(folder, 'carte.pdf')
+  await writeFile(pdf, '%PDF-1.4')
+  const { page, stats } = await localPage(t, [
+    item('CIN', '<input type="text">'),
+    item('CIN', '<input type="file" accept="application/pdf">'),
+    '<button type="submit">Envoyer</button>'
+  ].join(''))
+  const profile = { fields: [{ labels: ['Numéro de CIN', 'CIN'], value: 'AB0017' }], pdfDirectory: folder }
+  const asked = []
+  await prepareLocalForm(page, { url }, profile, { ask: async question => {
+    asked.push([question.type, question.label, question.options, question.suggestedAnswer])
+    return pdf
+  } })
+  assert.deepEqual(asked, [['file', 'CIN', [pdf], undefined]])
+  assert.equal(await page.$eval('input[type=text]', input => input.value), 'AB0017')
+  assert.equal(await page.$eval('input[type=file]', input => input.files[0].name), 'carte.pdf')
+  assert.equal(stats.posts, 0)
+})
 const toggle = (value, checked = false) => `<div role="checkbox" data-value="${value}" aria-checked="${checked}" onclick="this.setAttribute('aria-checked', this.getAttribute('aria-checked') !== 'true')">${value}</div>`
 
 test('question facultative inconnue ignorée, obligatoire inconnue toujours en erreur', async t => {

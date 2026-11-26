@@ -1,13 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createLocalRuntime, formLinks } from '../runtime.js'
 import { cleanPhone } from '../runtime-whatsapp.js'
+import { matchRankedDestination } from '../ranked-destinations.js'
 
 const groupId = '12345@g.us'
+const otherGroupId = '54321@g.us'
 const personalId = '67890@c.us'
 const formUrl = 'https://docs.google.com/forms/d/e/FORM123/viewform'
 
@@ -28,6 +30,7 @@ function mockDependencies(prepareForm, checkSubmitted = async () => false) {
     session.destroy = async () => {}
     session.getChats = async () => [
       { id: { _serialized: groupId }, name: 'Groupe' },
+      { id: { _serialized: otherGroupId }, name: 'Autre groupe' },
       { id: { _serialized: personalId }, name: 'Privé' }
     ]
     session.getChatById = async id => ({ id: { _serialized: id }, fetchMessages: async () => [] })
@@ -57,9 +60,123 @@ function mockDependencies(prepareForm, checkSubmitted = async () => false) {
   return { sessions, pages, createSession, browserDriver, prepareForm, checkSubmitted }
 }
 
+async function connectWhatsApp(runtime) {
+  await runtime.dispatch({ type: 'whatsapp.setEnabled', enabled: true })
+  await runtime.dispatch({ type: 'whatsapp.start' })
+  await waitFor(() => runtime.getState().whatsapp.chats.length > 0)
+}
+
 function message(chatId, url, id = 'msg-1') {
   return { from: chatId, id: { _serialized: id }, timestamp: Math.ceil(Date.now() / 1000), body: url }
 }
+
+test('destinations : migre cinq rangs, refuse les doublons et garde la ligne vide', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'finemchi-destinations-'))
+  t.after(() => rm(dataDir, { recursive: true, force: true }))
+  const path = join(dataDir, 'state.json')
+  const previous = ['France', '', 'Italie', 'Espagne', 'Portugal']
+  await writeFile(path, JSON.stringify({ version: 1, destinations: previous }))
+  const runtime = createLocalRuntime({ dataDir })
+  await runtime.start()
+  assert.deepEqual(runtime.getState().destinations, previous.slice(0, 3))
+  assert.deepEqual(JSON.parse(await readFile(path, 'utf8')).destinations, previous.slice(0, 3))
+  const save = destinations => runtime.dispatch({ type: 'destinations.save', destinations })
+  await assert.rejects(save(['Portugal', '', 'Brésil', '']), { message: 'Trois destinations au plus.' })
+  await assert.rejects(save(['Portugal', 'portugal']), { message: 'Un pays apparaît deux fois.' })
+  await assert.rejects(save(['Brésil', '', ' BRESIL ']), { message: 'Un pays apparaît deux fois.' })
+  assert.deepEqual(runtime.getState().destinations, previous.slice(0, 3))
+  assert.deepEqual((await save(['', '', ''])).destinations, ['', '', ''])
+  const ranking = ['Portugal', '', 'Brésil']
+  assert.deepEqual((await save(ranking)).destinations, ranking)
+  await runtime.stop()
+})
+
+test('un rang vide ou au-delà du troisième choisit l’option Aucun disponible', () => {
+  const destinations = ['Portugal', '', 'Brésil']
+  for (const label of ['2e choix de pays', '4e choix de pays', '5e choix de pays']) {
+    for (const none of ['Aucun', 'AUCUNE', 'None', 'N/A']) {
+      assert.equal(matchRankedDestination({ label, kind: 'choice', options: ['Portugal', none] }, destinations), none)
+    }
+    assert.equal(matchRankedDestination({ label, kind: 'choice', options: ['Portugal'] }, destinations), null)
+    assert.equal(matchRankedDestination({ label, kind: 'text' }, destinations), null)
+  }
+})
+
+test('la fiche limite le programme et le niveau d’anglais aux valeurs proposées', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'finemchi-fiche-'))
+  t.after(() => rm(dataDir, { recursive: true, force: true }))
+  const runtime = createLocalRuntime({ dataDir })
+  await runtime.start()
+  const save = (label, value) => runtime.dispatch({ type: 'profile.save', profile: { fields: [{ labels: [label], value }] } })
+  await assert.rejects(save('Type de programme', 'Autre'), /programme/)
+  await assert.rejects(save('English level', 'C3'), /anglais/)
+  for (const value of ['', ...runtime.getState().exchangeOptions.programs]) await save('Programme', value)
+  for (const value of ['', 'A1', 'A2', 'B1', 'B2', 'C1', 'C2']) await save('Niveau en anglais', value)
+  await runtime.stop()
+})
+
+test('WhatsApp désactivé refuse les démarrages, ferme la session et efface les points de reprise', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'finemchi-whatsapp-'))
+  t.after(() => rm(dataDir, { recursive: true, force: true }))
+  const deps = mockDependencies()
+  const runtime = createLocalRuntime({ dataDir, ...deps })
+  await runtime.start()
+  assert.equal(runtime.getState().whatsappEnabled, false)
+  assert.equal(deps.sessions.length, 0)
+  const enabled = value => runtime.dispatch({ type: 'whatsapp.setEnabled', enabled: value })
+  for (const value of [null, undefined, 'false', 1]) await assert.rejects(enabled(value), /invalide/)
+  for (const type of ['monitor.start', 'whatsapp.start', 'whatsapp.pair']) {
+    await assert.rejects(runtime.dispatch({ type }), { message: 'Active WhatsApp dans les réglages.' })
+  }
+  await connectWhatsApp(runtime)
+  await runtime.dispatch({ type: 'chat.select', chatId: groupId })
+  await runtime.dispatch({ type: 'monitor.start' })
+  const client = deps.sessions[0]
+  let destroyed = false
+  client.destroy = async () => {
+    destroyed = true
+    client.emit('disconnected', 'NAVIGATION')
+  }
+  client.emit('message_create', message(groupId, 'Message sans lien'))
+  const off = await enabled(false)
+  assert.equal(destroyed, true)
+  assert.equal(off.monitoring, false)
+  assert.deepEqual(off.whatsapp, { status: 'idle', pairingCode: '', chats: [] })
+  const saved = JSON.parse(await readFile(join(dataDir, 'state.json'), 'utf8'))
+  assert.equal(saved.monitorSince, null)
+  assert.deepEqual(saved.checkpoints, {})
+  client.emit('message_create', message(groupId, formUrl))
+  assert.equal(runtime.getState().activeJob, null)
+  await assert.rejects(runtime.dispatch({ type: 'monitor.start' }), /Active WhatsApp/)
+  await runtime.stop()
+  const restored = createLocalRuntime({ dataDir, ...deps })
+  await restored.start()
+  assert.equal(restored.getState().whatsappEnabled, false)
+  assert.equal(deps.sessions.length, 1)
+  await restored.stop()
+})
+
+test('la migration WhatsApp tient compte de l’écoute et des discussions déjà sélectionnées', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'finemchi-migration-'))
+  t.after(() => rm(dataDir, { recursive: true, force: true }))
+  const cases = [
+    [{}, false, [], 0],
+    [{ selectedChatIds: [personalId] }, true, [], 0],
+    [{ selectedChatIds: [personalId, otherGroupId, groupId] }, true, [otherGroupId], 0],
+    [{ monitoring: true }, true, [], 1],
+    [{ whatsappEnabled: false, monitoring: true, selectedChatIds: [groupId] }, false, [groupId], 0]
+  ]
+  for (const [previous, enabled, selection, sessions] of cases) {
+    await writeFile(join(dataDir, 'state.json'), JSON.stringify({ version: 1, ...previous }))
+    const deps = mockDependencies()
+    const runtime = createLocalRuntime({ dataDir, ...deps })
+    await runtime.start()
+    assert.equal(runtime.getState().whatsappEnabled, enabled)
+    assert.deepEqual(runtime.getState().selectedChatIds, selection)
+    assert.equal(deps.sessions.length, sessions)
+    await runtime.stop()
+  }
+})
 
 test('les clés IA restent hors de l’état et une correspondance ne se mémorise que sur confirmation inchangée', async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'finemchi-ai-'))
@@ -79,8 +196,7 @@ test('les clés IA restent hors de l’état et une correspondance ne se mémori
     assert.equal(runtime.getState().ai.keyPresent, true)
     assert.doesNotMatch(JSON.stringify(runtime.getState()), /secret-test/)
     assert.doesNotMatch(await readFile(join(dataDir, 'state.json'), 'utf8'), /secret-test/)
-    await runtime.dispatch({ type: 'whatsapp.start' })
-    await waitFor(() => runtime.getState().whatsapp.status === 'ready')
+    await connectWhatsApp(runtime)
     await runtime.dispatch({ type: 'chat.select', chatId: groupId })
     await runtime.dispatch({ type: 'monitor.start' })
     deps.sessions[0].emit('message_create', message(groupId, 'https://docs.google.com/forms/d/e/FORM1/viewform', 'first'))
@@ -120,8 +236,7 @@ test('statut IA stocké, associations transmises sans clé, réponse retenue san
     await runtime.start()
     await runtime.dispatch({ type: 'profile.save', profile: { fields: [] } })
     await runtime.dispatch({ type: 'ai.save', mode: 'assisted', provider: 'deepseek', key: '' })
-    await runtime.dispatch({ type: 'whatsapp.start' })
-    await waitFor(() => runtime.getState().whatsapp.status === 'ready')
+    await connectWhatsApp(runtime)
     await runtime.dispatch({ type: 'chat.select', chatId: groupId })
     await runtime.dispatch({ type: 'monitor.start' })
     deps.sessions[0].emit('message_create', message(groupId, 'https://docs.google.com/forms/d/e/FORM1/viewform', 'a'))
@@ -157,7 +272,7 @@ test('accepte seulement les liens Google Forms et valide le numéro de liaison',
   assert.throws(() => cleanPhone('0600000000'), /numéro international/)
 })
 
-test('surveille plusieurs discussions, persiste les alias et évite les doublons après redémarrage', async () => {
+test('remplace le groupe écouté, persiste les alias et évite les doublons après redémarrage', async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'finemchi-runtime-'))
   try {
     const deps = mockDependencies(async (_page, _job, _profile, { onOpened }) => {
@@ -169,13 +284,18 @@ test('surveille plusieurs discussions, persiste les alias et évite les doublons
     })
     const runtime = createLocalRuntime({ dataDir, ...deps })
     await runtime.start()
-    await runtime.dispatch({ type: 'whatsapp.start' })
-    await waitFor(() => runtime.getState().whatsapp.status === 'ready')
+    await connectWhatsApp(runtime)
     await runtime.dispatch({ type: 'chat.select', chatId: groupId })
-    await runtime.dispatch({ type: 'chat.select', chatId: personalId })
     await runtime.dispatch({ type: 'monitor.start' })
-    deps.sessions[0].emit('message_create', message(groupId, 'https://forms.gle/abc'))
-    deps.sessions[0].emit('message_create', message(personalId, formUrl, 'msg-2'))
+    await assert.rejects(runtime.dispatch({ type: 'chat.select', chatId: personalId }), /inconnue/)
+    const earliest = Date.now() - 5 * 60 * 1000
+    await runtime.dispatch({ type: 'chat.select', chatId: otherGroupId })
+    assert.deepEqual(runtime.getState().selectedChatIds, [otherGroupId])
+    const saved = JSON.parse(await readFile(join(dataDir, 'state.json'), 'utf8'))
+    assert.ok(saved.checkpoints[otherGroupId] >= earliest && saved.checkpoints[otherGroupId] <= Date.now() - 5 * 60 * 1000)
+    deps.sessions[0].emit('message_create', message(groupId, 'https://forms.gle/ancien'))
+    deps.sessions[0].emit('message_create', message(otherGroupId, 'https://forms.gle/abc'))
+    deps.sessions[0].emit('message_create', message(otherGroupId, formUrl, 'msg-2'))
     await waitFor(() => runtime.getState().activeJob?.status === 'ready')
     assert.equal(runtime.getState().queue.length, 0)
     assert.equal(runtime.getState().activeJob.url, 'https://forms.gle/abc')
@@ -187,11 +307,12 @@ test('surveille plusieurs discussions, persiste les alias et évite les doublons
     await resumed.start()
     assert.equal(resumed.getState().activeJob.status, 'uncertain')
     await waitFor(() => resumed.getState().whatsapp.status === 'ready')
-    deps.sessions.at(-1).emit('message_create', message(personalId, formUrl, 'msg-3'))
+    assert.deepEqual(resumed.getState().selectedChatIds, [otherGroupId])
+    deps.sessions.at(-1).emit('message_create', message(otherGroupId, formUrl, 'msg-3'))
     await new Promise(resolve => setTimeout(resolve, 30))
     assert.equal(resumed.getState().queue.length, 0)
     await resumed.dispatch({ type: 'form.cancel' })
-    deps.sessions.at(-1).emit('message_create', message(groupId, 'https://forms.gle/abc', 'msg-4'))
+    deps.sessions.at(-1).emit('message_create', message(otherGroupId, 'https://forms.gle/abc', 'msg-4'))
     await new Promise(resolve => setTimeout(resolve, 30))
     assert.equal(resumed.getState().activeJob, null)
     assert.equal(resumed.getState().queue.length, 0)
@@ -210,8 +331,7 @@ test('annuler une question libère le formulaire suivant', async () => {
     })
     const runtime = createLocalRuntime({ dataDir, ...deps })
     await runtime.start()
-    await runtime.dispatch({ type: 'whatsapp.start' })
-    await waitFor(() => runtime.getState().whatsapp.status === 'ready')
+    await connectWhatsApp(runtime)
     await runtime.dispatch({ type: 'chat.select', chatId: groupId })
     await runtime.dispatch({ type: 'monitor.start' })
     deps.sessions[0].emit('message_create', message(groupId, 'https://docs.google.com/forms/d/e/FORM1/viewform', 'first'))
@@ -238,8 +358,7 @@ test('reprend un formulaire en pause dans le même onglet', async () => {
     })
     const runtime = createLocalRuntime({ dataDir, ...deps })
     await runtime.start()
-    await runtime.dispatch({ type: 'whatsapp.start' })
-    await waitFor(() => runtime.getState().whatsapp.status === 'ready')
+    await connectWhatsApp(runtime)
     await runtime.dispatch({ type: 'chat.select', chatId: groupId })
     await runtime.dispatch({ type: 'monitor.start' })
     deps.sessions[0].emit('message_create', message(groupId, formUrl))
@@ -266,8 +385,7 @@ test('annuler pendant le lancement de Chrome laisse avancer la file', async () =
     }
     const runtime = createLocalRuntime({ dataDir, ...deps })
     await runtime.start()
-    await runtime.dispatch({ type: 'whatsapp.start' })
-    await waitFor(() => runtime.getState().whatsapp.status === 'ready')
+    await connectWhatsApp(runtime)
     await runtime.dispatch({ type: 'chat.select', chatId: groupId })
     await runtime.dispatch({ type: 'monitor.start' })
     deps.sessions[0].emit('message_create', message(groupId, 'https://docs.google.com/forms/d/e/FORM1/viewform', 'first'))
@@ -290,8 +408,7 @@ test('le rattrapage conserve les anciens messages reçus pendant un événement 
     const deps = mockDependencies(async (_page, job) => ({ title: job.url, answers: [] }))
     const runtime = createLocalRuntime({ dataDir, ...deps })
     await runtime.start()
-    await runtime.dispatch({ type: 'whatsapp.start' })
-    await waitFor(() => runtime.getState().whatsapp.status === 'ready')
+    await connectWhatsApp(runtime)
     await runtime.dispatch({ type: 'chat.select', chatId: groupId })
     let releaseHistory
     deps.sessions[0].getChatById = async id => ({
@@ -319,8 +436,7 @@ test('un onglet fermé garde le formulaire incertain jusqu’à confirmation man
     const deps = mockDependencies(async () => ({ title: 'Essai', answers: [] }), async () => assert.fail('Un onglet fermé ne doit pas être vérifié'))
     const runtime = createLocalRuntime({ dataDir, ...deps })
     await runtime.start()
-    await runtime.dispatch({ type: 'whatsapp.start' })
-    await waitFor(() => runtime.getState().whatsapp.status === 'ready')
+    await connectWhatsApp(runtime)
     await runtime.dispatch({ type: 'chat.select', chatId: groupId })
     await runtime.dispatch({ type: 'monitor.start' })
     deps.sessions[0].emit('message_create', message(groupId, formUrl))
@@ -343,8 +459,7 @@ test('un onglet fermé garde le formulaire incertain jusqu’à confirmation man
 
 async function startMonitoring(runtime, deps) {
   await runtime.start()
-  await runtime.dispatch({ type: 'whatsapp.start' })
-  await waitFor(() => runtime.getState().whatsapp.status === 'ready')
+  await connectWhatsApp(runtime)
   await runtime.dispatch({ type: 'chat.select', chatId: groupId })
   await runtime.dispatch({ type: 'monitor.start' })
 }
@@ -463,8 +578,7 @@ test('un message modifié contenant un lien est traité sans refaire un lien dé
     const deps = mockDependencies(async (_page, job) => ({ title: job.url, answers: [] }))
     const runtime = createLocalRuntime({ dataDir, ...deps })
     await runtime.start()
-    await runtime.dispatch({ type: 'whatsapp.start' })
-    await waitFor(() => runtime.getState().whatsapp.status === 'ready')
+    await connectWhatsApp(runtime)
     await runtime.dispatch({ type: 'chat.select', chatId: groupId })
     await runtime.dispatch({ type: 'monitor.start' })
     const edited = message(groupId, 'sans lien', 'edit-1')
@@ -488,8 +602,7 @@ test('une marge sur l’heure de départ accepte un message légèrement antéri
     const deps = mockDependencies(async (_page, job) => ({ title: job.url, answers: [] }))
     const runtime = createLocalRuntime({ dataDir, ...deps })
     await runtime.start()
-    await runtime.dispatch({ type: 'whatsapp.start' })
-    await waitFor(() => runtime.getState().whatsapp.status === 'ready')
+    await connectWhatsApp(runtime)
     await runtime.dispatch({ type: 'chat.select', chatId: groupId })
     await runtime.dispatch({ type: 'monitor.start' })
     const ago = minutes => Math.floor(Date.now() / 1000) - minutes * 60
@@ -525,8 +638,7 @@ test('reconnexion WhatsApp avec délai croissant, notification, remise à zéro 
     const notices = []
     const runtime = createLocalRuntime({ dataDir, ...deps, reconnectDelays: [40, 120, 300], onNotify: notice => notices.push(notice) })
     await runtime.start()
-    await runtime.dispatch({ type: 'whatsapp.start' })
-    await waitFor(() => runtime.getState().whatsapp.status === 'ready')
+    await connectWhatsApp(runtime)
     await runtime.dispatch({ type: 'chat.select', chatId: groupId })
     await runtime.dispatch({ type: 'monitor.start' })
     // Fermeture du navigateur + événement disconnected : une seule reconnexion.

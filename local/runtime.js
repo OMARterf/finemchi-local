@@ -7,7 +7,7 @@ import { chatSummary, cleanPhone, createWhatsAppSession, isChatId } from './runt
 import { prepareLocalForm, isFormSubmitted } from './forms.js'
 import { suggestFormAnswers } from './form-ai.js'
 import { normalizeLabel } from './documents.js'
-import { committees, faculties, programs } from './exchange-options.js'
+import { committees, englishLevels, faculties, programs } from './exchange-options.js'
 
 const formPath = /^\/forms\/(?:u\/\d+\/)?d\/((?:e\/)?[\w-]+)\/viewform\/?$/i
 const shortPath = /^\/[\w-]+\/?$/
@@ -42,6 +42,7 @@ const initial = () => ({
   version: 1,
   profile: { fields: [] },
   destinations: [],
+  whatsappEnabled: false,
   selectedChatIds: [],
   queue: [],
   activeJob: null,
@@ -62,7 +63,20 @@ const initial = () => ({
 
 function view(state) {
   const { version, doneKeys, monitorSince, checkpoints, ...publicState } = state
-  return structuredClone({ ...publicState, exchangeOptions: { committees, faculties, programs } })
+  return structuredClone({ ...publicState, exchangeOptions: { committees, englishLevels, faculties, programs } })
+}
+
+function validateProfileChoice({ labels, value, ranked = [] }) {
+  const keys = labels.map(normalizeLabel)
+  const check = (options, message) => {
+    if (!Array.isArray(ranked) || [value, ...ranked].some(choice => choice !== '' && !options.includes(choice))) throw Error(message)
+  }
+  if (keys.some(key => ['programme', 'type de programme', 'type de programme s auquel s vous souhaitez participer'].includes(key))) {
+    check(programs, 'Choisis un programme dans la liste.')
+  }
+  if (keys.some(key => ['niveau d anglais', 'niveau en anglais', 'english level'].includes(key))) {
+    check(englishLevels, 'Choisis un niveau d’anglais dans la liste.')
+  }
 }
 
 class DuplicateForm extends Error {}
@@ -86,6 +100,7 @@ export function createLocalRuntime({
   let state = initial()
   let session, browser, browserOpening, page, currentRun, answerQuestion, preparing = false, pendingResume = false, stopped = false, closed = false, reconnectTimer, reconnectAttempt = 0
   let sessionGeneration = 0
+  let sessionLaunch
   let aiKeyPresent = false
   let aiRequest
   let aiRevision = 0
@@ -113,16 +128,24 @@ export function createLocalRuntime({
     }, delay)
   }
 
+  async function closeSession() {
+    const client = session
+    const launch = sessionLaunch
+    session = null
+    if (client) {
+      await client.destroy().catch(() => {})
+      // Ferme aussi Chrome si la désactivation précède la fin de son lancement.
+      launch.abort()
+    }
+  }
+
   async function startSession(phone) {
     if (!phone && session && ['connecting', 'syncing', 'ready'].includes(state.whatsapp.status)) return
     const generation = ++sessionGeneration
-    if (session) {
-      const old = session
-      session = null
-      await old.destroy().catch(() => {})
-    }
+    if (session) await closeSession()
     if (stopped || generation !== sessionGeneration) return
-    const client = createSession(dataDir, phone)
+    sessionLaunch = new AbortController()
+    const client = createSession(dataDir, phone, sessionLaunch.signal)
     session = client
     state.whatsapp = { ...state.whatsapp, status: 'connecting', pairingCode: '' }
     await save()
@@ -203,8 +226,15 @@ export function createLocalRuntime({
 
   async function refreshChats() {
     if (stopped || !session || state.whatsapp.status !== 'ready') return
-    const chats = (await session.getChats()).map(chatSummary).filter(Boolean)
-    if (stopped) return
+    const client = session
+    let chats
+    try {
+      chats = (await client.getChats()).map(chatSummary).filter(chat => chat?.kind === 'group')
+    } catch (error) {
+      if (client !== session || stopped) return
+      throw error
+    }
+    if (stopped || session !== client) return
     state.whatsapp.chats = chats.sort((a, b) => a.name.localeCompare(b.name, 'fr'))
     await save()
   }
@@ -230,19 +260,21 @@ export function createLocalRuntime({
 
   async function scanHistory() {
     if (stopped || !session || state.whatsapp.status !== 'ready' || !state.monitoring) return
+    const client = session
     for (const id of state.selectedChatIds) {
       if (stopped) return
       try {
         const minimumAt = Math.max((state.monitorSince ?? 0) - startMargin, state.checkpoints[id] ?? 0)
-        const chat = await session.getChatById(id)
+        const chat = await client.getChatById(id)
         const messages = [...await chat.fetchMessages({ limit: 50 })].sort((a, b) => Number(a.timestamp) - Number(b.timestamp))
-        if (stopped) return
+        if (stopped || session !== client || !state.monitoring || !state.selectedChatIds.includes(id)) return
         if (messages.length === 50 && state.checkpoints[id] && Number(messages[0].timestamp) * 1000 > minimumAt) {
           state.notice = 'Historique incomplet pour ' + (chat.name || id) + '. Vérifie les messages anciens dans WhatsApp.'
           await save()
         }
         for (const message of messages) await receiveMessage(message, minimumAt)
       } catch (error) {
+        if (stopped || session !== client || !state.monitoring || !state.selectedChatIds.includes(id)) return
         state.notice = 'Historique WhatsApp indisponible pour ' + id + ' : ' + error.message
         await save()
       }
@@ -411,6 +443,15 @@ export function createLocalRuntime({
     if (!preparing) background(pump())
   }
 
+  function stopMonitoring() {
+    state.monitoring = false
+    state.monitorSince = null
+    state.checkpoints = {}
+    clearTimeout(reconnectTimer)
+    reconnectTimer = null
+    reconnectAttempt = 0
+  }
+
   async function dispatch(action) {
     if (!action || typeof action.type !== 'string') throw Error('Action invalide.')
     switch (action.type) {
@@ -435,16 +476,33 @@ export function createLocalRuntime({
             action.profile.fields.some(field => !Array.isArray(field.labels) || !field.labels.every(label => typeof label === 'string') || typeof field.value !== 'string')) {
           throw Error('Fiche de profil invalide.')
         }
+        action.profile.fields.forEach(validateProfileChoice)
         state.profile = structuredClone(action.profile)
         break
-      case 'destinations.save':
+      case 'destinations.save': {
         if (!Array.isArray(action.destinations) || !action.destinations.every(value => typeof value === 'string')) throw Error('Destinations invalides.')
+        if (action.destinations.length > 3) throw Error('Trois destinations au plus.')
+        const countries = action.destinations.filter(value => value.trim()).map(normalizeLabel)
+        if (new Set(countries).size !== countries.length) throw Error('Un pays apparaît deux fois.')
         state.destinations = [...action.destinations]
         break
+      }
+      case 'whatsapp.setEnabled':
+        if (typeof action.enabled !== 'boolean') throw Error('Le réglage WhatsApp est invalide.')
+        state.whatsappEnabled = action.enabled
+        if (!action.enabled) {
+          stopMonitoring()
+          ++sessionGeneration
+          state.whatsapp = initial().whatsapp
+          await closeSession()
+        }
+        break
       case 'whatsapp.start':
+        if (!state.whatsappEnabled) throw Error('Active WhatsApp dans les réglages.')
         background(startSession())
         return getState()
       case 'whatsapp.pair':
+        if (!state.whatsappEnabled) throw Error('Active WhatsApp dans les réglages.')
         if (state.whatsapp.status === 'ready') throw Error('WhatsApp est déjà connecté.')
         background(startSession(cleanPhone(action.phone)))
         return getState()
@@ -453,15 +511,14 @@ export function createLocalRuntime({
         return getState()
       case 'chat.select':
         if (!isChatId(action.chatId) || !state.whatsapp.chats.some(chat => chat.id === action.chatId)) throw Error('Discussion WhatsApp inconnue.')
-        if (!state.selectedChatIds.includes(action.chatId)) {
-          state.selectedChatIds.push(action.chatId)
-          if (state.monitoring) state.checkpoints[action.chatId] = Date.now() - startMargin
-        }
+        if (state.monitoring && !state.selectedChatIds.includes(action.chatId)) state.checkpoints[action.chatId] = Date.now() - startMargin
+        state.selectedChatIds = [action.chatId]
         break
       case 'chat.deselect':
         state.selectedChatIds = state.selectedChatIds.filter(id => id !== action.chatId)
         break
       case 'monitor.start':
+        if (!state.whatsappEnabled) throw Error('Active WhatsApp dans les réglages.')
         if (!state.selectedChatIds.length) throw Error('Choisis au moins une discussion WhatsApp.')
         if (state.whatsapp.status !== 'ready') throw Error('Connecte WhatsApp avant de démarrer la surveillance.')
         state.monitorSince ??= Date.now()
@@ -470,9 +527,7 @@ export function createLocalRuntime({
         background(scanHistory())
         return getState()
       case 'monitor.stop':
-        state.monitoring = false
-        state.monitorSince = null
-        state.checkpoints = {}
+        stopMonitoring()
         break
       case 'question.answer':
         if (!answerQuestion || (action.answer !== null && typeof action.answer !== 'string' && !(Array.isArray(action.answer) && action.answer.every(value => typeof value === 'string')))) throw Error('Aucune question en attente ou réponse invalide.')
@@ -483,8 +538,12 @@ export function createLocalRuntime({
         if (action.saveAnswer === true && typeof action.answer === 'string' && action.answer.trim() && typeof state.question?.label === 'string' && state.question.type !== 'file' && !state.question.checkbox) {
           const wanted = normalizeLabel(state.question.label)
           const field = state.profile.fields.find(item => item.labels.some(label => normalizeLabel(label) === wanted))
-          if (!field) state.profile.fields.push({ labels: [state.question.label], value: action.answer })
-          else if (!String(field.value ?? '').trim()) field.value = action.answer
+          if (!field || !String(field.value ?? '').trim()) {
+            const labels = field?.labels ?? [state.question.label]
+            validateProfileChoice({ labels, value: action.answer })
+            if (field) field.value = action.answer
+            else state.profile.fields.push({ labels, value: action.answer })
+          }
         }
         answerQuestion.resolve(action.answer)
         answerQuestion = null
@@ -620,6 +679,10 @@ export function createLocalRuntime({
     closed = false
     const saved = await store.read()
     if (saved) state = { ...initial(), ...saved, whatsapp: { ...initial().whatsapp, ...saved.whatsapp, status: 'idle', pairingCode: '', chats: [] }, browser: { mode: 'dedicated', status: 'idle' }, question: null }
+    state.destinations = state.destinations.slice(0, 3)
+    state.whatsappEnabled = saved?.whatsappEnabled ?? Boolean(state.monitoring || state.selectedChatIds.length)
+    state.selectedChatIds = state.selectedChatIds.filter(id => isChatId(id) && id.endsWith('@g.us')).slice(0, 1)
+    if (!state.whatsappEnabled) stopMonitoring()
     if (!['off', 'assisted', 'auto'].includes(state.ai?.mode) || !['deepseek', 'cerebras'].includes(state.ai?.provider)) state.ai = initial().ai
     else state.ai = { mode: state.ai.mode, provider: state.ai.provider }
     if (typeof state.aiStatus !== 'string' || state.aiStatus.length > 40) state.aiStatus = ''
@@ -633,7 +696,7 @@ export function createLocalRuntime({
       } else if (job.status !== 'uncertain') job.status = 'paused'
     }
     await save()
-    if (state.monitoring) background(startSession())
+    if (state.whatsappEnabled && state.monitoring) background(startSession())
     if (state.queue.length) background(pump())
   }
 
@@ -648,7 +711,7 @@ export function createLocalRuntime({
     answerQuestion = null
     for (const job of [state.activeJob, ...state.parked]) if (job && !['ready', 'uncertain'].includes(job.status)) job.status = 'paused'
     await save()
-    if (session) await session.destroy().catch(() => {})
+    if (session) await closeSession()
     if (browserOpening) await browserOpening.catch(() => {})
     if (browser) state.browser.mode === 'dedicated' && !keepBrowser ? await browser.close().catch(() => {}) : await browser.disconnect()
     await Promise.allSettled([...tasks])

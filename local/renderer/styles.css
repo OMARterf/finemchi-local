@@ -209,6 +209,7 @@ dialog .actions{justify-content:flex-end}
 .notice.error { background: var(--red-bg); color: var(--red); }
 .notice.engine { background: var(--amber-bg); color: var(--amber); }
 .error-text { color: var(--red); }
+.kv input[aria-invalid=true] { box-shadow: inset 3px 0 0 var(--red); }
 .note { color: var(--meta); font-size: 13px; }
 .notice-text { color: var(--amber); }
 .job-title { color: var(--dim); overflow-wrap: anywhere; margin: var(--s2) 0 0; }
@@ -261,7 +262,6 @@ dialog .actions{justify-content:flex-end}
   padding-top: var(--s5);
   border-top: 1px solid var(--line);
 }
-.monitor .group-list { margin: var(--s2) 0 0; padding-left: var(--s5); color: var(--dim); }
 .monitor .actions { margin-top: var(--s4); }
 #job-lists { margin-top: var(--s6); }
 .job-list + .job-list { margin-top: var(--s4); }
@@ -301,6 +301,33 @@ dialog .actions{justify-content:flex-end}
   cursor: pointer;
 }
 .chat-list small { display: block; color: var(--meta); overflow-wrap: anywhere; }
+.wa-switch {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  margin: var(--s4) 0;
+  cursor: pointer;
+}
+.wa-switch input {
+  appearance: none;
+  width: 40px;
+  height: 22px;
+  padding: 3px;
+  margin: 0;
+  border-radius: 11px;
+  background: var(--line-2);
+  cursor: pointer;
+}
+.wa-switch input::after {
+  content: '';
+  display: block;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--text);
+}
+.wa-switch input:checked { background: var(--green); }
+.wa-switch input:checked::after { transform: translateX(18px); background: var(--on-go); }
 .wa-block + .wa-block { margin-top: var(--s6); border-top: 1px solid var(--line); }
 .code { font-size: 20px; }
 

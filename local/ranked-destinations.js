@@ -1,6 +1,7 @@
 import { normalizeLabel } from './documents.js'
 
 const countries = new Map()
+const noDestination = new Set(['aucun', 'aucune', 'none', 'n/a'].map(normalizeLabel))
 const displayNames = ['fr', 'en'].map(language => new Intl.DisplayNames([language], { type:'region' }))
 for (let first = 65; first <= 90; first++) {
   for (let second = 65; second <= 90; second++) {
@@ -34,8 +35,8 @@ export function rankedDestinationIndex(label) {
 export function matchRankedDestination(question, destinations = []) {
   const index = rankedDestinationIndex(question.label)
   if (index === null) return undefined
-  const saved = destinations[index]?.trim()
-  if (!saved) return null
+  const saved = index < 3 ? destinations[index]?.trim() : ''
+  if (!saved) return question.options?.find(option => noDestination.has(normalizeLabel(option))) ?? null
   if (question.kind === 'text') return saved
   const exact = question.options.filter(option => normalizeLabel(option) === normalizeLabel(saved))
   if (exact.length === 1) return exact[0]

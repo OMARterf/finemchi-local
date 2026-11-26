@@ -13,12 +13,12 @@ export function cleanPhone(value) {
   return digits
 }
 
-export function createWhatsAppSession(dataDir, phone) {
+export function createWhatsAppSession(dataDir, phone, signal) {
   return new whatsapp.Client({
     authStrategy: new whatsapp.LocalAuth({ dataPath: join(dataDir, 'whatsapp') }),
     pairWithPhoneNumber: phone ? { phoneNumber: phone, showNotification: true } : undefined,
     webVersionCache: { type: 'none' },
-    puppeteer: { channel: 'chrome', headless: false, defaultViewport: null },
+    puppeteer: { channel: 'chrome', headless: false, defaultViewport: null, signal },
     userAgent: false
   })
 }
