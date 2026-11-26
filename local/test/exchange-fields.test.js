@@ -86,3 +86,47 @@ test('programme : SCORE seul et SCORE avec SCOPE restent distincts', () => {
   assert.equal(matchExchangeField(choice('Type de programme', ['SCOPE', 'SCOPE']), field(['Type de programme'], 'SCOPE')), null)
   assert.equal(matchExchangeField(text('Programme de destination'), field(['Type de programme'], 'SCOPE')), undefined)
 })
+
+test('les variantes du comité et de la faculté reconnaissent un choix unique', () => {
+  const committee = field(['Comité local'], 'Medcine Casa')
+  for (const label of ['Comité', 'Local committee', 'LC']) {
+    assert.equal(matchExchangeField(choice(label, ['Casablanca', 'Rabat']), committee), 'Casablanca', label)
+    assert.equal(matchExchangeField(choice(label, ['Casablanca', "Medec'In-Casa"]), committee), null, label)
+  }
+
+  const faculty = field(['Faculté'], 'FMPR')
+  const option = 'Faculté de Médecine et de Pharmacie de Rabat (FMPR)'
+  for (const label of ['Établissement', 'Faculty', 'University', 'Faculté / Université']) {
+    assert.equal(matchExchangeField(choice(label, [option, 'FMPC']), faculty), option, label)
+  }
+  assert.equal(matchExchangeField(choice('Faculté', ['FMPR - Rabat']), faculty), 'FMPR - Rabat')
+  assert.equal(matchExchangeField(choice('Faculté', ['FMPR - Rabat', option]), faculty), null)
+  assert.equal(matchExchangeField(choice('Faculté', ['Autre faculté (FMPR2)']), faculty), null)
+})
+
+test('les variantes de l’année et du programme réutilisent les valeurs existantes', () => {
+  const year = field(['Année universitaire'], '2A')
+  for (const label of ['Niveau d’étude', 'Niveau d’études', 'Année de médecine', 'Year of study', 'Study year',
+    'En quelle année êtes-vous ?', 'Année']) {
+    assert.equal(matchExchangeField(choice(label, ['Première année', 'Deuxième année']), year), 'Deuxième année', label)
+  }
+  assert.equal(matchExchangeField(text('Année'), year), null)
+  assert.equal(matchExchangeField(text('Année de médecine'), year), '2A')
+
+  const program = field(['Type de programme'], 'SCORE')
+  for (const label of ['Type d’échange', 'Exchange program', 'Exchange programme']) {
+    assert.equal(matchExchangeField(choice(label, ['SCOPE', 'SCORE (GAP inclus)']), program), 'SCORE (GAP inclus)', label)
+  }
+})
+
+test('le niveau d’anglais reconnaît les codes CECR placés en tête du choix', () => {
+  const fields = field(['Niveau d’anglais'], 'B2')
+  const option = 'B2 - Intermédiaire avancé'
+  for (const label of ['Anglais', 'Level of English', 'English proficiency', 'Niveau de langue anglaise', 'English level']) {
+    assert.equal(matchExchangeField(choice(label, ['B1', option]), fields), option, label)
+    assert.equal(matchExchangeField(text(label), fields), 'B2', label)
+  }
+  assert.equal(matchExchangeField(choice('Anglais', ['Débutant', 'Intermédiaire', 'Avancé']), fields), null)
+  assert.equal(matchExchangeField(choice('Anglais', ['B2', option]), fields), null)
+  assert.equal(matchExchangeField(text('Anglais (du père)'), fields), undefined)
+})

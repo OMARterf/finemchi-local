@@ -1,14 +1,15 @@
-import { committees } from './exchange-options.js'
-import { cleanLabel, normalizeLabel } from './label-match.js'
+import { committees, englishLevels } from './exchange-options.js'
+import { cleanLabel, formatAnswer, isExcludedLabel, normalizeLabel } from './label-match.js'
 import { sameChoice } from './ranked-destinations.js'
 
 const committeeLabels = {
   city:['ville', 'comite local ville', 'comite locale ville'],
-  association:['association', 'comite local', 'comite locale']
+  association:['association', 'comite local', 'comite locale', 'comite', 'local committee', 'lc']
 }
-const facultyLabels = ['universite', 'universite d origine', 'faculte', 'faculte de medecine', 'faculte d origine']
-const yearLabel = /^(?:annee universitaire|annee d etudes?)(?: (?:20)?\d{2} (?:20)?\d{2})?$/
-const programLabel = /^(?:type de )?programme(?: s|s)?(?: (?:auquel(?: s)?|auxquels) vous souhaitez participer| souhaite(?: s)?| d echange)?$/
+const facultyLabels = ['universite', 'universite d origine', 'faculte', 'faculte de medecine', 'faculte d origine', 'etablissement', 'faculty', 'university', 'faculte universite']
+const yearLabel = /^(?:annee universitaire|annee d etudes?|niveau d etudes?|annee de medecine|year of study|study year|en quelle annee etes vous)(?: (?:20)?\d{2} (?:20)?\d{2})?$/
+const programLabel = /^(?:(?:type de )?programme(?: s|s)?(?: (?:auquel(?: s)?|auxquels) vous souhaitez participer| souhaite(?: s)?| d echange)?|type d echange|exchange program(?:me)?)$/
+const englishLabels = ['niveau d anglais', 'niveau en anglais', 'english level', 'anglais', 'level of english', 'english proficiency', 'niveau de langue anglaise']
 const exchangeLabel = label => cleanLabel(String(label ?? '').replace(/\(\s*(ville)\s*\)/gi, ' $1 '))
 
 function savedValue(fields, labelGroups) {
@@ -65,6 +66,7 @@ function programSet(value) {
 }
 
 export function matchExchangeField(question, fields = [], onAmbiguous) {
+  if (isExcludedLabel(question.label)) return undefined
   const label = exchangeLabel(question.label)
   const kind = question.kind
   const options = question.options ?? []
@@ -78,7 +80,7 @@ export function matchExchangeField(question, fields = [], onAmbiguous) {
     if (!committee) return null
     if (kind === 'text') return answerKind === 'city' ? committee.city : committee.association
     if (kind === 'choice') {
-      const choiceKind = label === 'comite local' || label === 'comite locale' ? 'either' : answerKind
+      const choiceKind = answerKind === 'association' && label !== 'association' ? 'either' : answerKind
       return uniqueChoice(options, option => committeeChoice(option, committee, choiceKind), onAmbiguous)
     }
     return null
@@ -89,14 +91,16 @@ export function matchExchangeField(question, fields = [], onAmbiguous) {
     if (!value) return null
     if (kind === 'text') return value
     if (kind !== 'choice') return null
-    if (normalizeLabel(value) === 'um6ss' && options.some(option => /^(?:[a-z]{2} )?um6ss /.test(normalizeLabel(option)))) {
+    const normalized = normalizeLabel(value)
+    if (normalized === 'um6ss' && options.some(option => /^(?:[a-z]{2} )?um6ss /.test(normalizeLabel(option)))) {
       onAmbiguous?.()
       return null
     }
-    return uniqueChoice(options, option => sameChoice(option, value), onAmbiguous)
+    return uniqueChoice(options, option => sameChoice(option, value) || normalizeLabel(option).split(' ').includes(normalized), onAmbiguous)
   }
 
-  if (yearLabel.test(label)) {
+  if (yearLabel.test(label) || label === 'annee') {
+    if (label === 'annee' && kind !== 'choice') return null
     const value = savedValue(fields, [[label], ['annee universitaire', 'annee d etudes', 'annee d etude']])
     if (!value) return null
     if (kind === 'text') return label.startsWith('annee universitaire') && studyYear(value) ? null : value
@@ -112,6 +116,14 @@ export function matchExchangeField(question, fields = [], onAmbiguous) {
     if (kind === 'text') return value
     if (kind === 'choice') return uniqueChoice(options, option => sameChoice(option, value) || programSet(option) === selected, onAmbiguous)
     return null
+  }
+
+  if (englishLabels.includes(label)) {
+    const value = savedValue(fields, [[label], englishLabels])
+    if (kind === 'text') return formatAnswer(question, value)
+    const level = normalizeLabel(value)
+    if (kind !== 'choice' || !englishLevels.includes(level.toUpperCase())) return null
+    return uniqueChoice(options, option => sameChoice(option, value) || normalizeLabel(option).split(' ')[0] === level, onAmbiguous)
   }
 
   return undefined

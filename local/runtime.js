@@ -5,7 +5,7 @@ import chromeDriver from './chrome-launch.js'
 import { createRuntimeStore } from './runtime-store.js'
 import { chatSummary, cleanPhone, createWhatsAppSession, isChatId } from './runtime-whatsapp.js'
 import { formOpenState, prepareLocalForm, isFormSubmitted, LocalFormAnswerError } from './forms.js'
-import { suggestFormAnswers } from './form-ai.js'
+import { checkAiKey, suggestFormAnswers } from './form-ai.js'
 import { assertPdf, documentSlots, normalizeLabel, savePdf } from './documents.js'
 import { committees, englishLevels, faculties, programs } from './exchange-options.js'
 
@@ -97,6 +97,7 @@ export function createLocalRuntime({
   browserDriver = chromeDriver,
   secrets = { get: async provider => process.env[provider === 'deepseek' ? 'DEEPSEEK_API_KEY' : 'CEREBRAS_API_KEY'] || '', set: async () => { throw Error('Stockage sécurisé indisponible.') }, clear: async () => {} },
   suggest = suggestFormAnswers,
+  aiFetch,
   onNotify = () => {},
   reconnectDelays = [5000, 15000, 60000, 180000],
   scheduleClock = { now: Date.now, setTimeout, clearTimeout }
@@ -113,6 +114,8 @@ export function createLocalRuntime({
   let aiKeyPresent = false
   let aiRequest
   let aiRevision = 0
+  let aiCheck
+  let aiStatusRevision = 0
   let scheduleTimer, schedulePage, scheduleRun
   const tasks = new Set()
   const pages = new Map()
@@ -127,6 +130,40 @@ export function createLocalRuntime({
     }).finally(() => tasks.delete(task))
     tasks.add(task)
     return task
+  }
+
+  function verifyAiKey() {
+    if (stopped || state.ai.mode === 'off') return
+    aiCheck?.abort()
+    const controller = new AbortController()
+    aiCheck = controller
+    const { signal } = controller
+    const revision = ++aiStatusRevision
+    const { provider } = state.ai
+    background((async () => {
+      try {
+        const apiKey = await readKey(provider)
+        if (signal.aborted) return
+        const code = await checkAiKey({ provider, apiKey, signal }, { fetchImpl: aiFetch })
+        if (signal.aborted || revision !== aiStatusRevision || code === state.aiStatus) return
+        state.aiStatus = code
+        if (code !== 'ok') {
+          const name = provider === 'deepseek' ? 'DeepSeek' : 'Cerebras'
+          const issue = {
+            'http 401': `Clé ${name} refusée`, 'http 403': `Clé ${name} refusée`,
+            'http 402': `Crédit ${name} épuisé`, 'no-key': `Clé ${name} manquante`,
+            timeout: `Délai dépassé chez ${name}`, network: `${name} est injoignable`,
+            invalid: `Réponse de ${name} illisible`
+          }[code] ?? `Erreur de ${name} (${code.toUpperCase()})`
+          try { onNotify({ title: 'Finemchi : vérification de la clé IA', body: `${issue} : l’IA ne pourra pas proposer de réponses.` }) } catch {}
+        }
+        await save()
+      } catch (error) {
+        if (!signal.aborted) throw error
+      } finally {
+        if (aiCheck === controller) aiCheck = null
+      }
+    })())
   }
 
   function scheduleReconnect() {
@@ -448,6 +485,7 @@ export function createLocalRuntime({
     const withAbort = promise => Promise.race([promise, aborted])
     const tabClosed = () => rejectQuestions(Error('L’onglet du formulaire a été fermé dans Chrome.'))
     state.activeJob.status = 'preparing'
+    verifyAiKey()
     try {
       await withAbort(save())
       if (!page || page.isClosed?.()) {
@@ -471,11 +509,18 @@ export function createLocalRuntime({
       const remembered = { ...state.aiRemembered }
       const ai = aiKey ? { mode: aiSettings.mode, remembered, suggest: async args => {
         if (revision !== aiRevision || run.abort.signal.aborted) return new Map()
+        const statusRevision = aiStatusRevision
         const controller = new AbortController()
         aiRequest = controller
         const abort = () => controller.abort()
         run.abort.signal.addEventListener('abort', abort, { once: true })
-        try { return await suggest({ ...args, provider: aiSettings.provider, apiKey: aiKey, signal: controller.signal, onStatus: code => { state.aiStatus = String(code || ''); background(save()) } }) }
+        const onStatus = code => {
+          if (revision !== aiRevision || statusRevision !== aiStatusRevision || controller.signal.aborted) return
+          aiStatusRevision++
+          state.aiStatus = String(code || '')
+          background(save())
+        }
+        try { return await suggest({ ...args, provider: aiSettings.provider, apiKey: aiKey, signal: controller.signal, onStatus }) }
         finally { run.abort.signal.removeEventListener('abort', abort); if (aiRequest === controller) aiRequest = null }
       } } : { mode: 'off', remembered }
       const result = await withAbort(prepareForm(run.page, job, profile, {
@@ -698,7 +743,10 @@ export function createLocalRuntime({
         const schedule = { url, at, status: 'waiting', reloads: 0, openedAt: null, error: null }
         state.schedule = schedule
         await Promise.all([save(), ...tabs.map(tab => tab?.close().catch(() => {}))])
-        if (scheduleTimer == null && scheduleRun?.schedule !== schedule) armSchedule(schedule, at - scheduleLead)
+        if (schedulePending(schedule) && scheduleTimer == null && scheduleRun?.schedule !== schedule) {
+          armSchedule(schedule, at - scheduleLead)
+          verifyAiKey()
+        }
         return getState()
       }
       case 'schedule.reloadNow':
@@ -710,19 +758,30 @@ export function createLocalRuntime({
         return getState()
       case 'ai.save': {
         if (!['off', 'assisted', 'auto'].includes(action.mode) || !['deepseek', 'cerebras'].includes(action.provider) || typeof action.key !== 'string' || action.key.length > 4096) throw Error('Paramètres IA invalides.')
-        if (action.key.trim()) await secrets.set(action.provider, action.key.trim())
-        aiRevision++
+        const key = action.key.trim()
+        if (key) await secrets.set(action.provider, key)
+        const revision = ++aiRevision
         aiRequest?.abort()
+        aiCheck?.abort()
+        if (key || action.provider !== state.ai.provider || action.mode === 'off') state.aiStatus = ''
         state.ai = { mode: action.mode, provider: action.provider }
-        aiKeyPresent = Boolean(await readKey(action.provider))
+        const savedKey = await readKey(action.provider)
+        if (revision !== aiRevision) return getState()
+        aiKeyPresent = Boolean(savedKey)
+        verifyAiKey()
         break
       }
       case 'ai.clearKey':
         if (!['deepseek', 'cerebras'].includes(action.provider)) throw Error('Fournisseur IA invalide.')
         await secrets.clear(action.provider)
-        aiRevision++
+        const revision = ++aiRevision
         aiRequest?.abort()
-        aiKeyPresent = Boolean(await readKey(state.ai.provider))
+        const isCurrent = action.provider === state.ai.provider
+        if (isCurrent) aiCheck?.abort()
+        const savedKey = await readKey(state.ai.provider)
+        if (revision !== aiRevision) return getState()
+        aiKeyPresent = Boolean(savedKey)
+        if (isCurrent && !aiKeyPresent) state.aiStatus = state.ai.mode === 'off' ? '' : 'no-key'
         break
       case 'profile.save':
         if (!action.profile || !Array.isArray(action.profile.fields) ||
@@ -964,10 +1023,11 @@ export function createLocalRuntime({
       } else if (job.status !== 'uncertain') job.status = 'paused'
     }
     await save()
-    if (schedulePending()) {
-      if (scheduleClock.now() >= state.schedule.at + scheduleHour) await abandonSchedule(state.schedule)
-      else armSchedule(state.schedule, state.schedule.at - scheduleLead)
-    }
+    const schedule = state.schedule
+    const armReload = schedulePending(schedule) && scheduleClock.now() < schedule.at + scheduleHour
+    if (aiKeyPresent || armReload) verifyAiKey()
+    if (armReload) armSchedule(schedule, schedule.at - scheduleLead)
+    else if (schedulePending(schedule)) await abandonSchedule(schedule)
     if (state.whatsappEnabled && state.monitoring) background(startSession())
     if (state.queue.length) background(pump())
   }
@@ -976,6 +1036,7 @@ export function createLocalRuntime({
 
   async function stop({ keepBrowser = false } = {}) {
     stopped = true
+    aiCheck?.abort()
     clearTimeout(reconnectTimer)
     reconnectTimer = null
     const scheduleTab = takeSchedulePage()

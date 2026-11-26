@@ -451,6 +451,76 @@ async function localPage(t, body, confirmation) {
   return { page, stats }
 }
 
+test('une fiche existante remplit les nouveaux intitulés et demande les questions exclues', async t => {
+  const fields = [
+    { labels:['Nom'], value:'El Amrani' },
+    { labels:['Prénom'], value:'Salma' },
+    { labels:['Numéro de téléphone'], value:'06 12 34 56 78' },
+    { labels:['Adresse e-mail'], value:'salma@example.com' },
+    { labels:['Numéro de CIN'], value:'AB123456' },
+    { labels:['Numéro étudiant'], value:'12345' },
+    { labels:['Vous êtes'], value:'Nouveau membre (1ère adhésion)' },
+    { labels:['Faculté'], value:'FMPR' },
+    { labels:['Niveau d’anglais'], value:'B2' },
+    { labels:['Comité local'], value:'Casablanca' },
+    { labels:['Année universitaire'], value:'3A' }
+  ]
+  const texts = [
+    ['Nom Prénom', 'El Amrani Salma'], ['Prénom Nom', 'Salma El Amrani'], ['NOM ET PRENOM', 'El Amrani Salma'],
+    ['Nom complet', 'Salma El Amrani'], ['Nom et prénom (en majuscules)', 'EL AMRANI SALMA'],
+    ['Mail', 'salma@example.com'], ['E-mail', 'salma@example.com'], ['Gmail', 'salma@example.com'],
+    ['Tel', '06 12 34 56 78'], ['GSM', '06 12 34 56 78'], ['WhatsApp', '06 12 34 56 78'],
+    ['Numéro (+212)', '+212612345678'], ['CNI', 'AB123456']
+  ]
+  const choices = [
+    ['Statut', 'Nouvel adhérent', 'Ancien adhérent'],
+    ['Membre', 'New member', 'Old member'],
+    ['Faculté', 'Faculté de Médecine et de Pharmacie de Rabat (FMPR)', 'FMPC'],
+    ['Anglais', 'B2 - Intermédiaire avancé', 'C1 - Avancé'],
+    ['LC', 'Casablanca', 'Rabat']
+  ]
+  const excluded = ['Nom et prénom du contact d’urgence', 'Nom et prénom (contact d’urgence)', 'Nom du père',
+    'Numéro', 'CNE', 'Code Massar', 'Téléphone d’un parent', 'Email du responsable', 'Année']
+  const { page, stats } = await localPage(t, [
+    ...texts.map(([label]) => item(label, '<input>')),
+    ...choices.map(([label, ...options]) => item(label, radios(options))),
+    ...excluded.map(label => item(label, label.startsWith('Email') ? '<input type="email">' : '<input>')),
+    '<button type="submit">Envoyer</button>'
+  ].join(''))
+  const asked = []
+  const result = await prepareLocalForm(page, { url }, { fields }, {
+    ask:questions => asked.push(...questions.map(question => question.label))
+  })
+  assert.equal(result.status, 'ready')
+  assert.deepEqual(asked, excluded)
+  assert.deepEqual(result.answers, [...texts, ...choices].map(([label, value]) => ({ label, value })))
+  assert.deepEqual(await page.$$eval('[role=listitem] input', inputs => inputs.map(input => input.value)),
+    [...texts.map(([, value]) => value), ...excluded.map(() => '')])
+  assert.equal(stats.posts, 0)
+})
+
+test('une fiche sans prénom laisse le nom complet à demander et reconnaît le statut ancien', async t => {
+  const { page, stats } = await localPage(t, [
+    item('Nom complet', '<input>'),
+    item('Membre', radios(['Nouvel adhérent', 'Ancien adhérent'])),
+    item('English proficiency', radios(['Débutant', 'Intermédiaire', 'Avancé'])),
+    '<button type="submit">Envoyer</button>'
+  ].join(''))
+  const fields = [
+    { labels:['Nom'], value:'El Amrani' },
+    { labels:['Membre'], value:'Old member' },
+    { labels:['English level'], value:'B2' }
+  ]
+  const asked = []
+  const result = await prepareLocalForm(page, { url }, { fields }, {
+    ask:questions => asked.push(...questions.map(question => question.label))
+  })
+  assert.deepEqual(asked, ['Nom complet', 'English proficiency'])
+  assert.deepEqual(result.answers, [{ label:'Membre', value:'Ancien adhérent' }])
+  assert.equal(await page.$eval('input', input => input.value), '')
+  assert.equal(stats.posts, 0)
+})
+
 test('questions par page : applique le lot en série, accepte les corrections et relit les champs révélés', async t => {
   const { page, stats } = await localPage(t, `
     <section id="one">

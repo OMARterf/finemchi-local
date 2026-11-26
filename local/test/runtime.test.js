@@ -16,7 +16,7 @@ const formUrl = 'https://docs.google.com/forms/d/e/FORM123/viewform'
 
 async function waitFor(predicate) {
   for (let i = 0; i < 100; i++) {
-    if (predicate()) return
+    if (await predicate()) return
     await new Promise(resolve => setTimeout(resolve, 10))
   }
   assert.fail('État attendu non atteint')
@@ -60,7 +60,7 @@ function mockDependencies(prepareForm, checkSubmitted = async () => false) {
       return browser
     }
   }
-  return { sessions, pages, createSession, browserDriver, prepareForm, checkSubmitted }
+  return { sessions, pages, createSession, browserDriver, prepareForm, checkSubmitted, aiFetch: async () => new Response('{}') }
 }
 
 async function connectWhatsApp(runtime) {
@@ -103,7 +103,7 @@ function fakeScheduleClock() {
   }
 }
 
-async function scheduleFixture(t, { saved = {}, detectForm = async () => ({ status: 'closed' }), prepareForm } = {}) {
+async function scheduleFixture(t, { saved = {}, detectForm = async () => ({ status: 'closed' }), prepareForm, secrets, aiFetch } = {}) {
   const dataDir = await mkdtemp(join(tmpdir(), 'finemchi-programmation-'))
   const file = join(dataDir, 'state.json')
   await writeFile(file, JSON.stringify({ version: 1, ...saved }))
@@ -129,7 +129,7 @@ async function scheduleFixture(t, { saved = {}, detectForm = async () => ({ stat
     return browser
   }
   const newRuntime = () => createLocalRuntime({
-    dataDir, ...deps, detectForm, scheduleClock: clock,
+    dataDir, ...deps, detectForm, scheduleClock: clock, secrets, aiFetch: aiFetch ?? deps.aiFetch,
     onState: state => states.push(state), onNotify: notice => notifications.push(notice)
   })
   let runtime = newRuntime()
@@ -489,6 +489,72 @@ test('la migration WhatsApp tient compte de l’écoute et des discussions déj�
     assert.equal(deps.sessions.length, sessions)
     await runtime.stop()
   }
+})
+
+test('en mode Assisté, ai.save lance la vérification et publie son résultat sans attendre la réponse', async t => {
+  let key = ''
+  const secrets = { get: async () => key, set: async (_provider, value) => { key = value } }
+  let respond
+  const { runtime, states, file } = await scheduleFixture(t, { secrets, aiFetch: () => new Promise(resolve => { respond = resolve }) })
+  await runtime.dispatch({ type: 'ai.save', mode: 'assisted', provider: 'deepseek', key: 'essai' })
+  assert.equal(typeof respond, 'function')
+  assert.equal(runtime.getState().aiStatus, '')
+  respond(new Response('{}'))
+  await waitFor(() => states.at(-1)?.aiStatus === 'ok')
+  assert.equal(runtime.getState().aiStatus, 'ok')
+  await waitFor(async () => JSON.parse(await readFile(file, 'utf8')).aiStatus === 'ok')
+})
+
+test('en mode désactivé, ai.save ne lance aucun appel et une ancienne vérification ne remplace pas la plus récente', async t => {
+  const calls = []
+  const { runtime, notifications } = await scheduleFixture(t, {
+    secrets: { get: async () => 'essai' },
+    aiFetch: (_url, { signal }) => new Promise(resolve => { calls.push({ resolve, signal }) })
+  })
+  const saveAi = mode => runtime.dispatch({ type: 'ai.save', mode, provider: 'deepseek', key: '' })
+  await saveAi('off')
+  assert.equal(calls.length, 0)
+  await saveAi('assisted')
+  await saveAi('assisted')
+  assert.equal(calls.length, 2)
+  calls[1].resolve(new Response('{}'))
+  await waitFor(() => runtime.getState().aiStatus === 'ok')
+  calls[0].resolve(new Response(null, { status: 401 }))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(calls[0].signal.aborted, true)
+  assert.equal(runtime.getState().aiStatus, 'ok')
+  assert.deepEqual(notifications, [])
+})
+
+test('vérifie au démarrage, à l’armement et pendant la préparation, avec une notification par changement', async t => {
+  const calls = []
+  const { runtime, clock, navigations, notifications, set } = await scheduleFixture(t, {
+    saved: { ai: { mode: 'auto', provider: 'deepseek' } },
+    secrets: { get: async () => 'essai' },
+    aiFetch: () => new Promise(resolve => { calls.push(resolve) }),
+    detectForm: async () => ({ status: 'open' }),
+    prepareForm: async () => ({ title: 'Essai', answers: [] })
+  })
+  await waitFor(() => calls.length === 1)
+  calls[0](new Response(null, { status: 401 }))
+  await waitFor(() => runtime.getState().aiStatus === 'http 401')
+  assert.equal(notifications[0].body, 'Clé DeepSeek refusée : l’IA ne pourra pas proposer de réponses.')
+
+  const at = clock.now() + 120000
+  await set(formUrl, at)
+  await waitFor(() => calls.length === 2)
+  assert.deepEqual(navigations, [])
+  calls[1](new Response(null, { status: 401 }))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(notifications.length, 1)
+
+  await clock.advanceTo(at - 20000)
+  await waitFor(() => runtime.getState().activeJob?.status === 'ready')
+  assert.equal(calls.length, 3)
+  calls[2](new Response(null, { status: 402 }))
+  await waitFor(() => runtime.getState().aiStatus === 'http 402')
+  assert.equal(notifications.length, 2)
+  assert.match(notifications[1].body, /Crédit DeepSeek épuisé/)
 })
 
 test('les clés IA restent hors de l’état et une correspondance ne se mémorise que sur confirmation inchangée', async () => {

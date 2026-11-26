@@ -4,7 +4,7 @@
 
 Finemchi Local est une application de bureau Windows (Electron). On lui donne le lien d'un Google Form et son heure d'ouverture. Elle recharge le lien jusqu'à ce que le formulaire s'ouvre, puis le remplit depuis la fiche de l'utilisateur. Elle s'arrête toujours avant « Envoyer », que l'utilisateur clique lui-même dans Chrome. La surveillance d'un groupe WhatsApp reste disponible en option, mais elle est désactivée par défaut.
 
-Ce document décrit chaque écran du dossier `local/` : son rôle, son contenu, ses actions et ses messages. Chaque point est marqué **Existant** (déjà dans le code) ou **Besoin** (attendu mais absent ou incomplet). Le design est fixé dans `maquette/DIRECTION.md` et le plan de construction dans `PLAN-UI.md`.
+Ce document décrit chaque écran du dossier `local/` : son rôle, son contenu, ses actions et ses messages. Chaque point est marqué **Existant** (déjà dans le code) ou **Besoin** (attendu mais absent ou incomplet). Le design est fixé dans `maquette/DIRECTION.md`.
 
 ## Vue d'ensemble
 
@@ -282,10 +282,15 @@ Ce panneau rappelle qu'en mode Assisté ou IA, les questions restantes et les do
 - « Une clé est disponible pour le fournisseur enregistré. » ou « Aucune clé disponible… », et le statut du dernier appel.
 - Boutons **Enregistrer** et **Effacer la clé du fournisseur choisi**.
 
+La clé est vérifiée par un appel minimal à l'enregistrement, au lancement, au début de chaque formulaire et quand le rechargement d'un formulaire programmé est armé. Un échec déclenche aussi une notification Windows.
+
 | Statut du dernier appel | Cause |
 | --- | --- |
+| Clé IA vérifiée | Vérification de la clé réussie |
 | Dernier appel IA réussi | Réponse reçue et lisible |
 | Clé API refusée | Erreur HTTP 401 ou 403 |
+| Crédit du fournisseur épuisé | Erreur HTTP 402 |
+| Modèle ou requête refusé par le fournisseur (HTTP N) | Erreur HTTP 400 ou 404 |
 | Erreur du fournisseur (HTTP N) | Autre erreur HTTP |
 | Délai dépassé | Pas de réponse en 5 secondes |
 | Réponse illisible | Réponse hors format |
@@ -317,7 +322,7 @@ Messages : « Paramètres IA enregistrés. », « Clé enregistrée effacée. Un
 | Choisis au moins une discussion WhatsApp. / Connecte WhatsApp avant de démarrer la surveillance. | Écoute démarrée trop tôt |
 | Historique incomplet pour …. Vérifie les messages anciens dans WhatsApp. | Plus de 50 messages manqués |
 
-**Chrome pour les formulaires** (toujours visible) : l'état du Chrome utilisé, le champ « Adresse de cette instance Chrome » (`http://127.0.0.1:9222`) avec **Utiliser ce Chrome**, ainsi que **Ouvrir Google** et **Utiliser Chrome dédié**. Messages : « La connexion Chrome doit utiliser un port local. », « Termine le formulaire ouvert avant de changer de session Chrome. », « Reconnecte la session Chrome existante avant de reprendre. ».
+**Chrome pour les formulaires** (toujours visible) : en « Chrome dédié », Finemchi lance lui-même le Chrome installé avec son profil `dataDir\chrome` et s'y branche ; Google y accepte la connexion. Ce Chrome se ferme avec l'application. Le bloc montre l'état du Chrome utilisé, le champ « Adresse de cette instance Chrome » (`http://127.0.0.1:9222`) avec **Utiliser ce Chrome**, ainsi que **Ouvrir Google** et **Utiliser Chrome dédié**. Messages : « La connexion Chrome doit utiliser un port local. », « Termine le formulaire ouvert avant de changer de session Chrome. », « Reconnecte la session Chrome existante avant de reprendre. », « Chrome n'a pas pu démarrer : ferme la fenêtre Chrome de Finemchi déjà ouverte, puis réessaie. », « Google Chrome est introuvable. Installe-le puis réessaie. ».
 
 ## Cycle de vie d'un formulaire
 

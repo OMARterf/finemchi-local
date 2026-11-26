@@ -3,7 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { assertPdf, documentSlots, pdfCandidates } from './documents.js'
 import { matchExchangeField } from './exchange-fields.js'
 import { committees, faculties, programs } from './exchange-options.js'
-import { cleanLabel, findProfileField, formatAnswer, normalizeLabel, pastDestination } from './label-match.js'
+import { cleanLabel, findProfileField, formatAnswer, fullNameOrder, isExcludedLabel, normalizeLabel, pastDestination } from './label-match.js'
 import { matchRankedDestination, rankedDestinationIndex, sameChoice } from './ranked-destinations.js'
 
 export class LocalFormError extends Error {}
@@ -172,15 +172,23 @@ function canon(question, value) {
 }
 
 function memberStatus(value) {
-  return /^(nouveau|ancien)(?: membre)?$/.exec(normalizeLabel(value))?.[1] ?? null
+  const status = /^(nouveau|nouvel|new|ancien|old)(?: (?:membre|adherent|member))?$/.exec(cleanLabel(value))?.[1]
+  if (!status) return null
+  return status === 'ancien' || status === 'old' ? 'ancien' : 'nouveau'
 }
 
 function matchSaved(question, profile, onAmbiguous) {
   const fields = profile.fields ?? []
+  const order = question.kind === 'text' && fullNameOrder(question.label)
+  if (order) {
+    if (isExcludedLabel(question.label)) return null
+    const names = order.map(label => String(findProfileField({ label }, fields)?.value ?? '').trim())
+    return names.every(Boolean) ? formatAnswer(question, names.join(' ')) : null
+  }
   const label = cleanLabel(question.label)
   const field = findProfileField(question, fields)
   const values = field ? (field.ranked?.length ? field.ranked : [field.value]).filter(Boolean) : []
-  if (question.email && !values.length) {
+  if (question.email && !values.length && !isExcludedLabel(question.label)) {
     const email = fields.find(field => field.labels?.some(alias => /^(email|e mail|adresse e mail|courriel|adresse electronique)$/.test(cleanLabel(alias))))
     if (email?.value) values.push(email.value)
   }
@@ -199,8 +207,9 @@ function matchSaved(question, profile, onAmbiguous) {
     }
     return null
   }
-  const statusQuestion = /^(vous etes|statut de membre|type de membre)$/.test(label)
-  const statusField = statusQuestion && field?.labels?.some(alias => /^(vous etes|statut de membre|type de membre)$/.test(cleanLabel(alias)))
+  const statusLabel = /^(?:vous etes|statut de membre|type de membre|statut|membre)$/
+  const statusQuestion = statusLabel.test(label)
+  const statusField = statusQuestion && field?.labels?.some(alias => statusLabel.test(cleanLabel(alias)))
   if (question.kind === 'text') return formatAnswer(question, values[0] ?? null)
   if (question.kind === 'date' || question.kind === 'time') return canon(question, values[0])
   if (question.checkbox) {

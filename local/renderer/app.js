@@ -159,9 +159,13 @@ function setJournal(open) {
 
 function aiStatusText(code) {
   if (!code) return ''
-  if (code === 'ok') return 'Dernier appel IA réussi'
+  if (code === 'ok') return 'Clé IA vérifiée'
   const http = /^http (\d+)$/.exec(code)
-  if (http) return ['401', '403'].includes(http[1]) ? 'Clé API refusée' : `Erreur du fournisseur (HTTP ${http[1]})`
+  if (http) {
+    if (http[1] === '402') return 'Crédit du fournisseur épuisé'
+    if (['400', '404'].includes(http[1])) return `Modèle ou requête refusé par le fournisseur (HTTP ${http[1]})`
+    return ['401', '403'].includes(http[1]) ? 'Clé API refusée' : `Erreur du fournisseur (HTTP ${http[1]})`
+  }
   return { timeout: 'Délai dépassé', invalid: 'Réponse illisible', network: 'Fournisseur injoignable', 'no-key': 'Aucune clé API' }[code] || ''
 }
 

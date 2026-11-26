@@ -1,10 +1,45 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { suggestFormAnswers } from '../form-ai.js'
+import { checkAiKey, suggestFormAnswers } from '../form-ai.js'
 
 const decision = (changes = {}) => ({ id:'q', action:'field', fieldId:'f', optionIds:[], text:null, categoryId:null, question:null, sources:['f'], ...changes })
 const input = { apiKey:'secret', title:'Form', section:1, fields:[{ id:'f', label:'Nom', value:'Alice', secret:'hidden' }], documents:[{ id:'cv', label:'CV', filename:'hidden.pdf' }], questions:[{ id:'q', label:'Nom', kind:'text', options:[], extra:'hidden' }] }
 const reply = decisions => ({ ok:true, json:async () => ({ status:'completed', output:[{ content:[{ type:'output_text', text:JSON.stringify({ decisions }) }] }] }) })
+
+test('vérifie la clé avec une requête minimale au modèle du fournisseur', async () => {
+  const cases = [
+    ['deepseek', 'https://api.deepseek.com/responses', { model:'deepseek-flash', input:'Réponds OK', max_output_tokens:16, reasoning:{ effort:'none' } }],
+    ['cerebras', 'https://api.cerebras.ai/v1/chat/completions', { model:'gpt-oss-120b', messages:[{ role:'user', content:'Réponds OK' }], max_completion_tokens:16, reasoning_effort:'low' }]
+  ]
+  for (const [provider, endpoint, body] of cases) {
+    const calls = []
+    const fetchImpl = async (url, options) => {
+      calls.push([url, options.method, options.redirect, options.headers.Authorization, JSON.parse(options.body)])
+      return new Response('{"status":"incomplete"}')
+    }
+    assert.equal(await checkAiKey({ ...input, provider }, { fetchImpl }), 'ok')
+    assert.deepEqual(calls, [[endpoint, 'POST', 'error', 'Bearer secret', body]])
+  }
+})
+
+test('la vérification distingue le refus, le crédit épuisé et les réponses illisibles', async () => {
+  for (const status of [401, 402]) {
+    assert.equal(await checkAiKey(input, { fetchImpl:async () => new Response(null, { status }) }), `http ${status}`)
+  }
+  assert.equal(await checkAiKey(input, { fetchImpl:async () => new Response('illisible') }), 'invalid')
+  assert.equal(await checkAiKey(input, { fetchImpl:async () => { throw Error('Connexion interrompue') } }), 'network')
+  assert.equal(await checkAiKey({ apiKey:'' }, { fetchImpl:async () => assert.fail('Appel sans clé') }), 'no-key')
+})
+
+test('la vérification expire aussi pendant la lecture du corps', async () => {
+  let signal
+  const fetchImpl = async (_url, options) => {
+    signal = options.signal
+    return { ok:true, json:() => new Promise(() => {}) }
+  }
+  assert.equal(await checkAiKey(input, { fetchImpl, timeoutMs:20 }), 'timeout')
+  assert.equal(signal.aborted, true)
+})
 
 test('envoie uniquement les données autorisées à DeepSeek et valide une réponse', async () => {
   let call

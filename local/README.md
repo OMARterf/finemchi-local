@@ -47,6 +47,12 @@ Un seul formulaire est suivi à la fois : programmer un nouveau lien remplace le
 
 Les questions de 1er à 3e choix reprennent les destinations dans cet ordre. Pour un choix vide, ou pour une question de 4e ou 5e choix, Finemchi coche l’option « Aucun » si le formulaire la propose. Un même pays ne peut pas apparaître deux fois.
 
+#### Questions reconnues depuis la fiche
+
+Sans IA, Finemchi relie une question à un champ de la fiche par ses libellés et une liste de synonymes intégrée, après avoir retiré accents, ponctuation, parenthèses et formules (« Quel est votre… », « Veuillez indiquer… »). Exemples : « Mail », « E-mail », « Gmail » ou « Courriel » pour l’e-mail ; « Tel », « GSM », « WhatsApp » ou « Numéro (+212) » pour le téléphone (formaté +212… si l’intitulé le demande) ; « Statut » pour le statut de membre ; « CNI » ou « Carte nationale » pour la CIN. « Nom Prénom », « Prénom Nom », « Nom et prénom » ou « Nom complet » sont composés à partir des deux champs, dans l’ordre de l’intitulé (Prénom Nom quand l’ordre n’est pas précisé), en majuscules si demandé.
+
+Restent volontairement posées : une question ambiguë (« Numéro » ou « Code » seul, « Année » seule en texte), un identifiant absent de la fiche (CNE, code Massar, Apogée) et toute question sur un tiers (contact d’urgence, parent, responsable). Une réponse restée d’un brouillon Google n’est jamais gardée telle quelle au premier remplissage : elle est remplacée par la fiche, ou proposée sur la carte pour validation.
+
 Quand une question de dépôt ne correspond à aucune case, ou à plusieurs, la fenêtre **Quel PDF pour cette question ?** vous laisse choisir parmi vos documents. Si deux options portent exactement le même libellé, sélectionnez la bonne option directement dans Chrome, puis cliquez sur **Reprendre**.
 
 ### Choisir le mode de remplissage
@@ -59,6 +65,8 @@ Le mode se choisit sur l’Accueil, dans **Réglages actifs**. Le fournisseur et
 | **Assisté** | La fiche d’abord ; sinon l’IA propose une réponse, déjà remplie sur la carte et marquée d’une étoile. Vous la validez ou la corrigez, puis **OK**. |
 | **IA** | Tout est rempli sans rien demander ; Finemchi liste les réponses proposées par l’IA et les questions laissées vides. Vérifiez le formulaire dans Chrome, puis cliquez vous-même sur **Envoyer**. |
 
+La clé est vérifiée par un appel minimal (quelques jetons) à l’enregistrement, au lancement de l’application, au début de chaque formulaire et, pour un formulaire programmé, dès que le rechargement est armé. Un échec (clé refusée, crédit épuisé, modèle refusé, fournisseur injoignable) s’affiche dans **Réglages → Assistant IA** et déclenche une notification, avant l’ouverture du formulaire.
+
 Sur une carte, la case **Retenir cette réponse pour les prochains formulaires** ajoute la réponse à votre fiche. Le statut du dernier appel IA (réussi, clé refusée, délai dépassé…) s’affiche dans **Réglages → Assistant IA** et dans le **Journal**.
 
 Hors Manuel, Finemchi envoie au fournisseur un seul lot par page, avec les libellés, les choix et les données utiles de la fiche. Les PDF et leurs chemins restent sur le PC. Le clic final sur **Envoyer** se fait dans Chrome.
@@ -69,7 +77,9 @@ WhatsApp est désactivé par défaut. Dans **Réglages → WhatsApp**, activez *
 
 ### Connecter le compte Google
 
-Pour les formulaires nécessitant un compte Google, utilisez **Ouvrir Google** dans **Réglages → WhatsApp**, bloc **Chrome pour les formulaires**, et connectez-vous dans le Chrome dédié. Pour utiliser un autre Chrome, lancez une **instance séparée** avec un profil de données distinct :
+Finemchi ouvre lui-même le **Chrome installé** (et non un Chrome d’automatisation), avec son propre profil sous `dataDir\chrome`, puis s’y branche. Google accepte donc la connexion dans cette fenêtre, et la session est gardée d’un lancement à l’autre. Pour les formulaires nécessitant un compte Google (dépôt de fichiers notamment), utilisez une fois **Ouvrir Google** dans **Réglages → WhatsApp**, bloc **Chrome pour les formulaires**, et connectez-vous. Ce Chrome se ferme avec l’application. Si Chrome refuse de démarrer, fermez la fenêtre Chrome de Finemchi restée ouverte, puis réessayez.
+
+Pour utiliser un autre Chrome à la place (facultatif), lancez une **instance séparée** avec un profil de données distinct :
 
 ```powershell
 & 'C:\Program Files\Google\Chrome\Application\chrome.exe' --remote-debugging-port=9222 --user-data-dir="$env:LOCALAPPDATA\FinemchiChromeAttach"
@@ -82,6 +92,12 @@ Connectez-y le compte Google voulu, puis renseignez `http://127.0.0.1:9222` dans
 Les données sont stockées sous `%APPDATA%\finemchi-local\data` (le chemin exact dépend du profil Windows et du nom de l’application). Pour un essai isolé, définissez `FINEMCHI_LOCAL_DATA_DIR` avant le lancement. Cette variable doit viser un dossier privé et inscriptible. Chaque instance utilise un verrou pour éviter deux écritures concurrentes.
 
 L’application ne soumet pas automatiquement les formulaires. Elle garde une trace des liens traités afin de limiter les doublons ; vérifiez toujours l’état réel dans Google Forms si une connexion a été interrompue. Testez d’abord avec un formulaire de contrôle.
+
+## Limites connues
+
+- Les grilles Google (« Grille à choix multiples ») et l’option « Autre » ne sont pas remplies : complétez-les dans Chrome.
+- Le Journal n’affiche que le dernier message, pas l’historique des questions posées.
+- Le branchement sur un Chrome existant (`http://127.0.0.1:9222`) n’est pas gardé après un redémarrage de l’application.
 
 ## Vérifier le paquet
 
