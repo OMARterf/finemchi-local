@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createLocalRuntime, formLinks } from '../runtime.js'
@@ -69,6 +69,47 @@ async function connectWhatsApp(runtime) {
 function message(chatId, url, id = 'msg-1') {
   return { from: chatId, id: { _serialized: id }, timestamp: Math.ceil(Date.now() / 1000), body: url }
 }
+
+test('documents : valide les cases, le format, la signature et la taille avant de remplacer', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'finemchi-documents-'))
+  t.after(() => rm(dataDir, { recursive: true, force: true }))
+  const profile = { fields: [], pdfDirectory: 'Ancien dossier', pdfMappings: { CV: 'cv.pdf' } }
+  await writeFile(join(dataDir, 'state.json'), JSON.stringify({ version: 1, profile }))
+  const runtime = createLocalRuntime({ dataDir })
+  await runtime.start()
+  assert.deepEqual(runtime.getState().documents, { scolarite: null, cin: null, anglais: null, honneur: null, charte: null })
+  assert.deepEqual(runtime.getState().documentSlots.map(({ id }) => id), ['scolarite', 'cin', 'anglais', 'honneur', 'charte'])
+  const set = (name, slot = 'cin') => runtime.dispatch({ type: 'documents.set', slot, path: join(dataDir, name) })
+  const remove = slot => runtime.dispatch({ type: 'documents.remove', slot })
+  await writeFile(join(dataDir, 'Carte nationale.PDF'), '%PDF-1.4\noriginal')
+  await writeFile(join(dataDir, 'texte.txt'), '%PDF-1.4')
+  await writeFile(join(dataDir, 'faux.pdf'), 'Ce fichier est du texte.')
+  await writeFile(join(dataDir, 'grand.pdf'), '%PDF-1.4')
+  await truncate(join(dataDir, 'grand.pdf'), 20 * 1024 * 1024 + 1)
+  await mkdir(join(dataDir, 'dossier.pdf'))
+  await assert.rejects(set('Carte nationale.PDF', 'inconnue'), { message: 'Case de document inconnue.' })
+  await assert.rejects(remove('../cin'), { message: 'Case de document inconnue.' })
+  const file = join(dataDir, 'documents', 'cin.pdf')
+  assert.deepEqual((await set('Carte nationale.PDF')).documents.cin, { name: 'Carte nationale.PDF', file })
+  for (const name of ['texte.txt', 'faux.pdf', 'absent.pdf', 'dossier.pdf']) {
+    await assert.rejects(set(name), { message: 'Choisis un fichier PDF.' })
+  }
+  await assert.rejects(set('grand.pdf'), { message: 'Ce PDF dépasse 20 Mo.' })
+  assert.equal(await readFile(file, 'utf8'), '%PDF-1.4\noriginal')
+  await writeFile(join(dataDir, 'Nouvelle carte.pdf'), '%PDF-1.7\nremplacement')
+  await set('Nouvelle carte.pdf')
+  assert.equal(await readFile(file, 'utf8'), '%PDF-1.7\nremplacement')
+  await runtime.stop()
+
+  const restored = createLocalRuntime({ dataDir })
+  await restored.start()
+  assert.deepEqual(restored.getState().profile, profile)
+  assert.deepEqual(restored.getState().documents.cin, { name: 'Nouvelle carte.pdf', file })
+  assert.equal((await restored.dispatch({ type: 'documents.remove', slot: 'cin' })).documents.cin, null)
+  await assert.rejects(readFile(file), { code: 'ENOENT' })
+  await restored.stop()
+  assert.equal(JSON.parse(await readFile(join(dataDir, 'state.json'), 'utf8')).documents.cin, null)
+})
 
 test('destinations : migre cinq rangs, refuse les doublons et garde la ligne vide', async t => {
   const dataDir = await mkdtemp(join(tmpdir(), 'finemchi-destinations-'))

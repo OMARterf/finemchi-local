@@ -78,10 +78,6 @@ let answerPending = false
 let facultyConfirmed = true
 const profileDraft = new Map()
 let destinationsDraft
-let mappingDraft
-let pdfDirectory
-let pdfFiles = []
-let pdfRequest = 0
 
 const rendered = new WeakMap()
 const active = () => state.activeJob
@@ -93,6 +89,8 @@ const ai = () => state.ai ?? { mode: 'off', provider: 'deepseek' }
 const profileFields = () => state.profile?.fields ?? []
 const savedField = (current, labels) => current.find(field => field.labels?.some(label => labels.includes(label)))
 const exchangeOptions = () => state.exchangeOptions ?? { committees: [], faculties: [], programs: [], englishLevels: [] }
+const documentSlots = () => state.documentSlots ?? []
+const readyDocuments = () => documentSlots().filter(({ id }) => state.documents?.[id]).length
 const searchKey = value => value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
 
 function update(selector, html) {
@@ -254,6 +252,7 @@ function homeSide() {
   const job = active()
   const answers = job?.answers ?? []
   const mode = modes[ai().mode] ?? modes.off
+  const ready = readyDocuments()
   return `${job || state.whatsappEnabled ? `<section><h2>Lien reçu</h2>
     ${job?.url ? `<div class="linkbox"><span class="u mono" title="${esc(job.url)}">${esc(job.url.replace(/^https?:\/\//, ''))}</span></div>
       <div class="link-actions">${button('open-link', `${icon('open')}Ouvrir`)}${button('copy-link', `${icon('copy')}Copier`)}</div>
@@ -266,6 +265,10 @@ function homeSide() {
         ${Object.entries(modes).map(([value, [label]]) => `<button data-mode="${value}" aria-pressed="${value === ai().mode}">${label}</button>`).join('')}
       </div><p class="mode-help">${mode[1]}</p>
       ${ai().mode !== 'off' && ai().keyPresent === false ? '<p class="note notice-text">Sans clé API, Finemchi utilise le mode Manuel.</p>' : ''}</div>
+      <div><div class="k">Documents</div><div class="line" id="documents-status">
+        <span class="dot${ready < 5 ? ' warn' : ''}" aria-hidden="true"></span><span><span class="mono">${ready}/5</span> PDF prêts</span>
+        <small class="${ready < 5 ? 'warn' : 'ok'}">${ready < 5 ? 'à compléter' : 'ok'}</small>
+      </div></div>
       ${state.whatsappEnabled ? `<div><div class="k">WhatsApp</div><div class="line"><span class="dot${connected() ? '' : ' off'}"></span>${whatsapp()}</div></div>` : ''}
       <button class="linkish" data-view="settings">Tous les réglages</button>
     </section>`
@@ -286,7 +289,7 @@ function questionOptions(question, name, isPdf = false) {
   return options.map(([value, label], index) => {
     const selected = checkbox ? values.includes(value) : value === preferred || (isPdf && preferred === undefined && index === 0)
     return `<label class="opt"><input type="${checkbox ? 'checkbox' : 'radio'}" name="${name}" value="${esc(value)}"${selected ? ' checked' : ''}${!checkbox && question.required && !isPdf ? ' required' : ''}>
-      <span${isPdf ? ' class="mono pdf-name"' : ''}>${esc(isPdf ? basename(value) : label)}</span>
+      <span${isPdf ? ' class="pdf-name"' : ''}>${esc(isPdf && label === value ? basename(value) : label)}</span>
       ${selected && suggestionFor(question) != null ? aiIcon : ''}</label>`
   }).join('')
 }
@@ -335,7 +338,7 @@ function openPdfDialog() {
   if (!question || $('#pdf-dialog').open) return
   update('#pdf-question', `<small>Question du formulaire</small>${esc(questionTitle(question))}
     ${question.description ? `<small>${esc(question.description)}</small>` : ''}`)
-  $('#pdf-opts').innerHTML = questionOptions(question, 'pdf', true) || '<p class="empty">Aucun PDF disponible dans le dossier choisi.</p>'
+  $('#pdf-opts').innerHTML = questionOptions(question, 'pdf', true) || '<p class="empty">Aucun PDF disponible dans tes documents.</p>'
   $('#pdf-error').hidden = true
   $('#pdf-ok').disabled = !question.options?.length
   $('#pdf-dialog').showModal()
@@ -475,49 +478,22 @@ function validateDestinations(form) {
   return !duplicates.length
 }
 
-async function loadPdfs(directory) {
-  const request = ++pdfRequest
-  pdfFiles = []
-  if (directory) {
-    await run(async () => {
-      const files = await bridge.listPdfs(directory)
-      if (request === pdfRequest) pdfFiles = files
-    })
-  }
-  if (request === pdfRequest) renderMappings()
-}
-
 function documentsView() {
-  return `<h1>Documents</h1><p>Choisis ton dossier de PDF, puis associe les libellés des questions aux fichiers.</p>
-    <h3>Dossier des PDF</h3>
-    <div class="actions">${button('choose-directory', 'Choisir un dossier')}<span class="folder mono" id="pdf-directory"></span></div>
-    <p class="note" id="pdf-count"></p>
-    <h3>Associer les questions aux fichiers</h3>
-    <form id="documents-form">
-      <div id="mappings"></div>
-      <div class="actions">${button('add-map', '+ Ajouter')}<button class="btn go" type="submit">Enregistrer</button></div>
-    </form>`
-}
-
-function renderMappings() {
-  if (!$('#mappings')) return
-  $('#pdf-directory').textContent = pdfDirectory || 'Aucun dossier choisi'
-  $('#pdf-count').textContent = `${pdfFiles.length} PDF dans le dossier`
-  const files = pdfFiles.map(({ path, name }) => [path, name])
-  update('#mappings', mappingDraft.map(({ label, file }, index) => `<div class="mapping-row">
-    <div class="field"><label for="map-label-${index}">Libellé de la question</label><input id="map-label-${index}" data-map-label="${index}" value="${esc(label)}" placeholder="CV (PDF)"></div>
-    <div class="field"><label for="map-file-${index}">Fichier PDF</label><select id="map-file-${index}" data-map-file="${index}">${optionsMarkup(files, file)}</select></div>
-    <button class="btn quiet danger" type="button" data-remove-map="${index}" aria-label="Supprimer cette association">×</button>
-  </div>`).join(''))
-}
-
-function saveDocuments() {
-  if (mappingDraft.some(({ label, file }) => !label.trim() || !file)) {
-    notice('Chaque association doit avoir un libellé et un fichier PDF.', 'error')
-    return
-  }
-  const pdfMappings = Object.fromEntries(mappingDraft.map(({ label, file }) => [label.trim(), file]))
-  return dispatch({ type: 'profile.save', profile: { ...state.profile, pdfDirectory, pdfMappings } }, 'Documents enregistrés.')
+  return `<h1>Documents</h1><p>Glisse un PDF sur sa case ou clique pour le choisir. Chaque fichier peut faire jusqu’à 20 Mo.</p>
+    <div class="documents">${documentSlots().map(({ id, label }) => {
+      const document = state.documents?.[id]
+      if (document) return `<div class="document-row">
+        <span class="document-label">${esc(label)}</span>
+        <span class="document-file"><span class="ok">${icon('ok')}</span><span class="mono" title="${esc(document.name)}">${esc(document.name)}</span></span>
+        <span class="document-actions">
+          <button class="btn quiet" type="button" data-document-pick="${esc(id)}" aria-label="Remplacer ${esc(label)}">Remplacer</button>
+          <button class="btn quiet danger" type="button" data-document-remove="${esc(id)}" aria-label="Retirer ${esc(label)}">Retirer</button>
+        </span>
+      </div>`
+      return `<button class="document-row document-empty" type="button" data-document-pick="${esc(id)}" data-document-drop="${esc(id)}" aria-label="Ajouter ${esc(label)}">
+        <span class="document-label">${esc(label)}</span><span class="document-file">${icon('file')}<span>Glisse le PDF ici ou clique</span></span>
+      </button>`
+    }).join('')}</div>`
 }
 
 function aiView() {
@@ -584,15 +560,16 @@ function renderWhatsapp() {
 }
 
 function renderSettings() {
+  const ready = readyDocuments()
   const counts = {
     profile: `${fields.filter(([, labels]) => savedField(profileFields(), labels)?.value.trim()).length}/${fields.length}`,
     destinations: `${(state.destinations ?? []).filter(value => value.trim()).length}`,
-    documents: `${Object.keys(state.profile?.pdfMappings ?? {}).length}`,
+    documents: `${ready}/5`,
     ai: ai().keyPresent ? 'Clé active' : 'Sans clé',
     whatsapp: connected() ? 'Connecté' : ''
   }
   update('#sections', Object.entries(sections).map(([id, label]) => `<button class="sec" data-section="${id}"${id === section ? ' aria-current="page"' : ''}>
-    <span>${label}</span>${counts[id] ? `<small class="mono${id === 'ai' && !ai().keyPresent ? ' off' : ''}">${counts[id]}</small>` : ''}
+    <span>${label}</span>${counts[id] ? `<small class="mono${id === 'ai' && !ai().keyPresent ? ' off' : ''}${id === 'documents' && ready < 5 ? ' warn' : ''}">${counts[id]}</small>` : ''}
   </button>`).join(''))
 
   const panel = $('#settings-panel')
@@ -615,15 +592,7 @@ function renderSettings() {
       }
       break
     case 'documents':
-      if (changed) {
-        update('#settings-panel', documentsView())
-        if (!mappingDraft) {
-          pdfDirectory = state.profile?.pdfDirectory ?? ''
-          mappingDraft = Object.entries(state.profile?.pdfMappings ?? {}).map(([label, file]) => ({ label, file }))
-          void loadPdfs(pdfDirectory)
-        }
-        renderMappings()
-      }
+      update('#settings-panel', documentsView())
       break
     case 'ai': {
       if (changed) {
@@ -702,7 +671,7 @@ function receiveState(next) {
 }
 
 document.addEventListener('input', ({ target }) => {
-  const { profileField, mapLabel, mapFile } = target.dataset
+  const { profileField } = target.dataset
   if (profileField !== undefined) {
     const index = Number(profileField)
     profileDraft.set(index, target.value)
@@ -715,8 +684,32 @@ document.addEventListener('input', ({ target }) => {
     destinationsDraft = new FormData(target.form).getAll('destination')
     validateDestinations(target.form)
   }
-  if (mapLabel !== undefined) mappingDraft[Number(mapLabel)].label = target.value
-  if (mapFile !== undefined) mappingDraft[Number(mapFile)].file = target.value
+})
+
+document.addEventListener('dragover', event => {
+  if (!event.dataTransfer.types.includes('Files')) return
+  event.preventDefault()
+  const target = event.target.closest('[data-document-drop]')
+  event.dataTransfer.dropEffect = target ? 'copy' : 'none'
+  target?.classList.add('over')
+})
+
+document.addEventListener('dragleave', event => {
+  const target = event.target.closest('[data-document-drop]')
+  if (target && !target.contains(event.relatedTarget)) target.classList.remove('over')
+})
+
+document.addEventListener('drop', event => {
+  if (!event.dataTransfer.types.includes('Files')) return
+  event.preventDefault()
+  const target = event.target.closest('[data-document-drop]')
+  if (!target) return
+  target.classList.remove('over')
+  const file = event.dataTransfer.files[0]
+  void run(async () => {
+    const path = file ? bridge.pathForFile(file) : ''
+    await dispatch({ type: 'documents.set', slot: target.dataset.documentDrop, path })
+  })
 })
 
 document.addEventListener('change', async ({ target }) => {
@@ -768,9 +761,6 @@ document.addEventListener('submit', async event => {
       await dispatch({ type: 'destinations.save', destinations }, 'Classement enregistré.')
       break
     }
-    case 'documents-form':
-      await saveDocuments()
-      break
     case 'pair-form':
       await dispatch({ type: 'whatsapp.pair', phone: $('#phone').value.trim() })
       break
@@ -789,7 +779,7 @@ document.addEventListener('submit', async event => {
 document.addEventListener('click', async event => {
   const target = event.target.closest('button')
   if (!target) return
-  const { action, mode, themeSet, jobId, facultyValue, removeMap } = target.dataset
+  const { action, mode, themeSet, jobId, facultyValue, documentPick, documentRemove } = target.dataset
   if (themeSet) {
     setTheme(themeSet)
     try { localStorage.setItem('theme', themeSet) } catch {}
@@ -801,10 +791,11 @@ document.addEventListener('click', async event => {
   if (target.dataset.section) return navigate('settings', target.dataset.section)
   if (mode && mode !== ai().mode) return dispatch({ type: 'ai.save', mode, provider: ai().provider, key: '' })
   if (facultyValue) return confirmFaculty(facultyValue)
-  if (removeMap !== undefined) {
-    mappingDraft.splice(Number(removeMap), 1)
-    return renderMappings()
-  }
+  if (documentPick) return run(async () => {
+    const path = await bridge.choosePdf()
+    if (path) await dispatch({ type: 'documents.set', slot: documentPick, path })
+  })
+  if (documentRemove) return dispatch({ type: 'documents.remove', slot: documentRemove })
   switch (action) {
     case 'faculty-change':
       facultyConfirmed = false
@@ -831,19 +822,6 @@ document.addEventListener('click', async event => {
       break
     case 'ai.clearKey':
       await dispatch({ type: action, provider: $('#ai-provider').value }, 'Clé enregistrée effacée. Une variable d’environnement reste prioritaire.')
-      break
-    case 'choose-directory':
-      await run(async () => {
-        const chosen = await bridge.choosePdfDirectory()
-        if (!chosen) return
-        pdfDirectory = chosen
-        await loadPdfs(chosen)
-      })
-      break
-    case 'add-map':
-      mappingDraft.push({ label: '', file: '' })
-      renderMappings()
-      $(`#map-label-${mappingDraft.length - 1}`).focus()
       break
     default:
       if (!action) return

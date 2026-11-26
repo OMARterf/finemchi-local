@@ -1,23 +1,62 @@
-import { readdir, realpath, stat } from 'node:fs/promises'
-import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { mkdir, open, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { dirname, extname, isAbsolute, relative, sep } from 'node:path'
 
 export const normalizeLabel = value => String(value ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
 
-export async function pdfCandidates(question, pdfDirectory, pdfMappings = {}) {
-  const label = normalizeLabel(question.label)
-  const mapped = Object.entries(pdfMappings ?? {}).find(([key]) => normalizeLabel(key) === label)?.[1]
-  let files = []
-  if (pdfDirectory) {
-    const entries = await readdir(pdfDirectory, { withFileTypes: true })
-    files = entries.filter(entry => entry.isFile() && extname(entry.name).toLowerCase() === '.pdf')
-      .map(entry => join(pdfDirectory, entry.name))
+export const documentSlots = [
+  { id: 'scolarite', label: 'Scolarité ou carte étudiant', keywords: ['scolarite', 'carte etudiant', 'carte d etudiant', 'inscription', 'certificat de scolarite'] },
+  { id: 'cin', label: 'CIN', keywords: ['cin', 'carte d identite', 'carte nationale', 'cni', 'piece d identite'] },
+  { id: 'anglais', label: 'Certificat d\'anglais', keywords: ['anglais', 'english', 'toefl', 'ielts', 'toeic', 'cambridge', 'certificat de langue'] },
+  { id: 'honneur', label: 'Engagement sur l\'honneur', keywords: ['honneur'] },
+  { id: 'charte', label: 'Charte', keywords: ['charte'] }
+]
+
+export function pdfCandidates(question, documents) {
+  const label = ' ' + normalizeLabel(question.label) + ' '
+  const matches = documentSlots.filter(slot => slot.keywords.some(keyword => label.includes(' ' + keyword + ' ')))
+  const selected = matches.length === 1 ? documents[matches[0].id]?.file ?? null : null
+  const candidates = documentSlots.flatMap(({ id, label }) => documents[id] ? [{ value: documents[id].file, label }] : [])
+  return { selected, candidates }
+}
+
+const maxPdfSize = 20 * 1024 * 1024
+
+export async function savePdf(source, file) {
+  const invalid = 'Choisis un fichier PDF.'
+  const tooLarge = 'Ce PDF dépasse 20 Mo.'
+  if (typeof source !== 'string' || extname(source).toLowerCase() !== '.pdf') throw Error(invalid)
+  const input = await open(source, 'r').catch(() => null)
+  if (!input) throw Error(invalid)
+  let pdf
+  try {
+    const info = await input.stat()
+    if (!info.isFile()) throw Error(invalid)
+    if (info.size > maxPdfSize) throw Error(tooLarge)
+    const buffer = Buffer.alloc(info.size + 1)
+    let offset = 0
+    while (offset < buffer.length) {
+      const { bytesRead } = await input.read(buffer, offset, buffer.length - offset, offset)
+      if (!bytesRead) break
+      offset += bytesRead
+    }
+    if (offset > maxPdfSize) throw Error(tooLarge)
+    if (offset !== info.size || buffer.toString('latin1', 0, 5) !== '%PDF-') throw Error(invalid)
+    pdf = buffer.subarray(0, offset)
+  } finally {
+    await input.close()
   }
-  if (mapped) {
-    const path = isAbsolute(mapped) ? mapped : resolve(pdfDirectory ?? '.', mapped)
-    await assertPdf(path, pdfDirectory)
-    return { selected: path, candidates: [path] }
+
+  const temp = file + '.' + randomUUID() + '.tmp'
+  try {
+    await mkdir(dirname(file), { recursive: true })
+    await writeFile(temp, pdf, { flag: 'wx', mode: 0o600 })
+    await rename(temp, file)
+  } catch (error) {
+    throw Error('Impossible de copier ce PDF. Réessaie.', { cause: error })
+  } finally {
+    await rm(temp, { force: true }).catch(() => {})
   }
-  return { selected: null, candidates: files }
 }
 
 export async function assertPdf(path, pdfDirectory) {

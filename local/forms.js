@@ -1,6 +1,5 @@
 import { basename } from 'node:path'
-import { access, constants } from 'node:fs/promises'
-import { assertPdf, normalizeLabel, pdfCandidates } from './documents.js'
+import { assertPdf, documentSlots, normalizeLabel, pdfCandidates } from './documents.js'
 import { matchExchangeField } from './exchange-fields.js'
 import { committees, faculties, programs } from './exchange-options.js'
 import { findProfileField, formatAnswer } from './label-match.js'
@@ -282,7 +281,7 @@ async function verify(page, question, answer) {
   }
 }
 
-function aiContext(profile, pdfMappings) {
+function aiContext(profile, availableDocuments) {
   const vocabulary = new Map([
     ['nom', 'Nom'], ['prenom', 'Prénom'], ['email', 'Email'], ['e mail', 'Email'], ['telephone', 'Téléphone'], ['matricule', 'Matricule'],
     ['annee d etudes', 'Année d’études'], ['annee d etude', 'Année d’études'], ['annee universitaire', 'Année d’études'], ['type de programme', 'Type de programme'],
@@ -301,15 +300,11 @@ function aiContext(profile, pdfMappings) {
     if (known) result.value = value
     return [result]
   })
-  const categories = new Map([['cv', 'CV'], ['curriculum vitae', 'CV'], ['lettre de motivation', 'Lettre de motivation'], ['passeport', 'Passeport'], ['attestation', 'Attestation'], ['attestation de scolarite', 'Attestation de scolarité'], ['attestation de langue', 'Attestation de langue'], ['certificat de langue', 'Certificat de langue'], ['carte d identite', 'Carte d’identité'], ['releve de notes', 'Relevé de notes'], ['diplome', 'Diplôme']])
-  const documents = Object.keys(pdfMappings ?? {}).flatMap((key, index) => {
-    const label = categories.get(normalizeLabel(key))
-    return label ? [{ id:`d${index}`, label, key }] : []
-  })
+  const documents = documentSlots.flatMap(({ id, label }) => availableDocuments[id] ? [{ id, label }] : [])
   return { fields, documents }
 }
 
-export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory = profile?.pdfDirectory, pdfMappings = profile?.pdfMappings ?? {}, signal, resume = false, onOpened, ai } = {}) {
+export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, documents = {}, signal, resume = false, onOpened, ai } = {}) {
   if (!responseUrl(job?.url)) throw new LocalFormError('Seul un lien de réponse Google Forms est accepté.')
   signal?.throwIfAborted()
   const requestedId = formIdentity(job.url)
@@ -355,7 +350,7 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory =
       if (question.dropdown && !question.options.length) throw new LocalFormError('Les choix de cette liste ne sont pas disponibles dans Google Forms : ' + question.label)
       const ranked = matchRankedDestination(question, profile.destinations)
       const exchange = ranked === undefined ? matchExchangeField(question, profile.fields ?? []) : undefined
-      const answer = question.kind === 'file' ? (await pdfCandidates(question, pdfDirectory, pdfMappings)).selected :
+      const answer = question.kind === 'file' ? pdfCandidates(question, documents).selected :
         ranked !== undefined ? ranked : exchange !== undefined ? exchange : matchSaved(question, profile)
       if (answer === null || answer === undefined || answer === '') {
         unresolved.push(question)
@@ -366,7 +361,7 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory =
       answers.push({ label:question.label, value:question.kind === 'file' ? basename(answer) : answer })
     }
     let decisions = new Map()
-    const context = aiContext(profile, pdfMappings)
+    const context = aiContext(profile, documents)
     const sectionId = state.sectionTitle || section
     const memoryKey = question => `${normalizeLabel(state.title) || id}:${normalizeLabel(sectionId) || section}:${normalizeLabel(question.label)}:${question.kind}`
     if (ai?.remembered) {
@@ -380,7 +375,7 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory =
     const toSuggest = unresolved.filter(question => rankedDestinationIndex(question.label) === null && !decisions.has(`q${question.index}`))
     if (ai?.mode !== 'off' && typeof ai?.suggest === 'function' && toSuggest.length) {
       try {
-        const result = await ai.suggest({ title:state.title, section:sectionId, fields:context.fields, documents:context.documents.map(({ id, label }) => ({ id, label })),
+        const result = await ai.suggest({ title:state.title, section:sectionId, fields:context.fields, documents:context.documents,
           questions:toSuggest.map(question => ({ id:`q${question.index}`, label:question.label, kind:question.kind, required:question.required,
             options:question.options.map((label, index) => ({ id:`o${index}`, label })), multiple:question.checkbox })), signal })
         if (result instanceof Map) for (const [key, decision] of result) if (!decisions.has(key)) decisions.set(key, decision)
@@ -410,12 +405,7 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory =
           if (value && value.length <= 2000) proposal = value
         } else if (decision.action === 'document' && question.kind === 'file') {
           const document = context.documents.find(document => document.id === decision.categoryId)
-          if (document) {
-            try {
-              proposal = (await pdfCandidates({ label:document.key }, pdfDirectory, pdfMappings)).selected
-              if (proposal) await access(proposal, constants.R_OK)
-            } catch { proposal = null }
-          }
+          if (document && documents[document.id]) proposal = await assertPdf(documents[document.id].file, pdfDirectory).catch(() => null)
         }
         if (Array.isArray(decision.sources)) sources = decision.sources.flatMap(id => context.fields.find(field => field.id === id)?.label ?? [])
       }
@@ -431,8 +421,8 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory =
       let answer = apply ? proposal : null
       if (answer === null && !auto && (proposal !== null || decision?.action === 'ask' || question.required || question.kind === 'file' || question.kind === 'choice' || rankedDestinationIndex(question.label) !== null)) {
         if (!ask) throw new LocalFormError('Réponse requise : ' + question.label)
-        const candidates = question.kind === 'file' ? (await pdfCandidates(question, pdfDirectory, pdfMappings)).candidates : []
-        answer = await ask({ ...question, type:question.kind, options:question.kind === 'file' ? candidates : question.options, title:state.title,
+        const options = question.kind === 'file' ? pdfCandidates(question, documents).candidates : question.options
+        answer = await ask({ ...question, type:question.kind, options, title:state.title,
           ...(proposal !== null ? { suggestedAnswer:proposal } : {}),
           ...(invented ? { suggestionInvented:true } : {}),
           ...(proposal !== null && decision?.action === 'field' && question.kind === 'text' ? { rememberSuggestion:{ key:memoryKey(question), fieldLabel:context.fields.find(field => field.id === decision.fieldId)?.label, value:proposal } } : {}),

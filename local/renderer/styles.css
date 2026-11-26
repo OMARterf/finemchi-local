@@ -197,6 +197,10 @@ dialog .actions{justify-content:flex-end}
 .work p, .panel p, .log, .opt { overflow-wrap: anywhere; }
 .kvs > h2 { margin: 0; }
 .dot.off { background: var(--meta); }
+.dot.warn { background: var(--amber); }
+#documents-status { flex-wrap: wrap; }
+#documents-status .warn, .sec small.warn { color: var(--amber); }
+#documents-status small { margin-inline-start: auto; }
 
 .notice {
   padding: var(--s2) var(--s5);
@@ -282,15 +286,26 @@ dialog .actions{justify-content:flex-end}
 .faculty-suggestions { display: flex; flex-wrap: wrap; gap: var(--s2); padding: var(--s3) 0; }
 .faculty-options > .btn { margin-bottom: var(--s3); }
 .faculty-options p { margin: var(--s2) 0; }
-.folder, .code { overflow-wrap: anywhere; }
-.mapping-row {
+.code { overflow-wrap: anywhere; }
+.documents { display: grid; gap: var(--s3); }
+.document-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
-  gap: var(--s3);
-  align-items: end;
-  margin-top: var(--s3);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr) auto;
+  gap: var(--s3) var(--s4);
+  align-items: center;
+  padding: var(--s3) var(--s4);
+  border: 1px solid var(--line-2);
+  border-radius: 2px;
+  background: var(--pane);
+  text-align: left;
 }
-.mapping-row .field + .field { margin: 0; }
+.document-label { font-weight: 600; }
+.document-file { display: flex; align-items: center; gap: var(--s2); min-width: 0; font-size: 13px; }
+.document-file .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.document-actions { display: flex; flex-wrap: wrap; gap: var(--s1); }
+.document-empty { border-style: dashed; cursor: pointer; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
+.document-empty .document-file { color: var(--dim); }
+.document-empty:hover, .document-empty.over { border-color: var(--green); background: var(--green-bg); }
 .chat-list { max-height: 320px; overflow: auto; }
 .chat-list label {
   display: flex;
@@ -347,6 +362,7 @@ dialog .actions{justify-content:flex-end}
   .top-right { gap: var(--s2); }
   .sections { border-right: 0; border-bottom: 1px solid var(--line); }
   .steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .document-row { grid-template-columns: minmax(0, 1fr); gap: var(--s2); }
 }
 
 @media (max-height: 680px) {

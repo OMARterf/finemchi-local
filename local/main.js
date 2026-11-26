@@ -1,6 +1,6 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Notification, safeStorage, shell } from 'electron'
 import path from 'node:path'
-import { mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { createLocalRuntime } from './runtime.js'
 import { createRuntimeStore } from './runtime-store.js'
@@ -76,18 +76,13 @@ app.whenReady().then(async () => {
     if (!action || typeof action !== 'object' || typeof action.type !== 'string') throw new Error('Action invalide')
     return runtime.dispatch(action)
   })
-  ipcMain.handle('choose-pdf-directory', async () => {
+  ipcMain.handle('choose-pdf', async () => {
     const result = await dialog.showOpenDialog(window, {
-      title: 'Choisir le dossier des PDF',
-      properties: ['openDirectory', 'createDirectory']
+      title: 'Choisir un PDF',
+      properties: ['openFile'],
+      filters: [{ name: 'PDF', extensions: ['pdf'] }]
     })
-    return result.canceled ? null : result.filePaths[0]
-  })
-  ipcMain.handle('list-pdfs', async (_event, directory) => {
-    if (typeof directory !== 'string' || !path.isAbsolute(directory)) throw new Error('Dossier invalide')
-    const entries = await readdir(directory, { withFileTypes: true })
-    return entries.filter(entry => entry.isFile() && entry.name.toLowerCase().endsWith('.pdf'))
-      .map(entry => ({ name: entry.name, path: path.join(directory, entry.name) }))
+    return result.filePaths[0] ?? null
   })
   ipcMain.handle('copy-text', (_event, value) => {
     if (typeof value !== 'string' || value.length > 200) throw new Error('Texte invalide')

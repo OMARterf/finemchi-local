@@ -11,7 +11,7 @@ import { matchRankedDestination } from '../ranked-destinations.js'
 const url = 'https://docs.google.com/forms/d/e/local-test/viewform'
 const item = (label, content) => `<div role="listitem"><div role="heading">${label} *</div>${content}</div>`
 
-test('PDF : seul le mapping explicite est automatique et le dossier contient les fichiers', async t => {
+test('PDF : le contrôle du dossier refuse aussi un lien vers un fichier externe', async t => {
   const folder = await mkdtemp(join(tmpdir(), 'local-pdf-'))
   const elsewhere = await mkdtemp(join(tmpdir(), 'local-outside-'))
   t.after(() => Promise.all([rm(folder, { recursive:true, force:true }), rm(elsewhere, { recursive:true, force:true })]))
@@ -21,17 +21,33 @@ test('PDF : seul le mapping explicite est automatique et le dossier contient les
   await writeFile(outside, '%PDF-1.4')
   let linked = false
   try { await symlink(outside, join(folder, 'lien.pdf')); linked = true } catch (error) { if (error.code !== 'EPERM') throw error }
-  assert.deepEqual((await pdfCandidates({ label:'CV' }, folder)).selected, null)
-  assert.equal((await pdfCandidates({ label:'CV' }, folder, { CV:'dossier.pdf' })).selected, pdf)
+  assert.equal(await assertPdf(pdf, folder), pdf)
   await assert.rejects(assertPdf(outside, folder), /dossier choisi/)
   if (linked) await assert.rejects(assertPdf(join(folder, 'lien.pdf'), folder), /dossier choisi/)
-  await assert.rejects(pdfCandidates({ label:'CV' }, folder, { CV:'../secret.pdf' }), /PDF existant|dossier choisi/)
+})
+
+test('PDF : les libellés normalisés reconnaissent les cinq cases sans confondre les mots', () => {
+  const labels = {
+    scolarite: 'Scan de la carte d’étudiant (recto verso)',
+    cin: 'Carte d’identité nationale (recto/verso)',
+    anglais: 'Certificat de langue anglaise (TOEFL/IELTS)',
+    honneur: 'Engagement sur l’honneur signé',
+    charte: 'Dépose la charte signée'
+  }
+  const documents = Object.fromEntries(Object.keys(labels).map(id => [id, { file: id + '.pdf' }]))
+  for (const [id, label] of Object.entries(labels)) {
+    assert.equal(pdfCandidates({ label }, documents).selected, documents[id].file)
+  }
+  for (const label of ['Charte et engagement sur l’honneur', 'Carnet de vaccin', 'Document complémentaire']) {
+    assert.equal(pdfCandidates({ label }, documents).selected, null)
+  }
+  assert.equal(pdfCandidates({ label: labels.cin }, { charte: documents.charte }).selected, null)
 })
 
 test('Chrome prépare plusieurs sections avec choix et PDF sans jamais envoyer', async t => {
   const folder = await mkdtemp(join(tmpdir(), 'local-form-'))
   t.after(() => rm(folder, { recursive:true, force:true }))
-  const pdf = join(folder, 'cv.pdf')
+  const pdf = join(folder, 'charte.pdf')
   await writeFile(pdf, '%PDF-1.4')
   const browser = await puppeteer.launch({ channel:'chrome', headless:true, args:['--disable-background-networking'] })
   t.after(() => browser.close())
@@ -52,7 +68,7 @@ test('Chrome prépare plusieurs sections avec choix et PDF sans jamais envoyer',
         </section>
         <section id="two" hidden>
           ${item('Créneau', '<div role="radio" data-value="Matin" aria-checked="false" onclick="this.setAttribute(\'aria-checked\',\'true\')">Matin</div><div role="radio" data-value="Soir" aria-checked="false" onclick="this.setAttribute(\'aria-checked\',\'true\')">Soir</div>')}
-          ${item('CV', '<input type="file" accept="application/pdf" onchange="this.parentNode.dataset.fileName=this.files[0].name">')}
+          ${item('Charte signée', '<input type="file" accept="application/pdf" onchange="this.parentNode.dataset.fileName=this.files[0].name">')}
           <button type="submit">Envoyer</button>
         </section>
       </form></html>` })
@@ -60,18 +76,19 @@ test('Chrome prépare plusieurs sections avec choix et PDF sans jamais envoyer',
   const asked = []
   const result = await prepareLocalForm(page, { url }, {
     formTitle:'Stage local', fields:[{ labels:['Nom'], value:'Exemple' }, { labels:['Téléphone'], value:'0600000000' }],
-    destinations:['Italie', 'France'], pdfDirectory:folder, pdfMappings:{ CV:'cv.pdf' }
-  }, { ask:async question => { asked.push(question.label); return 'Soir' } })
+    destinations:['Italie', 'France']
+  }, { pdfDirectory:folder, documents:{ charte:{ name:'Charte signée.pdf', file:pdf } },
+    ask:async question => { asked.push(question.label); return 'Soir' } })
   assert.equal(result.status, 'ready')
   assert.deepEqual(asked, ['Créneau'])
   assert.equal(await page.$eval('[data-value="Italie"]', element => element.getAttribute('aria-checked')), 'true')
   assert.equal(await page.$eval('#two', section => section.hidden), false)
-  assert.equal(await page.$eval('#two input[type=file]', input => input.files[0].name), 'cv.pdf')
+  assert.equal(await page.$eval('#two input[type=file]', input => input.files[0].name), 'charte.pdf')
   assert.equal(posts, 0)
   assert.equal(await isFormSubmitted(page), false)
   let opened
   const resumed = await prepareLocalForm(page, { url }, {
-    formTitle:'Stage local', fields:[], destinations:[], pdfDirectory:folder
+    formTitle:'Stage local', fields:[], destinations:[]
   }, { resume:true, onOpened:async current => { opened = current }, ask:() => assert.fail('Les réponses existantes doivent être conservées') })
   assert.equal(opened, url)
   assert.equal(resumed.status, 'ready')
@@ -215,7 +232,7 @@ test('années et statut : équivalence unique, question ambiguë demandée et an
 test('sélecteur Google en iframe : ignore un cadre étranger et exige la pièce visible', async t => {
   const folder = await mkdtemp(join(tmpdir(), 'local-picker-'))
   t.after(() => rm(folder, { recursive:true, force:true }))
-  const pdf = join(folder, 'lettre.pdf')
+  const pdf = join(folder, 'honneur.pdf')
   await writeFile(pdf, '%PDF-1.4')
   const browser = await puppeteer.launch({ channel:'chrome', headless:true, args:['--disable-background-networking'] })
   t.after(() => browser.close())
@@ -233,24 +250,25 @@ test('sélecteur Google en iframe : ignore un cadre étranger et exige la pièce
     }
     if (request.url() === url) return request.respond({ contentType:'text/html; charset=utf-8', body:`
       <html><meta charset="utf-8"><h1>Dépôt</h1><form action="./formResponse">
-      ${item('Lettre', '<button type="button" data-upload onclick="document.querySelector(\'#picker\').hidden=false">Ajouter un fichier</button><iframe src="https://evil.example/picker" hidden></iframe><iframe id="picker" src="https://docs.google.com/picker" hidden></iframe><div id="attached"></div>')}
+      ${item('Engagement sur l’honneur', '<button type="button" data-upload onclick="document.querySelector(\'#picker\').hidden=false">Ajouter un fichier</button><iframe src="https://evil.example/picker" hidden></iframe><iframe id="picker" src="https://docs.google.com/picker" hidden></iframe><div id="attached"></div>')}
       <button type="submit">Envoyer</button></form>
       <script>addEventListener('message', event => { if (${JSON.stringify(confirm)} && event.origin === 'https://docs.google.com') { document.querySelector('#attached').textContent=event.data.name; document.querySelector('[role=listitem]').dataset.fileName=event.data.name } })</script></html>` })
     return request.abort()
   })
-  const profile = { fields:[], pdfDirectory:folder, pdfMappings:{ Lettre:'lettre.pdf' } }
-  const result = await prepareLocalForm(page, { url }, profile)
+  const profile = { fields:[] }
+  const options = { pdfDirectory:folder, documents:{ honneur:{ name:'Engagement signé.pdf', file:pdf } } }
+  const result = await prepareLocalForm(page, { url }, profile, options)
   assert.equal(result.status, 'ready')
-  assert.equal(await page.$eval('#attached', element => element.textContent), 'lettre.pdf')
+  assert.equal(await page.$eval('#attached', element => element.textContent), 'honneur.pdf')
   assert.equal(await page.frames()[1].$('input[type=file]') !== null, true)
   assert.equal(await page.frames()[1].$eval('input[type=file]', element => element.files.length), 0)
   await page.$eval('[role=listitem]', element => element.removeAttribute('data-file-name'))
-  const resumed = await prepareLocalForm(page, { url }, { fields:[], pdfDirectory:folder },
+  const resumed = await prepareLocalForm(page, { url }, profile,
     { resume:true, ask:() => assert.fail('La pièce jointe visible doit être conservée') })
   assert.equal(resumed.status, 'ready')
   assert.equal(posts, 0)
   confirm = false
-  await assert.rejects(prepareLocalForm(page, { url }, profile), /ne confirme pas la pièce jointe/)
+  await assert.rejects(prepareLocalForm(page, { url }, profile, options), /ne confirme pas la pièce jointe/)
   assert.equal(posts, 0)
 })
 
@@ -385,25 +403,45 @@ async function localPage(t, body, confirmation) {
 }
 const optional = label => `<div role="listitem"><div role="heading">${label}</div><div>Zone inconnue</div></div>`
 
-test('CIN : le champ texte reçoit le numéro et le dépôt homonyme demande un PDF', async t => {
+test('PDF : dépose le CIN reconnu et demande les cases remplies pour les autres dépôts', async t => {
   const folder = await mkdtemp(join(tmpdir(), 'finemchi-cin-'))
   t.after(() => rm(folder, { recursive: true, force: true }))
-  const pdf = join(folder, 'carte.pdf')
+  const pdf = join(folder, 'cin.pdf')
+  const charter = join(folder, 'charte.pdf')
   await writeFile(pdf, '%PDF-1.4')
+  await writeFile(charter, '%PDF-1.4')
+  const unresolved = ['Pièce complémentaire', 'CIN ou charte', 'Justificatif de scolarité']
   const { page, stats } = await localPage(t, [
     item('CIN', '<input type="text">'),
     item('CIN', '<input type="file" accept="application/pdf">'),
+    ...unresolved.map(label => item(label, '<input type="file" accept="application/pdf">')),
     '<button type="submit">Envoyer</button>'
   ].join(''))
-  const profile = { fields: [{ labels: ['Numéro de CIN', 'CIN'], value: 'AB0017' }], pdfDirectory: folder }
+  const profile = { fields: [{ labels: ['Numéro de CIN', 'CIN'], value: 'AB0017' }],
+    pdfDirectory: folder, pdfMappings: { 'Pièce complémentaire': 'cin.pdf' } }
+  const documents = { cin: { name: 'Identité.pdf', file: pdf }, charte: { name: 'Charte signée.pdf', file: charter } }
   const asked = []
-  await prepareLocalForm(page, { url }, profile, { ask: async question => {
-    asked.push([question.type, question.label, question.options, question.suggestedAnswer])
-    return pdf
+  await prepareLocalForm(page, { url }, profile, { pdfDirectory: folder, documents, ask: async question => {
+    asked.push([question.type, question.label, question.options])
+    return charter
   } })
-  assert.deepEqual(asked, [['file', 'CIN', [pdf], undefined]])
+  const options = [{ value: pdf, label: 'CIN' }, { value: charter, label: 'Charte' }]
+  assert.deepEqual(asked, unresolved.map(label => ['file', label, options]))
   assert.equal(await page.$eval('input[type=text]', input => input.value), 'AB0017')
-  assert.equal(await page.$eval('input[type=file]', input => input.files[0].name), 'carte.pdf')
+  assert.deepEqual(await page.$$eval('input[type=file]', inputs => inputs.map(input => input.files[0].name)),
+    ['cin.pdf', 'charte.pdf', 'charte.pdf', 'charte.pdf'])
+  assert.equal(stats.posts, 0)
+
+  let payload
+  const result = await prepareLocalForm(page, { url }, profile, {
+    pdfDirectory: folder, documents, ai: { mode: 'auto', suggest: async input => {
+      payload = input
+      return new Map(input.questions.map(({ id }) => [id, { action: 'document', categoryId: 'charte' }]))
+    } }, ask: () => assert.fail('Le mode IA ne pose jamais de question')
+  })
+  assert.deepEqual(payload.documents, [{ id: 'cin', label: 'CIN' }, { id: 'charte', label: 'Charte' }])
+  assert.deepEqual(result.empty, unresolved)
+  assert.deepEqual(await page.$$eval('input[type=file]', inputs => inputs.map(input => input.files.length)), [1, 0, 0, 0])
   assert.equal(stats.posts, 0)
 })
 const toggle = (value, checked = false) => `<div role="checkbox" data-value="${value}" aria-checked="${checked}" onclick="this.setAttribute('aria-checked', this.getAttribute('aria-checked') !== 'true')">${value}</div>`

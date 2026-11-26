@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import puppeteer from 'puppeteer'
@@ -26,9 +26,9 @@ async function waitFor(predicate) {
 test('WhatsApp simulé → Chrome réel → PDF et envoi manuel, avec reprise sans POST', async t => {
   const dataDir = await mkdtemp(join(tmpdir(), 'finemchi-integration-'))
   t.after(() => rm(dataDir, { recursive:true, force:true, maxRetries:10, retryDelay:100 }))
-  const pdfDir = join(dataDir, 'pdf')
-  await mkdir(pdfDir)
-  await writeFile(join(pdfDir, 'cv.pdf'), '%PDF-1.4')
+  const source = join(dataDir, 'Charte signée.pdf')
+  const managed = join(dataDir, 'documents', 'charte.pdf')
+  await writeFile(source, '%PDF-1.4')
   const sessions = []
   const pages = []
   let posts = 0
@@ -60,7 +60,8 @@ test('WhatsApp simulé → Chrome réel → PDF et envoi manuel, avec reprise sa
               ${item('Nom', '<input required>')}
               ${item('Pays', choice('Pays', ['France', 'Italie']))}
               ${item('Créneau', choice('Créneau', ['Matin', 'Soir']))}
-              ${item('CV', '<input type="file" accept="application/pdf" onchange="this.parentNode.dataset.fileName=this.files[0].name">')}
+              ${item('Charte signée', '<input type="file" accept="application/pdf" onchange="this.parentNode.dataset.fileName=this.files[0].name">')}
+              ${item('Pièce complémentaire', '<input type="file" accept="application/pdf">')}
               <button type="submit">Envoyer</button>
             </form></html>` })
           if (request.url() === secondUrl) return request.respond({ contentType:'text/html; charset=utf-8', body:`
@@ -79,8 +80,9 @@ test('WhatsApp simulé → Chrome réel → PDF et envoi manuel, avec reprise sa
   const runtime = createLocalRuntime(options)
   await runtime.start()
   await runtime.dispatch({ type:'profile.save', profile:{
-    fields:[{ labels:['Nom'], value:'Essai' }], pdfDirectory:pdfDir, pdfMappings:{ CV:'cv.pdf' }
+    fields:[{ labels:['Nom'], value:'Essai' }]
   } })
+  await runtime.dispatch({ type: 'documents.set', slot: 'charte', path: source })
   await runtime.dispatch({ type:'destinations.save', destinations:['Italie', 'France'] })
   await runtime.dispatch({ type: 'whatsapp.setEnabled', enabled: true })
   await runtime.dispatch({ type:'whatsapp.start' })
@@ -93,12 +95,16 @@ test('WhatsApp simulé → Chrome réel → PDF et envoi manuel, avec reprise sa
   sessions[0].emit('message_create', { from:groupId, id:{ _serialized:'two' }, timestamp, body:secondUrl })
   await waitFor(() => runtime.getState().queue.length === 1)
   await runtime.dispatch({ type:'question.answer', answer:'Soir' })
+  await waitFor(() => runtime.getState().question?.type === 'file')
+  assert.deepEqual(runtime.getState().question.options, [{ value: managed, label: 'Charte' }])
+  await assert.rejects(runtime.dispatch({ type: 'question.answer', answer: source }), { message: 'Choisis un PDF disponible.' })
+  await runtime.dispatch({ type: 'question.answer', answer: managed })
   // Le premier formulaire prêt est rangé, le second est préparé dans un nouvel onglet.
   await waitFor(() => runtime.getState().parked.length === 1 && runtime.getState().activeJob?.status === 'ready')
   assert.equal(runtime.getState().activeJob.url, secondUrl)
   const first = runtime.getState().parked[0]
   assert.equal(await pages[0].$eval('[data-value="Italie"]', el => el.getAttribute('aria-checked')), 'true')
-  assert.equal(await pages[0].$eval('input[type=file]', el => el.files[0].name), 'cv.pdf')
+  assert.deepEqual(await pages[0].$$eval('input[type=file]', inputs => inputs.map(input => input.files[0].name)), ['charte.pdf', 'charte.pdf'])
   assert.equal(posts, 0)
   await pages[0].close()
   await runtime.dispatch({ type:'form.resume', id:first.id })

@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir } from 'node:fs/promises'
-import { join } from 'node:path'
+import { mkdir, rm } from 'node:fs/promises'
+import { basename, join } from 'node:path'
 import puppeteer from 'puppeteer'
 import { createRuntimeStore } from './runtime-store.js'
 import { chatSummary, cleanPhone, createWhatsAppSession, isChatId } from './runtime-whatsapp.js'
 import { prepareLocalForm, isFormSubmitted } from './forms.js'
 import { suggestFormAnswers } from './form-ai.js'
-import { normalizeLabel } from './documents.js'
+import { assertPdf, documentSlots, normalizeLabel, savePdf } from './documents.js'
 import { committees, englishLevels, faculties, programs } from './exchange-options.js'
 
 const formPath = /^\/forms\/(?:u\/\d+\/)?d\/((?:e\/)?[\w-]+)\/viewform\/?$/i
@@ -41,6 +41,7 @@ export function formLinks(body) {
 const initial = () => ({
   version: 1,
   profile: { fields: [] },
+  documents: Object.fromEntries(documentSlots.map(({ id }) => [id, null])),
   destinations: [],
   whatsappEnabled: false,
   selectedChatIds: [],
@@ -63,7 +64,7 @@ const initial = () => ({
 
 function view(state) {
   const { version, doneKeys, monitorSince, checkpoints, ...publicState } = state
-  return structuredClone({ ...publicState, exchangeOptions: { committees, englishLevels, faculties, programs } })
+  return structuredClone({ ...publicState, documentSlots, exchangeOptions: { committees, englishLevels, faculties, programs } })
 }
 
 function validateProfileChoice({ labels, value, ranked = [] }) {
@@ -97,6 +98,9 @@ export function createLocalRuntime({
 } = {}) {
   if (!dataDir) throw Error('Dossier de données locales requis.')
   const store = createRuntimeStore(dataDir)
+  const documentsDir = join(dataDir, 'documents')
+  const documentFile = slot => join(documentsDir, slot + '.pdf')
+  let documentWrites = Promise.resolve()
   let state = initial()
   let session, browser, browserOpening, page, currentRun, answerQuestion, preparing = false, pendingResume = false, stopped = false, closed = false, reconnectTimer, reconnectAttempt = 0
   let sessionGeneration = 0
@@ -350,8 +354,8 @@ export function createLocalRuntime({
           answerQuestion = { resolve, reject }
           background(save())
         }),
-        pdfDirectory: state.profile.pdfDirectory,
-        pdfMappings: state.profile.pdfMappings,
+        pdfDirectory: documentsDir,
+        documents: state.documents,
         signal: run.abort.signal,
         resume,
         onOpened: async url => {
@@ -479,6 +483,25 @@ export function createLocalRuntime({
         action.profile.fields.forEach(validateProfileChoice)
         state.profile = structuredClone(action.profile)
         break
+      case 'documents.set':
+      case 'documents.remove': {
+        const { slot, path } = action
+        if (!documentSlots.some(({ id }) => id === slot)) throw Error('Case de document inconnue.')
+        const file = documentFile(slot)
+        const write = documentWrites.then(async () => {
+          if (action.type === 'documents.set') {
+            await savePdf(path, file)
+            state.documents[slot] = { name: basename(path), file }
+          } else {
+            await rm(file, { force: true }).catch(error => { throw Error('Impossible de retirer ce PDF. Réessaie.', { cause: error }) })
+            state.documents[slot] = null
+          }
+          await save()
+        })
+        documentWrites = write.catch(() => {})
+        await write
+        return getState()
+      }
       case 'destinations.save': {
         if (!Array.isArray(action.destinations) || !action.destinations.every(value => typeof value === 'string')) throw Error('Destinations invalides.')
         if (action.destinations.length > 3) throw Error('Trois destinations au plus.')
@@ -531,6 +554,9 @@ export function createLocalRuntime({
         break
       case 'question.answer':
         if (!answerQuestion || (action.answer !== null && typeof action.answer !== 'string' && !(Array.isArray(action.answer) && action.answer.every(value => typeof value === 'string')))) throw Error('Aucune question en attente ou réponse invalide.')
+        if (state.question?.type === 'file' && action.answer !== null &&
+          (!state.question.options.some(option => option.value === action.answer) ||
+            !documentSlots.some(({ id }) => state.documents[id]?.file === action.answer))) throw Error('Choisis un PDF disponible.')
         if (action.remember === true && state.question?.rememberSuggestion && action.answer === state.question.rememberSuggestion.value) {
           const { key, fieldLabel } = state.question.rememberSuggestion
           if (typeof key === 'string' && typeof fieldLabel === 'string' && state.profile.fields.some(field => field.labels.some(label => normalizeLabel(label) === normalizeLabel(fieldLabel)))) state.aiRemembered[key] = fieldLabel
@@ -679,6 +705,14 @@ export function createLocalRuntime({
     closed = false
     const saved = await store.read()
     if (saved) state = { ...initial(), ...saved, whatsapp: { ...initial().whatsapp, ...saved.whatsapp, status: 'idle', pairingCode: '', chats: [] }, browser: { mode: 'dedicated', status: 'idle' }, question: null }
+    state.documents = initial().documents
+    for (const { id } of documentSlots) {
+      const name = saved?.documents?.[id]?.name
+      const file = documentFile(id)
+      if (typeof name === 'string' && name && await assertPdf(file, documentsDir).catch(() => null)) {
+        state.documents[id] = { name, file }
+      }
+    }
     state.destinations = state.destinations.slice(0, 3)
     state.whatsappEnabled = saved?.whatsappEnabled ?? Boolean(state.monitoring || state.selectedChatIds.length)
     state.selectedChatIds = state.selectedChatIds.filter(id => isChatId(id) && id.endsWith('@g.us')).slice(0, 1)
@@ -710,6 +744,7 @@ export function createLocalRuntime({
     answerQuestion?.reject(Error('Application fermée.'))
     answerQuestion = null
     for (const job of [state.activeJob, ...state.parked]) if (job && !['ready', 'uncertain'].includes(job.status)) job.status = 'paused'
+    await documentWrites
     await save()
     if (session) await closeSession()
     if (browserOpening) await browserOpening.catch(() => {})
