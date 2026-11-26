@@ -5,8 +5,8 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import puppeteer from 'puppeteer'
 import { assertPdf, pdfCandidates } from '../documents.js'
-import { formOpenState, isFormSubmitted, prepareLocalForm } from '../forms.js'
-import { matchRankedDestination } from '../ranked-destinations.js'
+import { formOpenState, isFormSubmitted, LocalFormAnswerError, prepareLocalForm } from '../forms.js'
+import { matchRankedDestination, rankedDestinationIndex } from '../ranked-destinations.js'
 
 const url = 'https://docs.google.com/forms/d/e/local-test/viewform'
 const item = (label, content) => `<div role="listitem"><div role="heading">${label} *</div>${content}</div>`
@@ -67,7 +67,7 @@ test('PDF : les libellés normalisés reconnaissent les cinq cases sans confondr
   for (const [id, label] of Object.entries(labels)) {
     assert.equal(pdfCandidates({ label }, documents).selected, documents[id].file)
   }
-  for (const label of ['Charte et engagement sur l’honneur', 'Carnet de vaccin', 'Document complémentaire']) {
+  for (const label of ['Charte et engagement sur l’honneur', 'Charte (engagement sur l’honneur)', 'Carnet de vaccin', 'Document complémentaire']) {
     assert.equal(pdfCandidates({ label }, documents).selected, null)
   }
   assert.equal(pdfCandidates({ label: labels.cin }, { charte: documents.charte }).selected, null)
@@ -137,6 +137,26 @@ test('classement : conserve chaque rang, exige un choix pour les contrats ambigu
   assert.equal(matchRankedDestination(question('Quel est votre pays de 2ème choix ?', ['Italy*: 1 (mars)']), destinations), null)
   assert.equal(matchRankedDestination(question('Quel est votre pays de deuxième choix ?', ['Italy*: 1 (juillet)']), destinations), 'Italy*: 1 (juillet)')
   assert.equal(matchRankedDestination(question('Quel est votre pays de 3ème choix ?', ['Egypt : 1']), ['France', '', 'Égypte']), 'Egypt : 1')
+})
+
+test('classement : reconnaît les rangs sans mention de pays si la liste contient assez de pays', () => {
+  const options = ['France', 'MA – Maroc', 'Autre activité']
+  for (const [label, rank] of [
+    ['Premier choix', 0], ['1er choix', 0], ['2em choix', 1], ['Choix n°3', 2],
+    ['Choix 3°', 2], ['Vœu 1', 0], ['1st preference', 0], ['2nd preference', 1]
+  ]) assert.equal(rankedDestinationIndex(label, options), rank, label)
+  assert.equal(rankedDestinationIndex('Premier choix', ['Matin', 'Soir']), undefined)
+  assert.equal(rankedDestinationIndex('Premier choix', ['Oui', 'No']), undefined)
+  assert.equal(rankedDestinationIndex('Premier choix', ['France', 'Matin']), 0)
+  assert.equal(matchRankedDestination({ label:'Premier choix', kind:'choice', options }, ['Maroc']), 'MA – Maroc')
+  assert.equal(matchRankedDestination({ label:'Pays déjà visité (ancien échange), premier choix', kind:'choice', options }, ['France']), undefined)
+})
+
+test('classement : reconnaît les codes et alias de pays, demande en cas de doublon', () => {
+  const match = (saved, options) => matchRankedDestination({ label:'Pays de premier choix', kind:'choice', options }, [saved])
+  for (const option of ['MA – Maroc', 'MA - Maroc', 'MA: Maroc']) assert.equal(match('Maroc', [option]), option)
+  assert.equal(match('Côte d’Ivoire', ['Ivory Coast']), 'Ivory Coast')
+  assert.equal(match('Espagne', ['Espagne', 'ES – Espagne']), null)
 })
 
 test('liste Google : ouvre les options différées et ignore le choix provisoire', async t => {
@@ -617,6 +637,99 @@ test('confirmation d’envoi : arabe ou lien structurel acceptés, page quelconq
 
 const radios = values => values.map(value => `<div role="radio" data-value="${value}" aria-checked="false" onclick="this.parentNode.querySelectorAll('[role=radio]').forEach(x=>x.setAttribute('aria-checked',x===this))">${value}</div>`).join('')
 const decisions = (...pairs) => async payload => new Map(pairs.map(([label, decision]) => [payload.questions.find(question => question.label === label)?.id, decision]))
+
+test('section suivante : attend les options rendues avec 600 ms de retard', async t => {
+  const { page, stats } = await localPage(t, `
+    <section id="one"><button type="button" onclick="
+      this.parentNode.hidden=true; document.querySelector('#two').hidden=false;
+      setTimeout(() => document.querySelector('template').replaceWith(document.querySelector('template').content), 600)">Suivant</button></section>
+    <section id="two" hidden>
+      ${item('Pays', `<template>${radios(['Maroc', 'Espagne'])}</template>`)}
+      <button type="submit">Envoyer</button>
+    </section>`)
+  const result = await prepareLocalForm(page, { url }, { destinations:['Maroc'] }, { ask:() => assert.fail('La destination figure dans la fiche') })
+  assert.deepEqual(result.answers, [{ label:'Pays', value:'Maroc' }])
+  assert.equal(stats.posts, 0)
+})
+
+test('liste : le clic de secours sélectionne une option initialement sans surface et reste vérifié', async t => {
+  const { page, stats } = await localPage(t, `
+    ${item('Pays', `<div role="listbox" aria-expanded="false" onclick="
+      const option = this.querySelector('[role=option]');
+      this.setAttribute('aria-expanded', 'true'); option.hidden = false;
+      setTimeout(() => option.style.width = 'auto', 150)">Choisir
+      <div role="option" data-value="Espagne" hidden style="width:0;height:0;overflow:hidden"
+        onpointerdown="this.style.height='auto'"
+        onclick="event.stopPropagation(); if (this.dataset.ignore) return; this.setAttribute('aria-selected', 'true');
+          this.parentNode.setAttribute('aria-expanded', 'false'); this.hidden = true">Espagne</div>
+    </div>`)}
+    <button type="submit">Envoyer</button>`)
+  const profile = { destinations:['Espagne'] }
+  const result = await prepareLocalForm(page, { url }, profile)
+  assert.deepEqual(result.answers, [{ label:'Pays', value:'Espagne' }])
+  await page.reload({ waitUntil:'domcontentloaded' })
+  await page.$eval('[role=option]', option => { option.dataset.ignore = 'true' })
+  await assert.rejects(prepareLocalForm(page, { url }, profile, { resume:true }), LocalFormAnswerError)
+  assert.equal(stats.posts, 0)
+})
+
+test('question déplacée entre la lecture et la saisie : seul le bloc identifié est rempli', async t => {
+  const { page, stats } = await localPage(t, item('Nom', '<input id="target" required>') + '<button type="submit">Envoyer</button>')
+  const select = page.$$.bind(page)
+  let inserted = false
+  page.$$ = async (...args) => {
+    if (!inserted) {
+      inserted = true
+      await page.$eval('#target', input => {
+        input.parentNode.insertAdjacentHTML('beforebegin', '<div role="listitem"><div role="heading">Pays</div><input id="new"></div>')
+      })
+    }
+    return select(...args)
+  }
+  const result = await prepareLocalForm(page, { url }, { fields:[{ labels:['Nom'], value:'Exemple' }] })
+  assert.deepEqual(result.answers, [{ label:'Nom', value:'Exemple' }])
+  assert.equal(await page.$eval('#target', input => input.value), 'Exemple')
+  assert.equal(await page.$eval('#new', input => input.value), '')
+  assert.equal(stats.posts, 0)
+})
+
+test('destination unique : nettoie le libellé, prend le premier pays disponible et ignore les échanges passés', async t => {
+  const previous = 'Pays où vous avez déjà effectué un échange'
+  const { page, stats } = await localPage(t, `
+    ${item('Pays de destination (choix unique)', radios(['Espagne', 'MA – Maroc']))}
+    ${item(previous, radios(['Maroc', 'Aucun']))}
+    <button type="submit">Envoyer</button>`)
+  const asked = []
+  const result = await prepareLocalForm(page, { url }, { destinations:['France', 'Maroc', 'Espagne'] }, {
+    ask:answerEach(question => { asked.push(question.label); return 'Aucun' })
+  })
+  assert.deepEqual(asked, [previous])
+  assert.deepEqual(result.answers.map(answer => answer.value), ['MA – Maroc', 'Aucun'])
+  assert.equal(stats.posts, 0)
+})
+
+test('choix de la fiche : demande en cas de doublon avec un code même si un autre pays conviendrait', async t => {
+  const { page, stats } = await localPage(t, `
+    ${item('Pays', radios(['Espagne', 'ES – Espagne', 'Maroc']))}
+    ${item('Origine', radios(['Ivory Coast', 'France']))}
+    ${item('Langues', toggle('Français') + toggle('FR – Français') + toggle('Arabe'))}
+    <button type="submit">Envoyer</button>`)
+  const asked = []
+  let suggestions = 0
+  const result = await prepareLocalForm(page, { url }, {
+    destinations:['Espagne', 'Maroc'], fields:[{ labels:['Origine'], value:'Côte d’Ivoire' }, { labels:['Langues'], value:'Français; Arabe' }]
+  }, {
+    ai:{ mode:'assisted', suggest:async () => { suggestions++; return new Map() } },
+    ask:answerEach(question => {
+      asked.push(question.label)
+      return question.label === 'Pays' ? 'ES – Espagne' : ['FR – Français', 'Arabe']
+    })
+  })
+  assert.equal(suggestions, 0)
+  assert.deepEqual(asked, ['Pays', 'Langues'])
+  assert.deepEqual(result.answers.map(answer => answer.value), ['Ivory Coast', 'ES – Espagne', ['FR – Français', 'Arabe']])
+  assert.equal(stats.posts, 0)
+})
 
 test('mode Assisté : applique fiche et choix fondé sans demander, demande pour une réponse inventée', async t => {
   const { page, stats } = await localPage(t, `${item('Identité', '<input required>')}${item('Où habitez-vous', radios(['Casablanca centre', 'Rabat']))}${item('Loisir', '<input required>')}<button type="submit">Envoyer</button>`)

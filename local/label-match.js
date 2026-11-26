@@ -1,4 +1,6 @@
-import { normalizeLabel } from './documents.js'
+export const normalizeLabel = value => String(value ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+
+export const pastDestination = /\b(?:deja|precedent(?:e|es|s)?|effectue\w*|visite\w*)\b/
 
 const polite = ['veuillez', 'merci de', 'quel est', 'quelle est', 'quels sont', 'quelles sont', 'indiquez', 'indique', 'indiquer', 'saisissez', 'saisis', 'renseignez', 'entrez', 'precisez', 'votre', 'vos', 'ton', 'ta', 'tes', 'your', 'enter', 'please']
 const prefix = new RegExp(`^(?:(?:${polite.join('|')}) )+`)
@@ -17,11 +19,12 @@ const words = text => cleanLabel(text).split(' ').filter(word => word && !stop.h
 export function findProfileField(question, fields = []) {
   const aliases = field => field.labels ?? []
   const label = normalizeLabel(question.label)
-  const exact = fields.find(field => aliases(field).some(alias => normalizeLabel(alias) === label))
-  if (exact) return exact
+  const exact = fields.filter(field => aliases(field).some(alias => normalizeLabel(alias) === label))
+  if (exact.length) return exact.length === 1 ? exact[0] : null
+  if (pastDestination.test(label) || label.split(' ').some(word => exclusions.has(word))) return null
   const cleaned = cleanLabel(question.label)
-  const cleanMatch = fields.find(field => aliases(field).some(alias => cleanLabel(alias) === cleaned))
-  if (cleanMatch) return cleanMatch
+  const cleanMatches = fields.filter(field => aliases(field).some(alias => cleanLabel(alias) === cleaned))
+  if (cleanMatches.length) return cleanMatches.length === 1 ? cleanMatches[0] : null
   const labelWords = new Set(words(question.label))
   const matches = fields.filter(field => aliases(field).some(alias => {
     const aliasWords = words(alias)

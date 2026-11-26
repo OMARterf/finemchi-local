@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, open, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, extname, isAbsolute, relative, sep } from 'node:path'
+import { cleanLabel, normalizeLabel } from './label-match.js'
 
-export const normalizeLabel = value => String(value ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+export { normalizeLabel } from './label-match.js'
 
 export const documentSlots = [
   { id: 'scolarite', label: 'Scolarité ou carte étudiant', keywords: ['scolarite', 'carte etudiant', 'carte d etudiant', 'inscription', 'certificat de scolarite'] },
@@ -13,8 +14,9 @@ export const documentSlots = [
 ]
 
 export function pdfCandidates(question, documents) {
-  const label = ' ' + normalizeLabel(question.label) + ' '
-  const matches = documentSlots.filter(slot => slot.keywords.some(keyword => label.includes(' ' + keyword + ' ')))
+  const label = ' ' + cleanLabel(question.label) + ' '
+  const raw = ' ' + normalizeLabel(question.label) + ' '
+  const matches = documentSlots.filter(slot => slot.keywords.some(keyword => label.includes(' ' + keyword + ' ') || raw.includes(' ' + keyword + ' ')))
   const selected = matches.length === 1 ? documents[matches[0].id]?.file ?? null : null
   const candidates = documentSlots.flatMap(({ id, label }) => documents[id] ? [{ value: documents[id].file, label }] : [])
   return { selected, candidates }

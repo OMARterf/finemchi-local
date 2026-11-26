@@ -6,6 +6,15 @@ const field = (labels, value) => [{ labels, value }]
 const choice = (label, options) => ({ label, kind:'choice', options })
 const text = label => ({ label, kind:'text', options:[] })
 
+test('champs d’échange : nettoie les intitulés et rapproche les choix préfixés sans lever une ambiguïté', () => {
+  assert.equal(matchExchangeField(text('Veuillez indiquer votre comité local (ville)'), field(['Comité local'], 'Casablanca')), 'Casablanca')
+  assert.equal(matchExchangeField(text('Année d’études (2025-2026)'), field(['Année d’études'], '4A')), '4A')
+  assert.equal(matchExchangeField(text('Type de programme (tout choix)'), field(['Type de programme'], 'SCOPE')), 'SCOPE')
+  const fields = field(['Université (d’origine)'], 'FMPR')
+  assert.equal(matchExchangeField(choice('Faculté (sigle)', ['MA – FMPR']), fields), 'MA – FMPR')
+  assert.equal(matchExchangeField(choice('Faculté (sigle)', ['FMPR', 'MA – FMPR']), fields), null)
+})
+
 test('comité local : distingue ville, association et choix combiné', () => {
   const fields = field(['Comité local'], 'Medcine Casa')
   assert.equal(matchExchangeField(text('Ville'), fields), 'Casablanca')

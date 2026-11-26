@@ -31,6 +31,12 @@ test('findProfileField : exclusions et ambiguïté donnent null', () => {
   assert.equal(findProfileField(q('Nom et prénom'), [nom, f('Prénom')]), null)
 })
 
+test('les précisions entre parenthèses ne masquent pas un contact d’urgence ou un échange passé', () => {
+  assert.equal(findProfileField(q('Nom et prénom du contact d’urgence'), [f('Nom et prénom')]), null)
+  assert.equal(findProfileField(q('Nom et prénom (contact d’urgence)'), [f('Nom et prénom')]), null)
+  assert.equal(findProfileField(q('Pays (déjà visité)'), [f('Pays')]), null)
+})
+
 test('formatAnswer : majuscules, minuscules et +212', () => {
   assert.equal(formatAnswer({ label: 'Nom (en MAJUSCULES)' }, 'Alami'), 'ALAMI')
   assert.equal(formatAnswer({ label: 'Prénom', description: 'Écrire en minuscules' }, 'Omar'), 'omar')

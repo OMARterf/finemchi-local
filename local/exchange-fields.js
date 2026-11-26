@@ -1,5 +1,6 @@
-import { normalizeLabel } from './documents.js'
 import { committees } from './exchange-options.js'
+import { cleanLabel, normalizeLabel } from './label-match.js'
+import { sameChoice } from './ranked-destinations.js'
 
 const committeeLabels = {
   city:['ville', 'comite local ville', 'comite locale ville'],
@@ -8,10 +9,11 @@ const committeeLabels = {
 const facultyLabels = ['universite', 'universite d origine', 'faculte', 'faculte de medecine', 'faculte d origine']
 const yearLabel = /^(?:annee universitaire|annee d etudes?)(?: (?:20)?\d{2} (?:20)?\d{2})?$/
 const programLabel = /^(?:type de )?programme(?: s|s)?(?: (?:auquel(?: s)?|auxquels) vous souhaitez participer| souhaite(?: s)?| d echange)?$/
+const exchangeLabel = label => cleanLabel(String(label ?? '').replace(/\(\s*(ville)\s*\)/gi, ' $1 '))
 
 function savedValue(fields, labelGroups) {
   for (const labels of labelGroups) {
-    const matches = fields.filter(field => field.labels?.some(alias => labels.includes(normalizeLabel(alias))))
+    const matches = fields.filter(field => field.labels?.some(alias => labels.includes(exchangeLabel(alias))))
     if (!matches.length) continue
     const values = matches.map(field => (field.ranked?.length ? field.ranked[0] : field.value) ?? '').filter(Boolean)
     return values.length && values.every(value => normalizeLabel(value) === normalizeLabel(values[0])) ? values[0] : null
@@ -19,8 +21,9 @@ function savedValue(fields, labelGroups) {
   return null
 }
 
-function uniqueChoice(options, predicate) {
+function uniqueChoice(options, predicate, onAmbiguous) {
   const matches = options.filter(predicate)
+  if (matches.length > 1) onAmbiguous?.()
   return matches.length === 1 ? matches[0] : null
 }
 
@@ -32,13 +35,12 @@ function committeeFor(value) {
 }
 
 function committeeChoice(option, committee, answerKind) {
-  const key = normalizeLabel(option)
   const cities = [committee.city]
   const associations = [committee.association, ...(committee.aliases ?? [])]
   const allowed = answerKind === 'city' ? cities : answerKind === 'association' ? associations : [...cities, ...associations]
-  if (allowed.some(name => normalizeLabel(name) === key)) return true
+  if (allowed.some(name => sameChoice(option, name))) return true
   return cities.some(city => associations.some(association =>
-    key === normalizeLabel(`${city} ${association}`) || key === normalizeLabel(`${association} ${city}`)))
+    sameChoice(option, `${city} ${association}`) || sameChoice(option, `${association} ${city}`)))
 }
 
 function studyYear(value) {
@@ -62,8 +64,8 @@ function programSet(value) {
   return names.length ? names.join('+') : null
 }
 
-export function matchExchangeField(question, fields = []) {
-  const label = normalizeLabel(question.label)
+export function matchExchangeField(question, fields = [], onAmbiguous) {
+  const label = exchangeLabel(question.label)
   const kind = question.kind
   const options = question.options ?? []
 
@@ -77,7 +79,7 @@ export function matchExchangeField(question, fields = []) {
     if (kind === 'text') return answerKind === 'city' ? committee.city : committee.association
     if (kind === 'choice') {
       const choiceKind = label === 'comite local' || label === 'comite locale' ? 'either' : answerKind
-      return uniqueChoice(options, option => committeeChoice(option, committee, choiceKind))
+      return uniqueChoice(options, option => committeeChoice(option, committee, choiceKind), onAmbiguous)
     }
     return null
   }
@@ -87,8 +89,11 @@ export function matchExchangeField(question, fields = []) {
     if (!value) return null
     if (kind === 'text') return value
     if (kind !== 'choice') return null
-    if (normalizeLabel(value) === 'um6ss' && options.some(option => /^um6ss /.test(normalizeLabel(option)))) return null
-    return uniqueChoice(options, option => normalizeLabel(option) === normalizeLabel(value))
+    if (normalizeLabel(value) === 'um6ss' && options.some(option => /^(?:[a-z]{2} )?um6ss /.test(normalizeLabel(option)))) {
+      onAmbiguous?.()
+      return null
+    }
+    return uniqueChoice(options, option => sameChoice(option, value), onAmbiguous)
   }
 
   if (yearLabel.test(label)) {
@@ -97,9 +102,7 @@ export function matchExchangeField(question, fields = []) {
     if (kind === 'text') return label.startsWith('annee universitaire') && studyYear(value) ? null : value
     if (kind !== 'choice') return null
     const year = studyYear(value)
-    return year
-      ? uniqueChoice(options, option => studyYear(option) === year)
-      : uniqueChoice(options, option => normalizeLabel(option) === normalizeLabel(value))
+    return uniqueChoice(options, option => sameChoice(option, value) || (year && studyYear(option) === year), onAmbiguous)
   }
 
   if (programLabel.test(label)) {
@@ -107,7 +110,7 @@ export function matchExchangeField(question, fields = []) {
     const selected = programSet(value)
     if (!selected) return null
     if (kind === 'text') return value
-    if (kind === 'choice') return uniqueChoice(options, option => programSet(option) === selected)
+    if (kind === 'choice') return uniqueChoice(options, option => sameChoice(option, value) || programSet(option) === selected, onAmbiguous)
     return null
   }
 

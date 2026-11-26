@@ -1,9 +1,10 @@
 import { basename } from 'node:path'
-import { assertPdf, documentSlots, normalizeLabel, pdfCandidates } from './documents.js'
+import { setTimeout as delay } from 'node:timers/promises'
+import { assertPdf, documentSlots, pdfCandidates } from './documents.js'
 import { matchExchangeField } from './exchange-fields.js'
 import { committees, faculties, programs } from './exchange-options.js'
-import { findProfileField, formatAnswer } from './label-match.js'
-import { matchRankedDestination, rankedDestinationIndex } from './ranked-destinations.js'
+import { cleanLabel, findProfileField, formatAnswer, normalizeLabel, pastDestination } from './label-match.js'
+import { matchRankedDestination, rankedDestinationIndex, sameChoice } from './ranked-destinations.js'
 
 export class LocalFormError extends Error {}
 export class LocalFormAnswerError extends LocalFormError {}
@@ -91,6 +92,56 @@ function inspect() {
   return { title, sectionTitle, action:form.action, questions, next: !!next, submit: !!submit, unknownButton: !!guessed, signature: questions.map(question => question.label).join('\u241f') }
 }
 
+async function settledState(page) {
+  const start = Date.now()
+  let state = await page.evaluate(inspect)
+  let stable = false
+  while (Date.now() - start < 4000) {
+    await delay(250)
+    const next = await page.evaluate(inspect)
+    stable = JSON.stringify(next) === JSON.stringify(state)
+    state = next
+    // Deux lectures identiques peuvent précéder le rendu différé d’un bloc ou de ses options.
+    if (stable && Date.now() - start >= 750 && !state.error &&
+        !state.questions.some(question => question.required && question.kind === 'unsupported')) return state
+  }
+  if (stable) return state
+  throw new LocalFormError('Le formulaire Google est toujours en cours de chargement.')
+}
+
+async function clickElement(handle) {
+  await handle.evaluate(element => element.scrollIntoView({ block:'center' }))
+  try {
+    await handle.click()
+  } catch (error) {
+    if (!/not clickable|zero (?:size|area)/i.test(error.message)) throw error
+    await delay(100)
+    await handle.evaluate(element => {
+      if (!element.isConnected || element.matches(':disabled') || element.getAttribute('aria-disabled') === 'true') return
+      const event = { bubbles:true, cancelable:true, composed:true, button:0 }
+      for (const [phase, buttons] of [['down', 1], ['up', 0]]) {
+        element.dispatchEvent(new PointerEvent('pointer' + phase, { ...event, buttons, pointerType:'mouse', pointerId:1, isPrimary:true }))
+        element.dispatchEvent(new MouseEvent('mouse' + phase, { ...event, buttons }))
+      }
+      element.click()
+    })
+  }
+}
+
+async function questionItem(page, question) {
+  const changed = 'La question a changé pendant la préparation : ' + question.label
+  if (!/^[a-f\d-]{36}$/i.test(question.token)) throw new LocalFormError(changed)
+  const items = await page.$$(`${formSelector} [role=listitem][data-finemchi-question="${question.token}"]`)
+  const [item] = items
+  if (items.length !== 1 || !await item.evaluate((root, expected) => {
+    const heading = root.querySelector('[role=heading], legend')?.innerText ?? ''
+    const input = root.querySelector('textarea, input:not([type=hidden])')
+    const label = (heading || input?.getAttribute('aria-label') || '').replace(/\s*\*\s*$/, '').trim()
+    return root.isConnected && root.getBoundingClientRect().height > 0 && !root.closest('[hidden], [aria-hidden="true"]') && label === expected
+  }, question.label)) throw new LocalFormError(changed)
+  return item
+}
+
 // Valeur normalisée (date AAAA-MM-JJ, heure HH:MM) ou null si illisible.
 function canon(question, value) {
   const text = String(value ?? '').trim()
@@ -110,16 +161,17 @@ function memberStatus(value) {
   return /^(nouveau|ancien)(?: membre)?$/.exec(normalizeLabel(value))?.[1] ?? null
 }
 
-function matchSaved(question, profile) {
+function matchSaved(question, profile, onAmbiguous) {
   const fields = profile.fields ?? []
-  const label = normalizeLabel(question.label)
+  const label = cleanLabel(question.label)
   const field = findProfileField(question, fields)
   const values = field ? (field.ranked?.length ? field.ranked : [field.value]).filter(Boolean) : []
   if (question.email && !values.length) {
-    const email = fields.find(field => field.labels?.some(alias => /^(email|e mail|adresse e mail|courriel|adresse electronique)$/.test(normalizeLabel(alias))))
+    const email = fields.find(field => field.labels?.some(alias => /^(email|e mail|adresse e mail|courriel|adresse electronique)$/.test(cleanLabel(alias))))
     if (email?.value) values.push(email.value)
   }
-  if ((profile.destinations?.length || profile.destination) && /^(pays|destination|destination souhaitee|choix du pays|country)$/.test(label)) {
+  if ((profile.destinations?.length || profile.destination) && !pastDestination.test(normalizeLabel(question.label)) &&
+      /^(pays|destination|pays de destination|destination souhaitee|pays souhaite|choix du pays|country)$/.test(label)) {
     const countries = profile.destination?.countries ?? []
     const continents = profile.destination?.continents ?? []
     const preferred = (profile.destinations ?? []).map(name => [name]).concat(countries.map(code => {
@@ -127,27 +179,28 @@ function matchSaved(question, profile) {
     }), continents.map(name => [name]))
     if (question.kind === 'text') return preferred[0]?.[0] ?? null
     for (const names of preferred) {
-      const matches = question.options.filter(option => names.some(name => normalizeLabel(name) === normalizeLabel(option)))
-      if (matches.length === 1) return matches[0]
+      const matches = question.options.filter(option => names.some(name => sameChoice(option, name)))
+      if (matches.length > 1) onAmbiguous()
+      if (matches.length) return matches.length === 1 ? matches[0] : null
     }
     return null
   }
   const statusQuestion = /^(vous etes|statut de membre|type de membre)$/.test(label)
-  const statusField = statusQuestion && field?.labels?.some(alias => /^(vous etes|statut de membre|type de membre)$/.test(normalizeLabel(alias)))
+  const statusField = statusQuestion && field?.labels?.some(alias => /^(vous etes|statut de membre|type de membre)$/.test(cleanLabel(alias)))
   if (question.kind === 'text') return formatAnswer(question, values[0] ?? null)
   if (question.kind === 'date' || question.kind === 'time') return canon(question, values[0])
   if (question.checkbox) {
     const parts = values.flatMap(value => String(value).split(/\s*[;|]\s*/)).filter(Boolean)
-    const picked = parts.map(part => { const matches = question.options.filter(option => normalizeLabel(option) === normalizeLabel(part)); return matches.length === 1 ? matches[0] : null })
-    if (picked.length > 1 && picked.every(Boolean) && new Set(picked).size === picked.length) return picked
+    const matches = parts.map(part => question.options.filter(option => sameChoice(option, part)))
+    if (matches.some(options => options.length > 1)) { onAmbiguous(); return null }
+    const picked = matches.flat()
+    if (picked.length > 1 && picked.length === parts.length && new Set(picked).size === picked.length) return picked
   }
   for (const value of values) {
-    const matches = question.options.filter(option => normalizeLabel(option) === normalizeLabel(value))
-    if (matches.length === 1) return matches[0]
-    if (statusField && memberStatus(value)) {
-      const equivalents = question.options.filter(option => memberStatus(option) === memberStatus(value))
-      if (equivalents.length === 1) return equivalents[0]
-    }
+    const status = statusField && memberStatus(value)
+    const matches = question.options.filter(option => sameChoice(option, value) || (status && memberStatus(option) === status))
+    if (matches.length > 1) onAmbiguous()
+    if (matches.length) return matches.length === 1 ? matches[0] : null
   }
   return null
 }
@@ -155,10 +208,10 @@ function matchSaved(question, profile) {
 async function inspectPage(page, state) {
   if (state.error) return state
   for (const question of state.questions.filter(question => question.dropdown && !question.options.length && !question.selected.length)) {
-    const item = (await page.$$(formSelector + ' [role=listitem]'))[question.index]
-    const list = await item?.$('[role=listbox]')
+    const item = await questionItem(page, question)
+    const list = await item.$('[role=listbox]')
     if (!list) continue
-    await list.click()
+    await clickElement(list)
     await page.waitForFunction(root => {
       const list = root.querySelector('[role=listbox]')
       const popup = list?.getAttribute('aria-controls') ? document.getElementById(list.getAttribute('aria-controls')) : null
@@ -166,17 +219,16 @@ async function inspectPage(page, state) {
       return [...options].some(option => option.getAttribute('aria-disabled') !== 'true' && (option.dataset.value || option.dataset.answerValue))
     }, { timeout:3000 }, item).catch(() => {})
     const opened = await page.evaluate(inspect)
-    const options = opened.questions.find(current => current.index === question.index)?.options ?? []
+    const options = opened.questions?.find(current => current.token === question.token && current.label === question.label)?.options ?? []
     question.options = options
     question.kind = options.length ? 'choice' : question.kind
-    await list.click().catch(() => {})
+    await clickElement(list).catch(() => {})
   }
   return state
 }
 
 async function answerQuestion(page, question, answer, pdfDirectory) {
-  const item = (await page.$$(formSelector + ' [role=listitem]')).filter(Boolean)[question.index]
-  if (!item) throw new LocalFormError('La question a changé pendant la préparation.')
+  const item = await questionItem(page, question)
   if (question.kind === 'text') {
     await item.$eval(textSelector, (input, value) => {
       input.focus()
@@ -215,27 +267,28 @@ async function answerQuestion(page, question, answer, pdfDirectory) {
           return element.getAttribute('aria-disabled') !== 'true' &&
             (element.getAttribute('aria-checked') === 'true') !== values.includes(value)
         }, values)
-        if (toggle) await checkbox.click()
+        if (toggle) await clickElement(checkbox)
       }
       return
     }
     const listbox = question.dropdown && await item.$('[role=listbox]')
-    if (listbox && await listbox.evaluate(element => element.getAttribute('aria-expanded') !== 'true')) await listbox.click()
+    if (listbox && await listbox.evaluate(element => element.getAttribute('aria-expanded') !== 'true')) await clickElement(listbox)
     const handle = await page.waitForFunction((root, expected) => {
       const list = root.querySelector('[role=listbox]')
       const popup = list?.getAttribute('aria-controls') ? document.getElementById(list.getAttribute('aria-controls')) : null
       const options = list?.getAttribute('aria-controls') ? [...(popup?.querySelectorAll('[role=option]') ?? [])] : root.querySelectorAll('[role=option], [role=radio]')
-      return [...options].find(element => {
+      const matches = [...options].filter(element => {
         const value = element.dataset.value ?? element.dataset.answerValue ?? element.getAttribute('aria-label') ?? element.innerText.trim()
-        return value === expected && element.getAttribute('aria-disabled') !== 'true' && element.getClientRects().length
+        return value === expected && element.getAttribute('aria-disabled') !== 'true'
       })
+      return matches.length === 1 && matches[0].getClientRects().length && matches[0]
     }, { timeout:3000 }, item, values[0]).catch(async error => {
       if (error.name !== 'TimeoutError') throw error
-      if (listbox && await listbox.evaluate(element => element.getAttribute('aria-expanded') === 'true')) await listbox.click()
+      if (listbox && await listbox.evaluate(element => element.getAttribute('aria-expanded') === 'true')) await clickElement(listbox)
       throw new LocalFormAnswerError('Choix indisponible : ' + question.label)
     })
     try {
-      await handle.asElement().click()
+      await clickElement(handle.asElement())
     } finally { await handle.dispose() }
   } else if (question.kind === 'file') {
     if (answer != null) await assertPdf(answer, pdfDirectory).catch(error => { throw new LocalFormAnswerError(error.message) })
@@ -271,7 +324,7 @@ async function uploadPdf(page, item, path) {
       /^(add file|ajouter un fichier)$/i.test(element.getAttribute('aria-label') ?? '')))
     try {
       if (!button.asElement()) throw new LocalFormError('Impossible d’ouvrir le sélecteur de fichier Google.')
-      await button.asElement().click()
+      await clickElement(button.asElement())
     } finally { await button.dispose() }
     const deadline = Date.now() + 5000
     while (!input && Date.now() < deadline) {
@@ -279,10 +332,11 @@ async function uploadPdf(page, item, path) {
         if (!/^https:\/\/(?:docs|drive)\.google\.com\/picker(?:[/?#]|$)/.test(frame.url())) continue
         input = await frame.$('input[type=file]')
         if (input) { pickerFrame = frame; break }
-        await frame.evaluate(() => {
-          const tab = [...document.querySelectorAll('[role=tab], button')].find(element => /^(upload|importer|téléverser)$/i.test(element.innerText.trim()))
-          tab?.click()
-        }).catch(() => {})
+        const tab = await frame.evaluateHandle(() => [...document.querySelectorAll('[role=tab], button')].find(element => /^(upload|importer|téléverser)$/i.test(element.innerText.trim())))
+          .catch(() => null)
+        try {
+          if (tab?.asElement()) await clickElement(tab.asElement()).catch(() => {})
+        } finally { await tab?.dispose() }
       }
       if (!input) await new Promise(resolve => setTimeout(resolve, 100))
     }
@@ -298,7 +352,7 @@ async function uploadPdf(page, item, path) {
         /^(upload|importer|téléverser|select|sélectionner|insérer)$/i.test(element.innerText.trim()) &&
         element.getAttribute('aria-disabled') !== 'true' && element.getClientRects().length))
       try {
-        if (button.asElement()) { await button.asElement().click(); break }
+        if (button.asElement()) { await clickElement(button.asElement()); break }
       } finally { await button.dispose() }
       await new Promise(resolve => setTimeout(resolve, 100))
     }
@@ -313,7 +367,7 @@ async function uploadPdf(page, item, path) {
 }
 
 async function verify(page, question, answer) {
-  const item = (await page.$$(formSelector + ' [role=listitem]'))[question.index]
+  const item = await questionItem(page, question)
   if (question.dropdown && answer != null) {
     await page.waitForFunction((root, expected) => {
       const list = root.querySelector('[role=listbox]')
@@ -345,7 +399,7 @@ function aiContext(profile, availableDocuments) {
     ['statut de membre', 'Statut de membre'], ['ville', 'Ville'], ['comite local', 'Comité local'], ['universite', 'Université'], ['faculte', 'Faculté']
   ])
   const fields = (profile.fields ?? []).flatMap((field, index) => {
-    const label = field.labels?.map(alias => vocabulary.get(normalizeLabel(alias))).find(Boolean)
+    const label = field.labels?.map(alias => vocabulary.get(cleanLabel(alias))).find(Boolean)
     if (!label) return []
     const result = { id:`f${index}`, label }
     const value = field.value ?? ''
@@ -379,17 +433,18 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
   const answers = []
   const inventedLabels = []
   const empty = []
-  async function readPage() {
+  async function readPage(settle = false) {
     signal?.throwIfAborted()
-    const state = await page.evaluate(inspect)
+    const state = settle ? await settledState(page) : await page.evaluate(inspect)
+    signal?.throwIfAborted()
     if (state.error) throw new LocalFormError(state.error)
     if (formIdentity(page.url()) !== id || formIdentity(state.action) !== id || !/\/formResponse(?:[/?#]|$)/.test(state.action)) {
       throw new LocalFormError('L’adresse d’envoi Google ne correspond pas au formulaire ouvert.')
     }
     return state
   }
+  let state = await readPage(true)
   while (section++ < 30) {
-    let state = await readPage()
     if (profile.formTitle && normalizeLabel(state.title) !== normalizeLabel(profile.formTitle)) throw new LocalFormError('Le titre du formulaire diffère de celui du profil.')
     if (!state.questions.length && !state.next && !state.submit) throw new LocalFormError('Aucune question visible dans cette section.')
     const sectionTitle = state.sectionTitle
@@ -450,11 +505,13 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
         if (!ask) throw new LocalFormError('Réponse requise : ' + pending[0].label)
         await ask(pending, applyAnswer, section)
         pending = []
-        state = await readPage()
+        state = await readPage(true)
         continue
       }
       await inspectPage(page, { ...state, questions:fresh })
       const unresolved = []
+      const ambiguous = new Set()
+      const maySuggest = question => !ambiguous.has(question.token) && rankedDestinationIndex(question.label, question.options) === undefined
       for (const question of fresh) {
         signal?.throwIfAborted()
         seen.add(question.token)
@@ -469,14 +526,15 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
         }
         if (question.dropdown && !question.options.length) throw new LocalFormError('Les choix de cette liste ne sont pas disponibles dans Google Forms : ' + question.label)
         const ranked = matchRankedDestination(question, profile.destinations)
-        const exchange = ranked === undefined ? matchExchangeField(question, profile.fields ?? []) : undefined
+        const markAmbiguous = () => ambiguous.add(question.token)
+        const exchange = ranked === undefined ? matchExchangeField(question, profile.fields ?? [], markAmbiguous) : undefined
         const answer = question.kind === 'file' ? pdfCandidates(question, documents).selected :
-          ranked !== undefined ? ranked : exchange !== undefined ? exchange : matchSaved(question, profile)
+          ranked !== undefined ? ranked : exchange !== undefined ? exchange : matchSaved(question, profile, markAmbiguous)
         if (answer === null || answer === undefined || answer === '') {
           unresolved.push(question)
           continue
         }
-        await answerQuestion(page, { ...question, index:current.index, selected:current.selected }, answer, pdfDirectory)
+        await answerQuestion(page, { ...current, options:current.options.length ? current.options : question.options }, answer, pdfDirectory)
         await verify(page, current, answer)
         recordAnswer(question, answer)
       }
@@ -485,14 +543,14 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
       const sectionId = state.sectionTitle || section
       const memoryKey = question => `${normalizeLabel(state.title) || id}:${normalizeLabel(sectionId) || section}:${normalizeLabel(question.label)}:${question.kind}`
       if (ai?.remembered) {
-        for (const question of unresolved.filter(question => question.kind === 'text' && rankedDestinationIndex(question.label) === null)) {
+        for (const question of unresolved.filter(question => question.kind === 'text' && maySuggest(question))) {
           const key = memoryKey(question)
           const label = ai.remembered instanceof Map ? ai.remembered.get(key) : ai.remembered[key]
           const matches = context.fields.filter(field => normalizeLabel(field.label) === normalizeLabel(label))
           if (label && matches.length === 1) decisions.set(`q${question.index}`, { action:'field', fieldId:matches[0].id, remembered:true })
         }
       }
-      const toSuggest = unresolved.filter(question => rankedDestinationIndex(question.label) === null && !decisions.has(`q${question.index}`))
+      const toSuggest = unresolved.filter(question => maySuggest(question) && !decisions.has(`q${question.index}`))
       if (ai?.mode !== 'off' && typeof ai?.suggest === 'function' && toSuggest.length) {
         try {
           const result = await ai.suggest({ title:state.title, section:sectionId, fields:context.fields, documents:context.documents,
@@ -510,7 +568,7 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
         let proposal = null
         let sources = []
         const choiceIds = Array.isArray(decision?.optionIds) && decision.optionIds.length && (question.checkbox || decision.optionIds.length === 1)
-        if (decision && rankedDestinationIndex(question.label) === null) {
+        if (decision && maySuggest(question)) {
           const text = typeof decision.text === 'string' ? decision.text.trim() : ''
           if (decision.action === 'field' && question.kind === 'text') {
             const field = context.fields.find(field => field.id === decision.fieldId)
@@ -538,7 +596,7 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
         const apply = proposal !== null && !consent && question.kind !== 'file' &&
           (auto || decision.remembered || (ai?.mode === 'assisted' && (decision.action === 'field' || groundedChoice)))
         const answer = apply ? proposal : null
-        if (answer === null && !auto && (proposal !== null || decision?.action === 'ask' || question.required || question.kind === 'file' || question.kind === 'choice' || rankedDestinationIndex(question.label) !== null)) {
+        if (answer === null && !auto && (proposal !== null || decision?.action === 'ask' || question.required || question.kind === 'file' || question.kind === 'choice' || rankedDestinationIndex(question.label, question.options) !== undefined)) {
           const options = question.kind === 'file' ? pdfCandidates(question, documents).candidates : question.options
           pending.push({ ...question, type:question.kind, options, title:state.title,
             ...(proposal !== null ? { suggestedAnswer:proposal } : {}),
@@ -554,12 +612,12 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
           if (question.required) throw new LocalFormError('Réponse requise : ' + question.label)
           continue
         }
-        await answerQuestion(page, { ...question, index:current.index }, answer, pdfDirectory)
+        await answerQuestion(page, { ...current, options:current.options.length ? current.options : question.options }, answer, pdfDirectory)
         await verify(page, current, answer)
         if (apply && invented) inventedLabels.push(question.label)
         recordAnswer(question, answer)
       }
-      state = await readPage()
+      state = await readPage(true)
     }
     answers.push(...[...sectionAnswers.values()].filter(Boolean))
     // Mode IA : les champs laissés vides volontairement rendent la section « invalide » pour Chrome.
@@ -593,10 +651,11 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
       const first = [...form.querySelectorAll('[role=listitem], button, [role=button]')].find(item => item.getClientRects().length && !item.closest('[hidden], [aria-hidden="true"]'))
       return first && first.dataset.finemchiPage !== previous
     }, { timeout:10000 }, marker).catch(() => { throw new LocalFormError('La section suivante ne s’est pas ouverte. Vérifie les champs dans Chrome.') })
-    const after = await page.evaluate(inspect)
+    const after = await readPage(true)
     if (after.signature && after.signature === state.signature && after.sectionTitle && after.sectionTitle === state.sectionTitle) {
       throw new LocalFormError('La section suivante ne s’est pas ouverte. Vérifie les champs dans Chrome.')
     }
+    state = after
     onNextSection?.()
   }
   throw new LocalFormError('Trop de sections dans le formulaire.')
