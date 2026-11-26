@@ -1,0 +1,612 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>finemchi — maquette</title>
+<!-- Maquette seulement : dans l'app, les polices seront intégrées en local (la CSP bloque Google Fonts). -->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Martian+Mono:wdth,wght@75..112.5,300..800&family=Geist:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+/* ---------- Thèmes : seules ces variables changent ---------- */
+:root,[data-theme="dark"]{
+  --ground:#0e1111; --pane:#141818; --raise:#1b2020; --line:#252d2c; --line-2:#36403f;
+  --text:#e6ede9; --dim:#a3afaa; --meta:#7f8c87;
+  --green:#5fd38d; --amber:#f0b44c; --red:#ff6b5e; --cyan:#5cc8e0;
+  --green-bg:#16301f; --amber-bg:#33280f; --red-bg:#3a1714; --cyan-bg:#10303a;
+  --on-go:#0e1111; --field:#0e1111; --scrim:#000a;
+  color-scheme:dark;
+}
+[data-theme="gray"]{
+  --ground:#2c3131; --pane:#343a3a; --raise:#3c4343; --line:#475151; --line-2:#5a6665;
+  --text:#f3f6f4; --dim:#c9d1cd; --meta:#a9b3af;
+  --green:#7be0a5; --amber:#ffc766; --red:#ff8a7e; --cyan:#82d8ec;
+  --green-bg:#264434; --amber-bg:#4d3d1c; --red-bg:#552a26; --cyan-bg:#21454f;
+  --on-go:#1b1f1f; --field:#262b2b; --scrim:#0008;
+  color-scheme:dark;
+}
+[data-theme="light"]{
+  --ground:#f4f6f4; --pane:#ffffff; --raise:#eaeeeb; --line:#dfe4e0; --line-2:#c9d1cc;
+  --text:#121716; --dim:#4a5652; --meta:#66726d;
+  --green:#178a4b; --amber:#9a6200; --red:#c3352a; --cyan:#0a7891;
+  --green-bg:#dcf3e5; --amber-bg:#fbefd6; --red-bg:#fbe3e0; --cyan-bg:#dcf1f6;
+  --on-go:#ffffff; --field:#ffffff; --scrim:#12171666;
+  color-scheme:light;
+}
+:root{
+  --sans:"Geist",system-ui,"Segoe UI",sans-serif;
+  --mono:"Martian Mono",ui-monospace,Consolas,monospace;
+  --s1:4px;--s2:8px;--s3:12px;--s4:16px;--s5:24px;--s6:32px;--s7:48px;--s8:64px;
+  --ease:cubic-bezier(.16,1,.3,1);
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{background:var(--ground);color:var(--text);font:400 15px/1.6 var(--sans);-webkit-font-smoothing:antialiased;display:grid;grid-template-rows:auto 1fr;min-height:100vh}
+::selection{background:var(--amber);color:var(--ground)}
+::-webkit-scrollbar{width:10px;height:10px}
+::-webkit-scrollbar-thumb{background:var(--line-2);border:3px solid var(--ground);border-radius:2px}
+::-webkit-scrollbar-track{background:var(--ground)}
+button,input,select{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--amber);outline-offset:2px}
+.mono{font-family:var(--mono);font-stretch:87.5%;font-variant-numeric:tabular-nums}
+.ico{width:16px;height:16px;flex:none}
+
+/* ---------- Barre du haut ---------- */
+.top{display:flex;align-items:center;gap:var(--s5);padding:0 var(--s5);height:52px;border-bottom:1px solid var(--line);background:var(--pane)}
+.name{font:800 16px var(--mono);font-stretch:112.5%;letter-spacing:-.02em}
+.name span{color:var(--green)}
+.tabs{display:flex;height:100%}
+.tab{border:0;background:none;color:var(--dim);padding:0 var(--s4);height:100%;font-weight:500;border-bottom:2px solid transparent;cursor:pointer}
+.tab:hover{color:var(--text)}
+.tab[aria-selected="true"]{color:var(--text);border-bottom-color:var(--green)}
+.top-right{margin-left:auto;display:flex;align-items:center;gap:var(--s3)}
+.ghost-btn{display:flex;align-items:center;gap:var(--s2);border:1px solid var(--line-2);background:none;color:var(--dim);padding:6px 12px;border-radius:2px;cursor:pointer;font-size:13px}
+.ghost-btn:hover,.ghost-btn[aria-expanded="true"]{color:var(--text);border-color:var(--dim)}
+
+.seg{display:inline-flex;border:1px solid var(--line-2);border-radius:2px;overflow:hidden}
+.seg button{border:0;background:none;color:var(--dim);padding:6px 12px;cursor:pointer;font-weight:500;font-size:13px}
+.seg button+button{border-left:1px solid var(--line-2)}
+.seg button:hover{color:var(--text)}
+.seg button[aria-pressed="true"]{background:var(--text);color:var(--ground)}
+.seg.wide{display:flex}.seg.wide button{flex:1;padding:8px 10px}
+
+/* ---------- Accueil ---------- */
+.page{overflow:auto;min-height:0}
+.veille{display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:var(--s8);max-width:1320px;margin:0 auto;padding:var(--s7)}
+h1{margin:0;font:700 28px/1.15 var(--mono);font-stretch:112.5%;letter-spacing:-.035em;text-wrap:balance}
+h1 .n{color:var(--amber)}
+.lede{margin:var(--s2) 0 0;color:var(--dim);max-width:62ch}
+.lede b{color:var(--text);font-weight:600}
+h2{margin:0 0 var(--s3);font:600 13px/1.3 var(--sans);color:var(--dim)}
+
+.strip{grid-column:1 / -1;display:flex;flex-wrap:wrap;gap:var(--s2) var(--s5);color:var(--meta);font-size:13px;padding-bottom:var(--s4);border-bottom:1px solid var(--line);margin-bottom:calc(var(--s2) * -1)}
+.strip span{display:flex;gap:6px;align-items:center}
+.strip b{color:var(--dim);font-weight:500}
+
+/* Programmer */
+.plan{margin-top:var(--s6);display:grid;grid-template-columns:minmax(0,1fr) 180px;gap:var(--s4);align-items:end;max-width:760px}
+.field label{display:block;font-size:13px;color:var(--dim);margin-bottom:6px;font-weight:500}
+.field input,.field select{width:100%;padding:12px 14px;background:var(--field);border:1px solid var(--line-2);border-radius:2px;font-size:16px}
+.field input:focus,.field select:focus{outline:0;border-color:var(--text)}
+.field input::placeholder{color:var(--meta)}
+.field .hint{font-size:13px;color:var(--meta);margin-top:6px}
+.field.bad input{border-color:var(--red)}
+.err{color:var(--red);font-size:13px;margin-top:6px}
+.plan-go{grid-column:1 / -1;display:flex;align-items:center;gap:var(--s4);margin-top:var(--s2)}
+.plan-go p{margin:0;color:var(--meta);font-size:13px;max-width:52ch}
+
+/* Étapes */
+.steps{list-style:none;margin:var(--s6) 0 0;padding:0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--s2)}
+.steps li{padding:var(--s3) 0 0;border-top:3px solid var(--line-2);color:var(--meta);font-size:13px;line-height:1.35}
+.steps li b{display:block;font:600 11px/1.6 var(--mono);letter-spacing:.06em;color:var(--meta)}
+.steps li.done{border-top-color:var(--green);color:var(--dim)}
+.steps li.now{border-top-color:var(--cyan);color:var(--text);font-weight:600}
+.steps li.now b{color:var(--cyan)}
+.steps li.stop{border-top-color:var(--red);color:var(--red);font-weight:600}
+.steps li.stop b{color:var(--red)}
+
+/* Attente */
+.wait{margin-top:var(--s6);padding:var(--s5);border:1px solid var(--line-2);border-radius:2px;background:var(--pane)}
+.wait .label{color:var(--dim);font-size:14px}
+.count{font:300 64px/1 var(--mono);font-stretch:75%;letter-spacing:-.02em;margin:var(--s2) 0 var(--s3);font-variant-numeric:tabular-nums}
+.state{display:inline-flex;align-items:center;gap:var(--s2);padding:3px 10px;border-radius:2px;font:700 11px/1.6 var(--mono);letter-spacing:.06em;text-transform:uppercase}
+.state.wait-s{background:var(--amber-bg);color:var(--amber)}
+.state.reload{background:var(--cyan-bg);color:var(--cyan)}
+.state.open{background:var(--green-bg);color:var(--green)}
+.state.stop{background:var(--red-bg);color:var(--red)}
+.wait .sub{color:var(--meta);font-size:13px;margin:var(--s3) 0 0}
+
+/* Boutons */
+.actions{display:flex;gap:var(--s2);flex-wrap:wrap;align-items:center;margin-top:var(--s5)}
+.btn{border:1px solid var(--line-2);background:var(--raise);color:var(--text);padding:9px 16px;border-radius:2px;font-weight:600;cursor:pointer;min-height:40px;display:inline-flex;align-items:center;gap:var(--s2);text-decoration:none;transition:border-color .15s var(--ease),transform .1s var(--ease)}
+.btn:hover{border-color:var(--dim)}
+.btn:active{transform:translateY(1px)}
+.btn.go{background:var(--green);border-color:var(--green);color:var(--on-go);min-width:96px;justify-content:center}
+.btn.go:hover{filter:brightness(1.08)}
+.btn.big{min-height:48px;padding:12px 22px;font-size:16px}
+.btn.quiet{background:none;border-color:transparent;color:var(--dim)}
+.btn.quiet:hover{color:var(--text)}
+.btn.danger:hover{color:var(--red)}
+
+/* Questions */
+.questions{display:grid;gap:var(--s4);margin-top:var(--s6)}
+.qcard{background:var(--pane);border:1px solid var(--line-2);border-radius:2px;padding:var(--s5)}
+.qcard .q{font:600 18px/1.35 var(--sans);margin:0;text-wrap:balance}
+.qcard .help{color:var(--meta);font-size:13px;margin:var(--s1) 0 0}
+.answer{margin-top:var(--s4);position:relative}
+.answer input[type=text]{width:100%;padding:12px 44px 12px 14px;background:var(--field);border:1px solid var(--line-2);border-radius:2px;font-size:16px;font-weight:500}
+.answer input[type=text]:focus{outline:0;border-color:var(--text)}
+.answer input[type=text]::placeholder{color:var(--meta);font-weight:400}
+.answer > .ai{position:absolute;right:14px;top:50%;transform:translateY(-50%);color:var(--meta)}
+.opts{display:grid;gap:6px}
+.opt{display:flex;align-items:center;gap:var(--s3);padding:11px 14px;border:1px solid var(--line-2);border-radius:2px;background:var(--field);cursor:pointer;font-size:16px;font-weight:500}
+.opt:hover{border-color:var(--dim)}
+.opt:has(input:checked){border-color:var(--text)}
+.opt input{accent-color:var(--green);width:17px;height:17px;margin:0}
+.opt .ai{margin-left:auto;color:var(--meta)}
+.qfoot{display:flex;align-items:center;gap:var(--s3);margin-top:var(--s4)}
+.qfoot .note{color:var(--meta);font-size:13px}
+.qfoot .btn{margin-left:auto}
+.done-row{display:grid;grid-template-columns:20px minmax(0,1fr) minmax(0,1fr) auto;gap:var(--s3);align-items:center;padding:var(--s3) var(--s4);border:1px solid var(--line);border-radius:2px;color:var(--dim);animation:in .2s var(--ease)}
+.done-row .ok{color:var(--green)}
+.done-row b{color:var(--text);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.done-row span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+@keyframes in{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+.all-done{margin-top:var(--s6);padding:var(--s5);border:1px solid var(--green);border-radius:2px;background:var(--green-bg)}
+.all-done p{margin:0 0 var(--s4)}
+
+.progress{margin-top:var(--s6);height:4px;background:var(--line-2);border-radius:2px;overflow:hidden}
+.progress i{display:block;height:100%;background:var(--cyan);transition:width .4s var(--ease)}
+.progress-l{margin-top:var(--s2);color:var(--meta);font-size:13px}
+
+/* Colonne de droite */
+.side{display:grid;gap:var(--s7);align-content:start}
+.linkbox{display:flex;align-items:center;gap:var(--s2);padding:10px 12px;border:1px solid var(--line-2);border-radius:2px;background:var(--field)}
+.linkbox .u{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:13px}
+.link-actions{display:flex;gap:var(--s2);margin-top:var(--s2)}
+.link-actions .btn{flex:1;justify-content:center}
+.empty{color:var(--meta);font-size:14px;padding:var(--s4);border:1px dashed var(--line-2);border-radius:2px}
+.kvs{display:grid;gap:var(--s4)}
+.kvs .k{color:var(--meta);font-size:13px;margin-bottom:6px}
+.line{display:flex;align-items:center;gap:var(--s2);font-weight:600}
+.line small{margin-left:auto;font-weight:500;font-size:13px}
+.line small.ok{color:var(--green)}.line small.warn{color:var(--amber)}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--green);flex:none}
+.dot.warn{background:var(--amber)}
+.mode-help{color:var(--meta);font-size:13px;margin-top:6px}
+.linkish{border:0;background:none;padding:0;color:var(--dim);text-decoration:underline;text-underline-offset:3px;cursor:pointer;font-size:13px;justify-self:start}
+.linkish:hover{color:var(--text)}
+details.more summary{cursor:pointer;color:var(--dim);font-size:13px;list-style:none;display:inline-flex;gap:var(--s2);align-items:center;margin-top:var(--s3)}
+details.more summary::-webkit-details-marker{display:none}
+details.more summary::before{content:"";width:6px;height:6px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(-45deg);transition:transform .15s var(--ease)}
+details.more[open] summary::before{transform:rotate(45deg)}
+.filled{margin-top:var(--s3);font-size:13px}
+.filled div{display:grid;grid-template-columns:1fr 1fr;gap:var(--s3);padding:5px 0;border-bottom:1px solid var(--line)}
+.filled span:first-child{color:var(--meta)}
+.filled span:last-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.msgs{max-height:360px;overflow:auto;border:1px solid var(--line);border-radius:2px;background:var(--pane)}
+.m{padding:10px 14px;border-bottom:1px solid var(--line);font-size:14px;line-height:1.45}
+.m:last-child{border-bottom:0}
+.m .who{display:flex;justify-content:space-between;gap:var(--s3);font-size:13px;color:var(--dim);font-weight:600;margin-bottom:2px}
+.m .who time{color:var(--meta);font-weight:400}
+.m p{margin:0;overflow-wrap:anywhere}
+.m.link{background:var(--amber-bg)}
+.m.link span{color:var(--amber);font-size:12.5px}
+
+/* Fenêtre « Quel PDF ? » */
+dialog{border:1px solid var(--line-2);border-radius:2px;background:var(--pane);color:var(--text);padding:var(--s5);width:min(520px,calc(100% - 32px));box-shadow:0 20px 60px #0007}
+dialog::backdrop{background:var(--scrim)}
+dialog h2{color:var(--text);font:600 18px/1.35 var(--sans);margin:0}
+dialog .q{margin:var(--s3) 0 var(--s4);padding:var(--s3) var(--s4);background:var(--raise);border-radius:2px}
+dialog .q small{display:block;color:var(--meta);font-size:12px}
+dialog .actions{justify-content:flex-end}
+
+/* Journal */
+.journal{position:fixed;top:52px;right:0;bottom:0;width:min(420px,100%);background:var(--pane);border-left:1px solid var(--line);display:flex;flex-direction:column;transform:translateX(100%);visibility:hidden;transition:transform .22s var(--ease),visibility 0s .22s;z-index:5}
+.journal.open{transform:none;visibility:visible;transition:transform .22s var(--ease)}
+.journal header{display:flex;align-items:center;padding:var(--s3) var(--s4);border-bottom:1px solid var(--line)}
+.journal header h2{margin:0;color:var(--text)}
+.journal header button{margin-left:auto}
+.log{flex:1;overflow:auto;padding:var(--s2) 0}
+.ll{display:grid;grid-template-columns:52px 1fr;gap:var(--s3);padding:6px var(--s4);font-size:13px;line-height:1.45}
+.ll .ts{font:400 11.5px/1.7 var(--mono);color:var(--meta)}
+.ll .msg{color:var(--dim)}
+
+/* ---------- Réglages ---------- */
+.settings{display:grid;grid-template-columns:240px minmax(0,1fr);min-height:100%}
+.sections{border-right:1px solid var(--line);padding:var(--s4) 0;background:var(--pane)}
+.sec{display:grid;grid-template-columns:1fr auto;width:100%;border:0;background:none;text-align:left;padding:10px var(--s5);color:var(--dim);cursor:pointer;font-weight:500;border-left:2px solid transparent}
+.sec:hover{color:var(--text);background:var(--raise)}
+.sec[aria-selected="true"]{color:var(--text);background:var(--raise);border-left-color:var(--green)}
+.sec small{font-size:13px;color:var(--green)}
+.sec small.off{color:var(--meta)}.sec small.warn{color:var(--amber)}
+.panel{padding:var(--s7);max-width:820px}
+.panel > p{color:var(--dim);margin:var(--s2) 0 var(--s6);max-width:60ch}
+.panel h3{margin:var(--s6) 0 var(--s3);font:600 13px/1.3 var(--sans);color:var(--dim)}
+.kv{display:grid;grid-template-columns:200px 1fr;border:1px solid var(--line)}
+.kv label,.kv .k{padding:11px var(--s4);color:var(--dim);border-bottom:1px solid var(--line);font-size:13px;display:flex;align-items:center;background:var(--pane)}
+.kv input,.kv select,.kv .v{padding:11px var(--s4);border:0;border-bottom:1px solid var(--line);background:var(--field);color:var(--text);min-width:0;border-radius:0}
+.kv input:focus,.kv select:focus{outline:0;box-shadow:inset 2px 0 0 var(--green)}
+.kv input.bad{box-shadow:inset 2px 0 0 var(--red);color:var(--red)}
+.kv > :nth-last-child(-n+2){border-bottom:0}
+
+/* Cases de documents */
+.docs{display:grid;gap:var(--s3)}
+.doc{display:grid;grid-template-columns:minmax(0,220px) minmax(0,1fr) auto;gap:var(--s4);align-items:center;padding:var(--s3) var(--s4);border:1px solid var(--line-2);border-radius:2px;background:var(--pane)}
+.doc .lbl{font-weight:600}
+.doc .file{display:flex;align-items:center;gap:var(--s2);min-width:0;font-size:13px}
+.doc .file span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.doc .file .ok{color:var(--green)}
+.doc.empty-doc{border-style:dashed;cursor:pointer}
+.doc.empty-doc .file{color:var(--meta)}
+.doc.over{border-color:var(--green);background:var(--green-bg)}
+.doc .acts{display:flex;gap:var(--s1)}
+
+/* Interrupteur */
+.switch{display:flex;align-items:center;gap:var(--s4);padding:var(--s4);border:1px solid var(--line-2);border-radius:2px;cursor:pointer}
+.switch input{appearance:none;width:40px;height:22px;border-radius:11px;background:var(--line-2);position:relative;cursor:pointer;flex:none;margin:0;transition:background .15s var(--ease)}
+.switch input::after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:var(--text);transition:transform .15s var(--ease)}
+.switch input:checked{background:var(--green)}
+.switch input:checked::after{transform:translateX(18px);background:var(--on-go)}
+.switch b{display:block;font-weight:600}
+.switch small{color:var(--meta);font-size:13px}
+.radios label{display:grid;grid-template-columns:18px 1fr auto;gap:var(--s3);padding:var(--s3) 0;border-bottom:1px solid var(--line);align-items:center;cursor:pointer}
+.radios label:first-child{border-top:1px solid var(--line)}
+.radios input{accent-color:var(--green);margin:0}
+.radios small{color:var(--meta);font-size:13px}
+
+/* Sélecteur de maquette, hors design */
+.mq{position:fixed;right:12px;bottom:12px;z-index:9;display:flex;gap:4px;align-items:center;padding:6px;background:#000;border:1px solid #333;font:11px/1 system-ui,sans-serif;color:#999;flex-wrap:wrap;max-width:calc(100% - 24px)}
+.mq span{padding:0 4px}
+.mq button{border:1px solid #333;background:#111;color:#bbb;padding:5px 8px;font:inherit;cursor:pointer}
+.mq button[aria-pressed="true"]{background:#fff;color:#000}
+
+@media (max-width:1000px){
+  .veille{grid-template-columns:1fr;gap:var(--s7);padding:var(--s5)}
+  .plan{grid-template-columns:1fr}
+  .steps{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .settings{grid-template-columns:1fr}
+  .panel{padding:var(--s5)}
+  .panel,.sections{min-width:0}
+  .kv{grid-template-columns:minmax(0,1fr)}
+  .kv label,.kv .k{border-bottom:0;padding-bottom:0}
+  .doc{grid-template-columns:minmax(0,1fr);gap:var(--s2)}
+}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body data-theme="dark">
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-ai" viewBox="0 0 16 16"><path d="M8 1.5l1.6 4.2 4.4 1.6-4.4 1.6L8 13.1 6.4 8.9 2 7.3l4.4-1.6z" fill="currentColor"/></symbol>
+  <symbol id="i-ok" viewBox="0 0 16 16"><path d="M3 8.5l3 3 7-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-open" viewBox="0 0 16 16"><path d="M9 2.5h4.5V7M13.5 2.5L7 9M12 9.5v3.5a.5.5 0 0 1-.5.5h-8a.5.5 0 0 1-.5-.5v-8a.5.5 0 0 1 .5-.5H7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 16 16"><rect x="5.5" y="5.5" width="8" height="8" rx="1" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10.5 3.5V3a.5.5 0 0 0-.5-.5H3a.5.5 0 0 0-.5.5v7a.5.5 0 0 0 .5.5h.5" fill="none" stroke="currentColor" stroke-width="1.6"/></symbol>
+  <symbol id="i-file" viewBox="0 0 16 16"><path d="M4 1.5h5l3.5 3.5v9.5h-8.5z M9 1.5V5h3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></symbol>
+  <symbol id="i-up" viewBox="0 0 16 16"><path d="M8 11V2.5M4.5 6L8 2.5 11.5 6M2.5 13.5h11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+</svg>
+
+<header class="top">
+  <div class="name">finemchi<span>_</span></div>
+  <nav class="tabs" role="tablist" aria-label="Vues">
+    <button class="tab" role="tab" data-view="veille">Accueil</button>
+    <button class="tab" role="tab" data-view="reglages">Réglages</button>
+  </nav>
+  <div class="top-right">
+    <div class="seg" role="group" aria-label="Thème"><button data-theme-set="dark">Sombre</button><button data-theme-set="gray">Gris</button><button data-theme-set="light">Clair</button></div>
+    <button class="ghost-btn" data-journal aria-expanded="false" aria-controls="journal">Journal</button>
+  </div>
+</header>
+
+<main class="page" id="main"></main>
+
+<aside class="journal" id="journal" aria-label="Journal du moteur">
+  <header><h2>Journal</h2><button class="btn quiet" data-journal>Fermer</button></header>
+  <div class="log" id="log" aria-live="polite"></div>
+</aside>
+
+<dialog id="pdf-dialog" aria-labelledby="pdf-title">
+  <form method="dialog" id="pdf-form">
+    <h2 id="pdf-title">Quel PDF pour cette question ?</h2>
+    <div class="q"><small>Question du formulaire</small>Joindre le justificatif d'inscription (PDF)</div>
+    <div class="opts" id="pdf-opts"></div>
+    <div class="actions"><button class="btn quiet" value="skip">Laisser vide</button><button class="btn go" value="ok">OK</button></div>
+  </form>
+</dialog>
+
+<div class="mq" aria-label="Scénario de maquette"><span>maquette</span>
+  <button data-scene="idle">À programmer</button><button data-scene="waiting">Attente</button><button data-scene="filling">Remplissage</button><button data-scene="pdf">PDF inconnu</button><button data-scene="ready">Questions</button><button data-scene="abandon">Abandon</button>
+</div>
+
+<script>
+// ---------- Données de démonstration (fictives) ----------
+const DOCS = [['scolarite', 'Scolarité ou carte étudiant'], ['cin', 'CIN'], ['anglais', 'Certificat d\'anglais'], ['honneur', 'Engagement sur l\'honneur'], ['charte', 'Charte']]
+const QUESTIONS = [
+  { id: 'langue', q: 'Dans quelle langue souhaites-tu travailler pendant le stage ?', help: 'Une seule réponse.', type: 'choice', options: ['Français', 'Anglais', 'Portugais'], ai: 'Français' },
+  { id: 'allergies', q: 'As-tu des allergies connues ?', help: 'Écris « Aucune » si ce n\'est pas le cas.', type: 'text', ai: 'Aucune' },
+  { id: 'honneur', q: 'Je certifie sur l\'honneur l\'exactitude des informations fournies.', help: 'Case obligatoire du formulaire.', type: 'check', ai: null }
+]
+const FILLED = [['Nom', 'Bennani'], ['Prénom', 'Salma'], ['Téléphone', '+212 6 12 34 56 78'], ['E-mail', 'salma.bennani@etu.um5.ac.ma'], ['Programme', 'SCOPE'], ['1er choix', 'Portugal'], ['2e choix', 'Brésil'], ['3e choix', 'Aucun'], ['CIN', 'cin_recto_verso.pdf'], ['Charte', 'charte_signee.pdf']]
+const MESSAGES = [
+  { who: 'Imane (CL Rabat)', t: '13:40', text: 'Rappel : la 3e manche ouvre aujourd\'hui à 14:00.' },
+  { who: 'Youssef', t: '13:52', text: 'Le lien sera le même que la dernière fois ?' },
+  { who: 'Imane (CL Rabat)', t: '13:55', text: 'Oui, il sera actif pile à l\'heure.' },
+  { who: 'Imane (CL Rabat)', t: '14:00', text: 'C\'est ouvert, bonne chance à tous :', link: true }
+]
+const MODES = { manuel: ['Manuel', 'Aucune proposition : tu réponds toi-même.'], assiste: ['Assisté', 'L\'IA propose, tu valides avec OK.'], ia: ['IA', 'L\'IA remplit tout, tu relis avec OK.'] }
+const STEP_COUNT = 4
+
+// ---------- État ----------
+const st = {
+  view: 'veille', scene: 'idle', section: 'docs', mode: 'assiste', theme: 'dark', journal: false, whatsapp: false,
+  link: 'https://forms.gle/8kQ2xT7mZ1aBc', at: '14:00', answers: {}, remain: 0, reloads: 0, progress: 0, planError: '',
+  docs: { scolarite: 'attestation_scolarite_2026.pdf', cin: 'cin_recto_verso.pdf', anglais: 'toefl_itp_2025.pdf', honneur: 'engagement_honneur.pdf', charte: 'charte_signee.pdf' },
+  dest: ['Portugal', 'Brésil', '']
+}
+try { const s = JSON.parse(localStorage.getItem('fm-maquette-4') || '{}'); for (const k of ['view', 'scene', 'section', 'mode', 'theme', 'whatsapp']) if (k in s) st[k] = s[k] } catch {}
+const $ = s => document.querySelector(s)
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
+const icon = (id, label) => `<svg class="ico" ${label ? `role="img" aria-label="${label}"><title>${label}</title>` : 'aria-hidden="true">'}<use href="#i-${id}"/></svg>`
+const docsReady = () => DOCS.filter(([id]) => st.docs[id]).length
+const mmss = s => `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`
+let timer = 0
+
+// ---------- Étapes ----------
+function steps () {
+  const order = { waiting: st.remain > 0 ? 0 : 1, filling: 2, pdf: 2, ready: 3, abandon: 1 }[st.scene]
+  const labels = ['Ouverture du lien', `Rechargement n° ${Math.max(st.reloads, 1)}`, 'Formulaire ouvert, remplissage', 'Prêt, clique sur Envoyer dans Chrome']
+  return `<ol class="steps" aria-label="Étapes">${labels.map((l, i) => {
+    let c = i < order ? 'done' : i === order ? 'now' : ''
+    if (st.scene === 'abandon' && i === order) { c = 'stop'; l = 'Abandon après 1 h' }
+    if (st.scene === 'ready' && i === order) c = 'now'
+    return `<li class="${c}" ${c === 'now' || c === 'stop' ? 'aria-current="step"' : ''}><b>${i + 1}/${STEP_COUNT}</b>${esc(l)}</li>`
+  }).join('')}</ol>`
+}
+
+// ---------- Accueil, colonne de gauche ----------
+const proposed = q => st.mode === 'manuel' ? null : q.ai
+
+function card (q) {
+  const p = proposed(q)
+  const ai = icon('ai', 'Proposé par l\'IA')
+  let field
+  if (q.type === 'choice') field = `<div class="opts" role="radiogroup">${q.options.map(o => `<label class="opt"><input type="radio" name="${q.id}" value="${esc(o)}" ${o === p ? 'checked' : ''}>${esc(o)}${o === p ? `<span class="ai">${ai}</span>` : ''}</label>`).join('')}</div>`
+  else if (q.type === 'check') field = `<label class="opt"><input type="checkbox" name="${q.id}">Oui, je certifie</label>`
+  else field = `<input type="text" name="${q.id}" value="${esc(p || '')}" placeholder="Ta réponse" autocomplete="off">${p ? `<span class="ai">${ai}</span>` : ''}`
+  return `<form class="qcard" data-q="${q.id}">
+    <p class="q">${esc(q.q)}</p><p class="help">${esc(q.help)}</p>
+    <div class="answer">${field}</div>
+    <div class="qfoot"><span class="note">${p ? 'Garde la proposition ou change-la, puis OK.' : 'Réponds, puis OK.'}</span><button class="btn go" type="submit">OK</button></div>
+  </form>`
+}
+const doneRow = q => `<div class="done-row"><span class="ok">${icon('ok')}</span><span>${esc(q.q)}</span><b>${esc(st.answers[q.id])}</b><button class="btn quiet" data-edit="${q.id}">Modifier</button></div>`
+
+function left () {
+  if (st.scene === 'idle') return `
+    <h1>Programmer un formulaire</h1>
+    <p class="lede">Colle le lien et l'heure d'ouverture. Finemchi ouvre le lien à l'heure dite, recharge jusqu'à ce que le formulaire s'ouvre, puis le remplit.</p>
+    <form class="plan" id="plan" novalidate>
+      <div class="field ${st.planError ? 'bad' : ''}"><label for="f-link">Lien du formulaire</label><input id="f-link" type="url" value="${esc(st.link)}" placeholder="https://forms.gle/…" spellcheck="false">${st.planError ? `<div class="err">${st.planError}</div>` : ''}</div>
+      <div class="field"><label for="f-at">Heure d'ouverture</label><input id="f-at" type="time" value="${st.at}" class="mono"></div>
+      <div class="plan-go"><button class="btn go big" type="submit">Programmer</button><p>Si le formulaire ne s'ouvre pas dans l'heure, Finemchi abandonne.</p></div>
+    </form>`
+  if (st.scene === 'waiting' || st.scene === 'abandon') {
+    const waiting = st.scene === 'waiting' && st.remain > 0
+    const stop = st.scene === 'abandon'
+    return `
+      <h1>${stop ? 'Formulaire abandonné' : waiting ? 'En attente de l\'ouverture' : 'Le formulaire n\'est pas encore ouvert'}</h1>
+      ${steps()}
+      <div class="wait">
+        <div class="label">${stop ? 'Aucune ouverture en 1 h' : waiting ? 'Ouverture dans' : 'Prochain rechargement dans'}</div>
+        <div class="count" id="count">${stop ? '—' : waiting ? mmss(st.remain) : '00:03'}</div>
+        <span class="state ${stop ? 'stop' : waiting ? 'wait-s' : 'reload'}">${stop ? 'abandon' : waiting ? 'en attente' : `rechargement n° ${st.reloads}`}</span>
+        <p class="sub">${stop ? 'Vérifie le lien avec le groupe, puis reprogramme.' : waiting ? `Le lien sera ouvert à ${st.at}.` : 'Finemchi recharge la page toutes les 3 secondes, pendant 1 h au maximum.'}</p>
+        <div class="actions">${stop ? '<button class="btn go" data-scene="idle">Reprogrammer</button>' : '<button class="btn" data-act="reload">Recharger maintenant</button><button class="btn quiet danger" data-scene="idle">Annuler</button>'}</div>
+      </div>`
+  }
+  if (st.scene === 'filling' || st.scene === 'pdf') return `
+    <h1>Remplissage en cours</h1>
+    ${steps()}
+    <div class="progress"><i style="width:${st.progress}%"></i></div>
+    <p class="progress-l">page ${Math.max(1, Math.ceil(st.progress / 20))} sur 5 · les questions qui restent apparaîtront ici</p>`
+  const open = QUESTIONS.filter(q => !(q.id in st.answers))
+  const done = QUESTIONS.filter(q => q.id in st.answers)
+  const head = open.length
+    ? `<h1><span class="n">${open.length}</span> ${open.length > 1 ? 'questions' : 'question'} à répondre</h1>${steps()}`
+    : `<h1>Tout est rempli</h1>${steps()}<div class="all-done"><p>Il ne reste qu'à ouvrir le formulaire et cliquer sur Envoyer.</p><a class="btn go" href="${esc(st.link)}" target="_blank" rel="noopener">${icon('open')}Ouvrir le formulaire</a></div>`
+  return `${head}<div class="questions">${open.map(card).join('')}${done.map(doneRow).join('')}</div>`
+}
+
+// ---------- Accueil, colonne de droite ----------
+function right () {
+  const planned = st.scene !== 'idle'
+  const link = planned
+    ? `<div class="linkbox"><span class="u mono" title="${esc(st.link)}">${esc(st.link.replace(/^https?:\/\//, ''))}</span></div>
+       <div class="link-actions"><a class="btn" href="${esc(st.link)}" target="_blank" rel="noopener">${icon('open')}Ouvrir</a><button class="btn" data-copy>${icon('copy')}<span>Copier</span></button></div>
+       ${st.scene === 'ready' ? `<details class="more"><summary>${FILLED.length} champs remplis depuis ta fiche</summary><div class="filled">${FILLED.map(([k, v]) => `<div><span>${k}</span><span>${esc(v)}</span></div>`).join('')}</div></details>` : ''}`
+    : '<div class="empty">Aucun formulaire programmé.</div>'
+  const n = docsReady()
+  return `<aside class="side">
+    <section><h2>Formulaire programmé</h2>${link}</section>
+    <section class="kvs"><h2 style="margin:0">Réglages actifs</h2>
+      <div><div class="k">Mode</div><div class="seg wide" role="group" aria-label="Mode">${Object.entries(MODES).map(([v, [l]]) => `<button data-mode="${v}" aria-pressed="${st.mode === v}">${l}</button>`).join('')}</div><p class="mode-help">${MODES[st.mode][1]}</p></div>
+      <div><div class="k">Documents</div><div class="line"><span class="dot ${n < 5 ? 'warn' : ''}"></span><span class="mono">${n}/5</span> PDF prêts<small class="${n < 5 ? 'warn' : 'ok'}">${n < 5 ? 'à compléter' : 'ok'}</small></div></div>
+      ${st.whatsapp ? `<div><div class="k">Groupe WhatsApp</div><div class="line"><span class="dot"></span>IFMSA Rabat · Exchanges<small class="ok">connecté</small></div></div>` : ''}
+      <button class="linkish" data-view="reglages">Tous les réglages</button>
+    </section>
+    ${st.whatsapp ? `<section><h2>Messages du groupe</h2><div class="msgs" id="msgs">${MESSAGES.map(m => `<div class="m ${m.link ? 'link' : ''}"><div class="who"><span>${esc(m.who)}</span><time class="mono">${m.t}</time></div><p>${esc(m.text)}</p>${m.link ? `<span class="mono">${esc(st.link.replace(/^https?:\/\//, ''))}</span>` : ''}</div>`).join('')}</div></section>` : ''}
+  </aside>`
+}
+
+function strip () {
+  if (st.scene === 'idle') return ''
+  const items = [`<span>Ouverture prévue <b class="mono">${st.at}</b></span>`]
+  if (st.reloads) items.push(`<span>Rechargements <b class="mono">${st.reloads}</b></span>`)
+  if (['filling', 'pdf', 'ready'].includes(st.scene)) items.push('<span>Ouvert à <b class="mono">14:00:07</b></span>')
+  if (st.scene === 'ready') items.push('<span>Rempli en <b class="mono">11 s</b></span>')
+  return `<div class="strip">${items.join('')}</div>`
+}
+
+const veille = () => `<div class="veille">${strip()}<div>${left()}</div>${right()}</div>`
+
+// ---------- Réglages ----------
+function sections () {
+  const n = docsReady()
+  return [['fiche', 'Ma fiche', '10/10', ''], ['destinations', 'Destinations', `${st.dest.filter(Boolean).length}/3`, ''], ['docs', 'Documents', `${n}/5`, n < 5 ? 'warn' : ''], ['ia', 'Assistant IA', 'clé ok', ''], ['whatsapp', 'WhatsApp', st.whatsapp ? 'activé' : 'désactivé', st.whatsapp ? '' : 'off']]
+}
+const kv = rows => `<div class="kv">${rows.map(([k, v, type]) => type === 'select' ? `<label>${k}</label><select>${v.map(o => `<option>${o}</option>`).join('')}</select>` : `<label>${k}</label><input value="${esc(v)}" spellcheck="false" ${type === 'opt' ? 'placeholder="Facultatif"' : ''}>`).join('')}</div>`
+
+function dupes () {
+  const seen = {}, bad = new Set()
+  st.dest.forEach((d, i) => { const k = d.trim().toLowerCase(); if (!k) return; if (k in seen) { bad.add(i); bad.add(seen[k]) } else seen[k] = i })
+  return bad
+}
+
+function panel () {
+  switch (st.section) {
+    case 'fiche': return `<h1>Ma fiche</h1><p>Tes réponses de base, reprises dans chaque formulaire.</p>
+      ${kv([['Nom', 'Bennani'], ['Prénom', 'Salma'], ['Téléphone', '+212 6 12 34 56 78'], ['Statut', ['Ancien membre', 'Nouveau membre'], 'select'], ['Année d\'études', ['5e année', '4e année', '6e année'], 'select'], ['Comité local', ['Rabat — IFMSA', 'Casablanca — IFMSA'], 'select'], ['Faculté', 'Faculté de Médecine et de Pharmacie de Rabat'], ['Programme', ['SCOPE', 'SCORE', 'SCOPE et SCORE'], 'select'], ['Adresse e-mail', 'salma.bennani@etu.um5.ac.ma'], ['Numéro étudiant', '0021457']])}
+      <h3>Facultatif</h3>
+      ${kv([['Niveau d\'anglais', ['Non renseigné', 'A2', 'B1', 'B2', 'C1', 'C2'], 'select'], ['Numéro de CIN', '', 'opt']])}
+      <div class="actions"><button class="btn go">Enregistrer</button></div>`
+    case 'destinations': {
+      const bad = dupes()
+      return `<h1>Destinations</h1><p>Trois choix, du 1er au 3e. Une ligne vide = Aucun.</p>
+      <div class="kv">${st.dest.map((d, i) => `<label for="d${i}">${['1er', '2e', '3e'][i]} choix</label><input id="d${i}" data-dest="${i}" value="${esc(d)}" placeholder="Aucun" class="${bad.has(i) ? 'bad' : ''}" aria-invalid="${bad.has(i)}">`).join('')}</div>
+      <p class="err" id="dest-err" role="alert">${bad.size ? 'Un pays apparaît deux fois. Chaque choix doit être différent.' : ''}</p>
+      <div class="actions"><button class="btn go" ${bad.size ? 'disabled style="opacity:.4;cursor:not-allowed"' : ''}>Enregistrer</button></div>`
+    }
+    case 'docs': return `<h1>Documents</h1><p>Les 5 PDF demandés par le formulaire. Glisse un fichier sur sa case ou clique pour le choisir.</p>
+      <div class="docs">${DOCS.map(([id, l]) => st.docs[id]
+        ? `<div class="doc"><span class="lbl">${l}</span><span class="file"><span class="ok">${icon('ok')}</span><span class="mono">${esc(st.docs[id])}</span></span><span class="acts"><button class="btn quiet" data-pick="${id}">Remplacer</button><button class="btn quiet danger" data-remove="${id}">Retirer</button></span></div>`
+        : `<div class="doc empty-doc" data-pick="${id}" data-drop="${id}" tabindex="0" role="button" aria-label="Ajouter ${l}"><span class="lbl">${l}</span><span class="file">${icon('up')}<span>Glisse le PDF ici ou clique</span></span><span></span></div>`).join('')}</div>
+      <input type="file" id="file-in" accept="application/pdf,.pdf" hidden>`
+    case 'ia': return `<h1>Assistant IA</h1><p>Le fournisseur utilisé quand ta fiche ne couvre pas une question. Le mode se change depuis l'Accueil.</p>
+      ${kv([['Fournisseur', ['DeepSeek · Flash', 'Cerebras · GPT-OSS 120B'], 'select'], ['Clé API', '••••••••••••3f9a']])}
+      <div class="actions"><button class="btn go">Enregistrer</button><button class="btn quiet">Effacer la clé</button></div>`
+    default: return `<h1>WhatsApp</h1><p>Facultatif. Sans WhatsApp, tu programmes le lien toi-même depuis l'Accueil.</p>
+      <label class="switch"><input type="checkbox" data-wa ${st.whatsapp ? 'checked' : ''}><span><b>Surveiller un groupe WhatsApp</b><small>Affiche le groupe et ses messages sur l'Accueil.</small></span></label>
+      ${st.whatsapp ? `<h3>Groupe à écouter</h3><div class="radios">${['IFMSA Rabat · Exchanges', 'Promo 5A · Officiel', 'Comité local Rabat'].map((g, i) => `<label><input type="radio" name="group" ${i === 0 ? 'checked' : ''}><span>${g}</span><small>groupe</small></label>`).join('')}</div>` : ''}`
+  }
+}
+
+const reglages = () => `<div class="settings">
+  <nav class="sections" role="tablist" aria-label="Réglages">${sections().map(([id, l, s, k]) => `<button class="sec" role="tab" data-section="${id}" aria-selected="${st.section === id}"><span>${l}</span><small class="mono ${k}">${s}</small></button>`).join('')}</nav>
+  <section class="panel">${panel()}</section></div>`
+
+// ---------- Rendu ----------
+function render () {
+  document.body.dataset.theme = st.theme
+  document.querySelectorAll('.tab').forEach(t => t.setAttribute('aria-selected', String(t.dataset.view === st.view)))
+  document.querySelectorAll('[data-theme-set]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.themeSet === st.theme)))
+  document.querySelectorAll('.mq button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.scene === st.scene)))
+  $('#main').innerHTML = st.view === 'veille' ? veille() : reglages()
+  const msgs = $('#msgs'); if (msgs) msgs.scrollTop = 1e6
+  $('#journal').classList.toggle('open', st.journal)
+  $('[data-journal][aria-controls]').setAttribute('aria-expanded', String(st.journal))
+  $('#log').innerHTML = [['13:58', 'Formulaire programmé pour ' + st.at], ['14:00', 'Lien ouvert, formulaire pas encore actif'], ['14:00', 'Rechargement n° 1 à 3'], ['14:00', 'Formulaire ouvert, remplissage'], ['14:00', 'Pièce non reconnue : demande du PDF']].map(([ts, msg]) => `<div class="ll"><span class="ts">${ts}</span><span class="msg">${esc(msg)}</span></div>`).join('')
+  try { localStorage.setItem('fm-maquette-4', JSON.stringify({ view: st.view, scene: st.scene, section: st.section, mode: st.mode, theme: st.theme, whatsapp: st.whatsapp })) } catch {}
+}
+
+function setScene (s) {
+  clearInterval(timer)
+  st.scene = s; st.view = 'veille'; st.answers = {}; st.progress = 0
+  st.reloads = { waiting: 0, filling: 3, pdf: 3, ready: 3, abandon: 1200 }[s] || 0
+  st.remain = s === 'waiting' ? 8 : 0
+  render()
+  if (s === 'waiting') timer = setInterval(() => {
+    if (st.view !== 'veille' || st.scene !== 'waiting') return clearInterval(timer)
+    if (st.remain > 0) st.remain--
+    else st.reloads++
+    render()
+  }, 1000)
+  if (s === 'filling' || s === 'pdf') timer = setInterval(() => {
+    if (st.view !== 'veille' || !['filling', 'pdf'].includes(st.scene)) return clearInterval(timer)
+    st.progress = st.progress >= 100 ? 0 : st.progress + 10
+    const bar = $('.progress i'); if (bar) bar.style.width = st.progress + '%'
+  }, 500)
+  if (s === 'pdf') openPdfDialog()
+}
+
+function openPdfDialog () {
+  $('#pdf-opts').innerHTML = DOCS.filter(([id]) => st.docs[id]).map(([id, l], i) => `<label class="opt"><input type="radio" name="pdf" value="${id}" ${i === 0 ? 'checked' : ''}><span>${l}<br><small class="mono" style="color:var(--meta);font-size:12px">${esc(st.docs[id])}</small></span></label>`).join('')
+  const d = $('#pdf-dialog'); if (!d.open) d.showModal()
+}
+$('#pdf-dialog').addEventListener('close', () => { if (st.scene === 'pdf') { st.scene = 'filling'; render() } })
+
+// ---------- Événements ----------
+document.addEventListener('submit', e => {
+  const f = e.target
+  if (f.id === 'pdf-form') return
+  e.preventDefault()
+  if (f.id === 'plan') {
+    const link = $('#f-link').value.trim()
+    st.link = link; st.at = $('#f-at').value || st.at
+    st.planError = /^https:\/\/(forms\.gle\/|docs\.google\.com\/forms\/)/.test(link) ? '' : 'Colle un lien Google Forms (forms.gle/… ou docs.google.com/forms/…).'
+    if (st.planError) return render()
+    return setScene('waiting')
+  }
+  const id = f.dataset.q, q = QUESTIONS.find(x => x.id === id)
+  let v
+  if (q.type === 'check') v = f.elements[id].checked ? 'Oui' : ''
+  else if (q.type === 'choice') v = (f.querySelector('input:checked') || {}).value || ''
+  else v = f.elements[id].value.trim()
+  if (!v) { const n = f.querySelector('.note'); n.textContent = 'Une réponse est nécessaire avant OK.'; n.style.color = 'var(--amber)'; return }
+  st.answers[id] = v
+  render()
+})
+
+let pickFor = null
+document.addEventListener('click', e => {
+  const t = e.target.closest('[data-view],[data-scene],[data-section],[data-mode],[data-journal],[data-theme-set],[data-edit],[data-copy],[data-act],[data-pick],[data-remove]')
+  if (!t) return
+  if (t.dataset.view) { st.view = t.dataset.view; render() }
+  else if (t.dataset.scene) setScene(t.dataset.scene)
+  else if (t.dataset.section) { st.section = t.dataset.section; render() }
+  else if (t.dataset.mode) { st.mode = t.dataset.mode; render() }
+  else if (t.dataset.themeSet) { st.theme = t.dataset.themeSet; render() }
+  else if (t.dataset.edit) { delete st.answers[t.dataset.edit]; render() }
+  else if (t.dataset.remove) { st.docs[t.dataset.remove] = ''; render() }
+  else if (t.dataset.pick) { pickFor = t.dataset.pick; $('#file-in').click() }
+  else if (t.dataset.act === 'reload') { st.remain = 0; st.reloads++; render() }
+  else if ('copy' in t.dataset) {
+    try { navigator.clipboard.writeText(st.link) } catch {}
+    t.querySelector('span').textContent = 'Copié'
+    setTimeout(() => { const s = t.querySelector('span'); if (s) s.textContent = 'Copier' }, 1500)
+  } else if ('journal' in t.dataset) { st.journal = !st.journal; render() }
+})
+
+document.addEventListener('change', e => {
+  if (e.target.id === 'file-in' && pickFor) { const f = e.target.files[0]; if (f) { st.docs[pickFor] = f.name; render() } }
+  if ('wa' in e.target.dataset) { st.whatsapp = e.target.checked; render() }
+})
+
+document.addEventListener('input', e => {
+  if (!('dest' in e.target.dataset)) return
+  st.dest[+e.target.dataset.dest] = e.target.value
+  const bad = dupes()
+  document.querySelectorAll('[data-dest]').forEach(el => { el.classList.toggle('bad', bad.has(+el.dataset.dest)); el.setAttribute('aria-invalid', String(bad.has(+el.dataset.dest))) })
+  $('#dest-err').textContent = bad.size ? 'Un pays apparaît deux fois. Chaque choix doit être différent.' : ''
+  const save = $('.panel .btn.go'); save.disabled = bad.size > 0; save.style.opacity = bad.size ? '.4' : ''; save.style.cursor = bad.size ? 'not-allowed' : ''
+})
+
+for (const ev of ['dragover', 'dragleave', 'drop']) document.addEventListener(ev, e => {
+  const z = e.target.closest && e.target.closest('[data-drop]')
+  if (!z) return
+  e.preventDefault()
+  z.classList.toggle('over', ev === 'dragover')
+  if (ev === 'drop') { const f = e.dataTransfer.files[0]; if (f && /\.pdf$/i.test(f.name)) { st.docs[z.dataset.drop] = f.name; render() } }
+})
+
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && st.journal) { st.journal = false; render() }
+  if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('[data-pick][role=button]')) { e.preventDefault(); e.target.click() }
+})
+
+const view0 = st.view
+setScene(st.scene === 'pdf' ? 'filling' : st.scene)
+if (view0 !== 'veille') { st.view = view0; render() }
+</script>
+</body>
+</html>
