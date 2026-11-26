@@ -36,7 +36,7 @@ function inspect() {
   if (!form) return { error: 'Le formulaire Google est inaccessible.' }
   const visible = element => element.getClientRects().length > 0 && getComputedStyle(element).visibility !== 'hidden' && !element.closest('[hidden], [aria-hidden="true"]')
   const value = element => element.dataset.value ?? element.dataset.answerValue ?? element.getAttribute('aria-label') ?? element.innerText.trim()
-  const questions = [...form.querySelectorAll('[role=listitem]')].map((item, index) => ({ item, index })).filter(({ item }) => visible(item)).map(({ item, index }) => {
+  const questions = [...form.querySelectorAll('[role=listitem]')].map((item, index) => ({ item, index })).filter(({ item }) => visible(item) && item.getBoundingClientRect().height > 0).map(({ item, index }) => { // Google garde l'e-mail des pages précédentes dans un bloc de hauteur nulle
     const token = item.dataset.finemchiQuestion ??= crypto.randomUUID()
     const heading = item.querySelector('[role=heading], legend')?.innerText ?? ''
     const input = item.querySelector('textarea, input:not([type=hidden])')

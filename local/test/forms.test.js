@@ -554,6 +554,15 @@ test('question facultative inconnue ignorée, obligatoire inconnue toujours en e
   assert.equal(ok.stats.posts + bad.stats.posts, 0)
 })
 
+test('page suivante : le bloc e-mail repris par Google, de hauteur nulle, est ignoré', async t => {
+  const carried = '<div role="listitem" style="height:0;overflow:hidden"><div role="heading">Email *</div><input type="hidden" value="test@example.com"></div>'
+  const { page, stats } = await localPage(t, `${carried}${item('Nom', '<input required>')}<button type="submit">Envoyer</button>`)
+  const result = await prepareLocalForm(page, { url }, { fields:[{ labels:['Nom'], value:'Exemple' }] }, { ask:() => assert.fail('Aucune question à poser') })
+  assert.equal(result.status, 'ready')
+  assert.deepEqual(result.answers, [{ label:'Nom', value:'Exemple' }])
+  assert.equal(stats.posts, 0)
+})
+
 test('date, heure et cases à cocher multiples reprennent les valeurs du profil', async t => {
   const { page, stats } = await localPage(t, [
     item('Date de naissance', '<input type="date">'),
