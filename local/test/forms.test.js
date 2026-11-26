@@ -200,6 +200,33 @@ test('liste Google : une option déjà retenue n’est pas recliquée, la liste 
   assert.equal(await page.$eval('[role=listbox]', element => element.getAttribute('aria-expanded')), 'false')
 })
 
+test('liste Google : premier clic ignoré et options remplacées à l’ouverture', async t => {
+  const browser = await puppeteer.launch({ channel:'chrome', headless:true, args:['--disable-background-networking'] })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  await page.setRequestInterception(true)
+  // Comme Google : les options d'origine sont présentes mais sans hauteur et inertes ; à l'ouverture,
+  // des copies cliquables les remplacent. Un clic pendant la fermeture précédente est ignoré.
+  const body = `<html><meta charset="utf-8"><h1>Test</h1><form action="./formResponse">
+    ${item('Quel est votre pays de 1er choix ?', `<div role="listbox" aria-expanded="false" data-clicks="0" onclick="
+      if (this.dataset.clicks++ === 0 || this.getAttribute('aria-expanded') === 'true') return
+      const list = this; setTimeout(() => {
+        list.setAttribute('aria-expanded', 'true'); list.querySelector('.menu').style.height = 'auto'
+        list.querySelector('.menu').innerHTML = ['Portugal', 'Espagne'].map(v => '<div role=option data-value=' + v + ' aria-selected=false style=height:30px>' + v + '</div>').join('')
+        list.querySelectorAll('.menu [role=option]').forEach(o => o.onclick = e => { e.stopPropagation(); o.setAttribute('aria-selected', 'true'); list.setAttribute('aria-expanded', 'false') })
+      }, 150)">
+      <div class="menu" style="height:0;overflow:hidden"><div role="option" data-value="Portugal" aria-selected="false">Portugal</div><div role="option" data-value="Espagne" aria-selected="false">Espagne</div></div></div>`)}
+    <button type="submit">Envoyer</button></form></html>`
+  page.on('request', request => {
+    if (request.method() === 'POST') return request.abort()
+    if (request.url() === url) return request.respond({ contentType:'text/html; charset=utf-8', body })
+    return request.abort()
+  })
+  const result = await prepareLocalForm(page, { url }, { destinations:['Espagne'] }, { ask:() => assert.fail('Espagne est dans la liste') })
+  assert.equal(result.status, 'ready')
+  assert.equal(await page.$eval('[role=option][aria-selected=true]', element => element.dataset.value), 'Espagne')
+})
+
 test('Chrome suit tous les rangs et deux sections homonymes, puis attend Envoyer sans POST', async t => {
   const browser = await puppeteer.launch({ channel:'chrome', headless:true, args:['--disable-background-networking'] })
   t.after(() => browser.close())

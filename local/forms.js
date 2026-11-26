@@ -339,8 +339,15 @@ async function answerQuestion(page, question, answer, pdfDirectory) {
     // Recliquer l'option déjà retenue laisse la liste Google ouverte : on la garde telle quelle.
     if (listbox && values.length === 1 && await item.evaluate(listChoice, values[0])) return
     await ensureVisible(page)
-    if (listbox && await listbox.evaluate(element => element.getAttribute('aria-expanded') !== 'true')) await clickElement(listbox)
-    const handle = await page.waitForFunction((root, expected) => {
+    // Un clic pendant la fermeture de la liste précédente peut être ignoré : on vérifie l'ouverture, 3 essais.
+    for (let attempt = 0; listbox && attempt < 3; attempt++) {
+      const expanded = await listbox.evaluate(element => element.getAttribute('aria-expanded'))
+      if (expanded === 'true' || (attempt && expanded !== 'false')) break
+      await clickElement(listbox)
+      if (expanded === 'false') await page.waitForFunction(element => element.getAttribute('aria-expanded') === 'true', { timeout:1000 }, listbox).catch(() => {})
+    }
+    const started = Date.now()
+    const handle = await page.waitForFunction((root, expected, started) => {
       const list = root.querySelector('[role=listbox]')
       const popup = list?.getAttribute('aria-controls') ? document.getElementById(list.getAttribute('aria-controls')) : null
       const options = list?.getAttribute('aria-controls') ? [...(popup?.querySelectorAll('[role=option]') ?? [])] : root.querySelectorAll('[role=option], [role=radio]')
@@ -350,8 +357,11 @@ async function answerQuestion(page, question, answer, pdfDirectory) {
         return element.getAttribute('aria-disabled') !== 'true' && (expected === null
           ? !value || placeholder.test(value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()) : value === expected)
       })
-      return matches.length === 1 && matches[0].getClientRects().length && matches[0]
-    }, { timeout:3000 }, item, values[0] ?? null).catch(async error => {
+      // Google remplace les options à l'ouverture : on attend la liste ouverte et l'option affichée ;
+      // une option sans hauteur n'est retenue qu'après 600 ms (le clic de secours s'en charge).
+      return list?.getAttribute('aria-expanded') !== 'false' && matches.length === 1 && matches[0].getClientRects().length &&
+        (matches[0].getBoundingClientRect().height > 0 || Date.now() - started > 600) && matches[0]
+    }, { timeout:3000 }, item, values[0] ?? null, started).catch(async error => {
       if (error.name !== 'TimeoutError') throw error
       if (listbox && await listbox.evaluate(element => element.getAttribute('aria-expanded') === 'true')) await clickElement(listbox)
       throw new LocalFormAnswerError((answer == null ? 'Efface la réponse du brouillon dans Chrome : ' : 'Choix indisponible : ') + question.label)
@@ -424,7 +434,8 @@ async function uploadPdf(page, item, path) {
     const deadline = Date.now() + 4000
     while (Date.now() < deadline) {
       if (await item.evaluate((root, name) => root.innerText.includes(name), filename)) break
-      const button = await pickerFrame.evaluateHandle(() => [...document.querySelectorAll('button, [role=button]')].find(element =>
+      // L'onglet « Importer » porte le même nom que le bouton de validation : on l'exclut.
+      const button = await pickerFrame.evaluateHandle(() => [...document.querySelectorAll('button:not([role=tab]), [role=button]')].find(element =>
         /^(upload|importer|téléverser|select|sélectionner|insérer)$/i.test(element.innerText.trim()) &&
         element.getAttribute('aria-disabled') !== 'true' && element.getClientRects().length))
       try {
