@@ -97,24 +97,25 @@ test('accueil : programme un lien, actualise le compte à rebours et permet de r
   assert.deepEqual(errors, [])
 })
 
-test('accueil : valide les questions et les PDF, puis efface les réponses au changement de formulaire', async t => {
+test('accueil : affiche le lot, permet de modifier une réponse et ouvre un PDF à la fois', async t => {
   const browser = await puppeteer.launch({ channel: 'chrome', headless: true, args: ['--disable-background-networking'] })
   t.after(() => browser.close())
   const page = await browser.newPage()
   await page.setViewport({ width: 840, height: 600 })
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
+  page.on('console', message => {
+    if (message.type() === 'error' && /Content Security Policy/.test(message.text())) errors.push(message.text())
+  })
   await page.evaluateOnNewDocument(() => {
     let onState
     const state = {
       activeJob: { id: 'first', url: 'https://forms.gle/test', status: 'question' },
-      question: {
-        label: '<img src=x>',
-        type: 'text',
-        suggestedAnswer: 'École',
-        rememberSuggestion: { value: 'École' },
-        required: true
-      },
+      questions: [
+        { id: 'name', status: 'open', label: '<img src=x>', type: 'text', suggestedAnswer: 'École', rememberSuggestion: { value: 'École' }, required: true },
+        { id: 'code', status: 'open', label: 'Code', description: 'Ton code', type: 'text', required: true },
+        { id: 'town', status: 'open', label: 'Ville', type: 'text', required: true }
+      ],
       ai: { mode: 'assisted', provider: 'cerebras', keyPresent: true },
       whatsapp: { status: 'ready' }
     }
@@ -123,58 +124,106 @@ test('accueil : valide les questions et les PDF, puis efface les réponses au ch
       Object.assign(state, changes)
       onState(structuredClone(state))
     }
+    window.addQuestions = (...questions) => window.publish({ questions: [...state.questions, ...questions] })
     window.finemchi = {
       getState: async () => structuredClone(state),
       onState: callback => { onState = callback },
       dispatch: async action => {
         window.actions.push(action)
-        if (action.type === 'question.answer') window.publish({
-          activeJob: { ...state.activeJob, status: 'preparing' },
-          question: null
-        })
+        const question = state.questions.find(item => item.id === action.id)
+        if (action.type === 'question.answer') {
+          question.status = 'applying'
+          question.error = ''
+          window.publish({})
+          if (action.id === 'name' && !question.answer) await new Promise(resolve => { window.completeAnswer = resolve })
+          if (action.answer === 'invalide') {
+            question.status = 'open'
+            question.error = 'Code refusé <img src=x>'
+          } else {
+            question.status = 'done'
+            question.answer = action.answer
+          }
+          window.publish({})
+        }
+        if (action.type === 'question.edit') {
+          question.status = 'open'
+          window.publish({})
+        }
         if (action.type === 'ai.save') window.publish({ ai: { ...state.ai, mode: action.mode } })
         return structuredClone(state)
       }
     }
   })
   await page.goto(new URL('../renderer/index.html', import.meta.url).href)
-  await page.waitForSelector('.qcard', { visible: true })
-  assert.equal(await page.$eval('.qcard .q', element => element.textContent), '<img src=x>')
+  const name = '[data-question=name]'
+  const code = '[data-question=code]'
+  const town = '[data-question=town]'
+  await page.waitForSelector(name, { visible: true })
+  assert.equal(await page.$$eval('.qcard', cards => cards.length), 3)
+  assert.equal(await page.$eval('#current-form h1', element => element.textContent), '3 questions à répondre')
+  assert.equal(await page.$eval(name + ' .q', element => element.textContent), '<img src=x>')
   assert.equal(await page.$('.qcard img'), null)
-  assert.equal(await page.$eval('.question-input', element => element.value), 'École')
-  await page.click('[name=saveAnswer]')
-  await page.click('[name=remember]')
-  await page.click('.qcard button[type=submit]')
+  assert.equal(await page.$eval(name + ' .question-input', element => element.value), 'École')
+  assert.ok(await page.$(name + ' .ai'))
+  await page.type(town + ' .question-input', 'Rabat')
+  await page.click(name + ' [name=saveAnswer]')
+  await page.click(name + ' [name=remember]')
+  await page.click(name + ' button[type=submit]')
+  assert.equal(await page.$eval(name + ' button', element => element.disabled), true)
+  assert.equal(await page.$eval(code + ' button', element => element.disabled), false)
+  await page.evaluate(() => window.completeAnswer())
   await page.waitForSelector('.done-row')
   assert.deepEqual(await page.evaluate(() => window.actions.at(-1)), {
-    type: 'question.answer', answer: 'École', saveAnswer: true, remember: true
+    type: 'question.answer', id: 'name', answer: 'École', saveAnswer: true, remember: true
   })
+  assert.equal(await page.$eval('.done-row b', element => element.textContent), 'École')
+  assert.equal(await page.$eval('.done-row button', element => element.textContent), 'Modifier')
+  await page.click('.done-row button')
+  await page.waitForSelector(name, { visible: true })
+  assert.equal(await page.$eval(name + ' .question-input', element => element.value), 'École')
+  assert.equal(await page.$eval(town + ' .question-input', element => element.value), 'Rabat')
+  assert.deepEqual(await page.evaluate(() => window.actions.at(-1)), { type: 'question.edit', id: 'name' })
+
+  await page.type(code + ' .question-input', 'invalide')
+  await page.click(code + ' button[type=submit]')
+  await page.waitForSelector(code + ' .question-error:not([hidden])')
+  assert.equal(await page.$eval(code + ' .question-error', element => element.textContent), 'Code refusé <img src=x>')
+  assert.equal(await page.$('.qcard img'), null)
+  assert.equal(await page.$eval(name + ' .question-error', element => element.hidden), true)
+  assert.equal(await page.$eval(code + ' .question-input', element => element.value), 'invalide')
+
+  await page.click('[data-view=settings]')
+  await page.evaluate(() => window.publish({ notice: 'État mis à jour.' }))
+  assert.equal(await page.$eval('#settings-view', element => element.hidden), false)
+  await page.click('[data-view=home]')
+  assert.equal(await page.$eval(town + ' .question-input', element => element.value), 'Rabat')
 
   const pdf = 'C:\\Donnees\\documents\\anglais.pdf'
-  await page.evaluate(path => window.publish({
-    activeJob: { id: 'first', url: 'https://forms.gle/test', status: 'question' },
-    question: { label: 'Joindre le certificat', type: 'file', options: [{ value: path, label: 'Certificat d\'anglais' }] }
-  }), pdf)
+  await page.evaluate(path => window.addQuestions(
+    { id: 'pdf', status: 'open', label: 'Joindre le certificat', type: 'file', options: [{ value: path, label: 'Certificat d\'anglais' }] },
+    { id: 'another', status: 'open', label: 'Autre PDF', type: 'file', options: [] }
+  ), pdf)
   await page.waitForSelector('#pdf-dialog[open]', { visible: true })
   assert.equal(await page.$eval('#pdf-opts .pdf-name', element => element.textContent), 'Certificat d\'anglais')
+  assert.equal(await page.$$eval('.qcard', cards => cards.length), 5)
   await page.click('#pdf-ok')
-  await page.waitForFunction(() => document.querySelectorAll('.done-row').length === 2)
+  await page.waitForFunction(() => document.querySelector('#pdf-question').textContent.includes('Autre PDF'))
   assert.deepEqual(await page.evaluate(() => window.actions.at(-1)), {
-    type: 'question.answer', answer: pdf, saveAnswer: false, remember: false
+    type: 'question.answer', id: 'pdf', answer: pdf, saveAnswer: false, remember: false
   })
-
-  await page.evaluate(() => window.publish({
-    activeJob: { id: 'second', url: 'https://forms.gle/next', status: 'question' },
-    question: { label: 'Autre PDF', type: 'file', options: [] }
-  }))
-  assert.equal(await page.$('.done-row'), null)
   assert.equal(await page.$eval('#pdf-ok', element => element.disabled), true)
   await page.click('[data-action=skip-pdf]')
   await page.waitForFunction(() => !document.querySelector('#pdf-dialog').open)
   assert.deepEqual(await page.evaluate(() => window.actions.at(-1)), {
-    type: 'question.answer', answer: null, saveAnswer: false, remember: false
+    type: 'question.answer', id: 'another', answer: null, saveAnswer: false, remember: false
   })
 
+  await page.evaluate(() => window.publish({
+    activeJob: { id: 'second', url: 'https://forms.gle/next', status: 'ready' },
+    questions: []
+  }))
+  assert.equal(await page.$('.done-row'), null)
+  assert.match(await page.$eval('#current-form', element => element.textContent), /Tout est rempli[\s\S]*cliquer sur Envoyer dans Chrome/)
   await page.click('[data-mode=auto]')
   assert.deepEqual(await page.evaluate(() => window.actions.at(-1)), {
     type: 'ai.save', mode: 'auto', provider: 'cerebras', key: ''

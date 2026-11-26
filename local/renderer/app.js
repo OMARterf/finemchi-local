@@ -72,9 +72,7 @@ let journalOpen = false
 let stateVersion = 0
 let activeJobId
 let questions = []
-let questionKey = ''
-let answered = []
-let answerPending = false
+let pdfQuestionId
 let facultyConfirmed = true
 const profileDraft = new Map()
 let destinationsDraft
@@ -110,11 +108,6 @@ function update(selector, html) {
 }
 
 function notice(message, kind = '') {
-  if (kind === 'error' && $('#pdf-dialog').open) {
-    const pdfError = $('#pdf-error')
-    pdfError.textContent = message
-    pdfError.hidden = false
-  }
   const box = $('#notice')
   box.textContent = message
   box.className = `notice ${kind}`
@@ -285,11 +278,12 @@ function jobActions(job, isActive) {
 function currentForm(schedule) {
   const job = active()
   if (!job) return schedule ? `<h1>Remplissage en cours</h1>${scheduleSteps(schedule, 'preparing')}` : ''
-  const count = questions.length
+  const count = questions.filter(question => question.status === 'open').length
   const heading = {
     queued: jobStatuses.queued,
     preparing: 'Remplissage en cours',
-    ready: 'Prêt à envoyer',
+    ready: job.notice || job.empty?.length ? 'Prêt dans Chrome' : 'Tout est rempli',
+    question: 'Application des réponses',
     paused: 'Formulaire en pause',
     uncertain: jobStatuses.uncertain
   }[job.status] ?? 'Formulaire en cours'
@@ -299,7 +293,7 @@ function currentForm(schedule) {
     ${schedule ? scheduleSteps(schedule, job.status) : steps(job.status)}
     ${job.status === 'preparing' ? '<div class="progress" role="progressbar" aria-label="Remplissage en cours"></div>' : ''}
     ${jobNotes(job)}
-    ${job.status === 'ready' ? `<div class="all-done"><p>Vérifie les réponses, puis clique sur <strong>Envoyer</strong> dans Chrome.</p><div class="actions job-actions">${jobActions(job, true)}</div></div>` : ''}`
+    ${job.status === 'ready' ? `<div class="all-done"><p>${job.notice || job.empty?.length ? 'Vérifie les réponses, puis continue dans Chrome.' : 'Il ne reste qu’à cliquer sur <strong>Envoyer</strong> dans Chrome.'}</p><div class="actions job-actions">${jobActions(job, true)}</div></div>` : ''}`
 }
 
 function monitor() {
@@ -366,9 +360,9 @@ function homeSide() {
 }
 
 const aiIcon = `<span class="ai" role="img" aria-label="Proposé par l’IA" title="Proposé par l’IA">${icon('ai')}</span>`
-const suggestionFor = question => question.suggestedAnswer ?? question.suggestion
+const suggestionFor = question => question.suggestedAnswer
 const suggestedValues = question => {
-  const value = suggestionFor(question) ?? question.selected ?? question.defaultValue ?? ''
+  const value = question.answer ?? suggestionFor(question) ?? ''
   return Array.isArray(value) ? value : [value]
 }
 
@@ -381,29 +375,32 @@ function questionOptions(question, name, isPdf = false) {
     const selected = checkbox ? values.includes(value) : value === preferred || (isPdf && preferred === undefined && index === 0)
     return `<label class="opt"><input type="${checkbox ? 'checkbox' : 'radio'}" name="${name}" value="${esc(value)}"${selected ? ' checked' : ''}${!checkbox && question.required && !isPdf ? ' required' : ''}>
       <span${isPdf ? ' class="pdf-name"' : ''}>${esc(isPdf && label === value ? basename(value) : label)}</span>
-      ${selected && suggestionFor(question) != null ? aiIcon : ''}</label>`
+      ${selected && question.answer == null && suggestionFor(question) != null ? aiIcon : ''}</label>`
   }).join('')
 }
 
-function questionCard(question, index) {
+function questionCard(question) {
   const title = questionTitle(question)
-  if (question.type === 'file') return `<div class="pdf-question">${button('choose-question-pdf', 'Choisir un PDF', 'go')}</div>`
+  const id = esc(question.id)
+  const labelId = `question-title-${id}`
+  const helpId = `question-help-${id}`
+  const description = question.description ? `<p class="help" id="${helpId}">${esc(question.description)}</p>` : ''
+  const heading = `<h2 class="q" id="${labelId}">${esc(title)}</h2>${description}`
+  const error = '<p class="error-text question-error" role="alert" hidden></p>'
+  if (question.type === 'file') return `<div class="qcard" data-question="${id}">${heading}${error}
+    <div class="qfoot">${button('choose-question-pdf', 'Choisir un PDF', 'go', question.id)}</div></div>`
   const optionGroup = checkboxQuestion(question) || question.type === 'choice' || question.options?.length
   const type = ['date', 'time'].includes(question.type) ? question.type : 'text'
-  const name = `answer-${index}`
-  const labelId = `question-title-${index}`
-  const helpId = `question-help-${index}`
   const hasSuggestion = suggestionFor(question) != null
-  const description = question.description ? `<p class="help" id="${helpId}">${esc(question.description)}</p>` : ''
   const labelled = `aria-labelledby="${labelId}"${description ? ` aria-describedby="${helpId}"` : ''}`
   const control = optionGroup
-    ? `<div class="opts" role="${checkboxQuestion(question) ? 'group' : 'radiogroup'}" ${labelled}>${questionOptions(question, name)}</div>`
-    : `<input class="question-input" type="${type}" name="${name}" ${labelled} value="${esc(showValue(suggestedValues(question)))}" placeholder="Ta réponse" autocomplete="off"${question.required ? ' required' : ''}>${hasSuggestion ? aiIcon : ''}`
-  return `<form class="qcard" data-question="${index}">
-    <h2 class="q" id="${labelId}">${esc(title)}</h2>${description}
-    ${question.notice ? `<p class="help notice-text">${esc(question.notice)}</p>` : ''}
+    ? `<div class="opts" role="${checkboxQuestion(question) ? 'group' : 'radiogroup'}" ${labelled}>${questionOptions(question, 'answer')}</div>`
+    : `<input class="question-input" type="${type}" name="answer" ${labelled} value="${esc(showValue(suggestedValues(question)))}" placeholder="Ta réponse" autocomplete="off"${question.required ? ' required' : ''}>${hasSuggestion && question.answer == null ? aiIcon : ''}`
+  return `<form class="qcard" data-question="${id}">
+    ${heading}
     ${question.suggestedQuestion ? `<p class="help">${esc(question.suggestedQuestion)}</p>` : ''}
     <div class="answer">${control}</div>
+    ${error}
     ${hasSuggestion && question.suggestionInvented ? '<p class="help">Proposition de l’IA à vérifier.</p>' : ''}
     ${hasSuggestion && question.suggestionSources?.length ? `<p class="help">Champs utilisés · ${esc(question.suggestionSources.join(', '))}</p>` : ''}
     <div class="qfoot">
@@ -417,35 +414,70 @@ function questionCard(question, index) {
 }
 
 function answeredRows() {
-  return answered.map(({ question, answer }) => {
+  return questions.filter(question => question.status === 'done').map(question => {
+    const { answer } = question
     const title = questionTitle(question)
     const value = question.type === 'file' && answer ? basename(answer) : showValue(answer)
-    return `<div class="done-row"><span class="ok">${icon('ok')}</span><span title="${esc(title)}">${esc(title)}</span><b title="${esc(value || 'Laissé vide')}">${esc(value || 'Laissé vide')}</b></div>`
+    const edit = active()?.status === 'question' ? button('question.edit', 'Modifier', 'quiet', question.id) : ''
+    return `<div class="done-row"><span class="ok">${icon('ok')}</span><span title="${esc(title)}">${esc(title)}</span><b title="${esc(value || 'Laissé vide')}">${esc(value || 'Laissé vide')}</b>${edit}</div>`
   }).join('')
 }
 
-function openPdfDialog() {
-  const question = questions.find(question => question.type === 'file')
-  if (!question || $('#pdf-dialog').open) return
+function renderQuestions() {
+  const list = $('#questions')
+  const pending = questions.filter(question => question.status !== 'done')
+  const cards = new Map([...list.children].map(card => [card.dataset.question, card]))
+  for (const [id, card] of cards) if (!pending.some(question => question.id === id)) card.remove()
+  let next = list.firstElementChild
+  for (const question of pending) {
+    let card = cards.get(question.id)
+    if (!card) {
+      const template = document.createElement('template')
+      template.innerHTML = questionCard(question)
+      card = template.content.firstElementChild
+    }
+    if (card !== next) list.insertBefore(card, next)
+    next = card.nextElementSibling
+    const error = card.querySelector('.question-error')
+    error.textContent = question.error || ''
+    error.hidden = !question.error
+    card.querySelector('button').disabled = question.status === 'applying'
+  }
+  update('#answered', answeredRows())
+}
+
+function openPdfDialog(question) {
+  if (!question || question.status !== 'open' || $('#pdf-dialog').open) return
+  pdfQuestionId = question.id
   update('#pdf-question', `<small>Question du formulaire</small>${esc(questionTitle(question))}
     ${question.description ? `<small>${esc(question.description)}</small>` : ''}`)
   $('#pdf-opts').innerHTML = questionOptions(question, 'pdf', true) || '<p class="empty">Aucun PDF disponible dans tes documents.</p>'
-  $('#pdf-error').hidden = true
-  $('#pdf-ok').disabled = !question.options?.length
   $('#pdf-dialog').showModal()
+  renderPdfDialog()
 }
 
-async function answerQuestion(question, answer, saveAnswer = false, remember = false) {
-  if (!question || answerPending) return
-  const jobId = activeJobId
-  answerPending = true
+function renderPdfDialog() {
+  if (!$('#pdf-dialog').open) return
+  const question = questions.find(question => question.id === pdfQuestionId)
+  if (!question || question.status === 'done' || view !== 'home') return $('#pdf-dialog').close()
+  $('#pdf-error').textContent = question.error || ''
+  $('#pdf-error').hidden = !question.error
+  $('#pdf-ok').disabled = question.status === 'applying' || !question.options?.length
+  $('[data-action=skip-pdf]').disabled = question.status === 'applying'
+}
+
+async function answerQuestion(id, answer, saveAnswer = false, remember = false) {
+  const question = questions.find(question => question.id === id)
+  if (question?.status !== 'open') return
   try {
-    if (await dispatch({ type: 'question.answer', answer, saveAnswer, remember }) && jobId === activeJobId) {
-      answered.push({ question, answer })
-      update('#answered', answeredRows())
+    await sendAction({ type: 'question.answer', id, answer, saveAnswer, remember })
+  } catch (error) {
+    if (question.type === 'file' && $('#pdf-dialog').open && pdfQuestionId === id) {
+      $('#pdf-error').textContent = error.message
+      $('#pdf-error').hidden = false
+    } else {
+      notice(error.message || 'Une erreur est survenue.', 'error')
     }
-  } finally {
-    answerPending = false
   }
 }
 
@@ -707,6 +739,7 @@ function navigate(nextView, nextSection = section) {
   view = nextView
   section = nextSection
   render()
+  if (view === 'home') openPdfDialog(questions.find(question => question.type === 'file' && question.status === 'open'))
 }
 
 function render() {
@@ -722,7 +755,8 @@ function render() {
   const schedule = state.schedule
   const otherForm = job && schedule?.status !== 'open' ? `<div class="other-form">${currentForm()}</div>` : ''
   const scheduleAction = $('#current-form').contains(document.activeElement) ? document.activeElement?.dataset.action : null
-  update('#current-form', scheduleCard(schedule) + otherForm)
+  // Un formulaire en cours (et ses questions) passe avant la carte de programmation.
+  update('#current-form', otherForm + scheduleCard(schedule))
   if (scheduleAction === 'schedule.reloadNow' || scheduleAction === 'schedule.cancel') {
     $(`#current-form [data-action="${scheduleAction}"]`)?.focus({ preventScroll: true })
   }
@@ -733,7 +767,8 @@ function render() {
     clearInterval(countdownTimer)
     countdownTimer = null
   }
-  update('#answered', answeredRows())
+  renderQuestions()
+  renderPdfDialog()
   update('#form-actions', job && job.status !== 'ready' ? jobActions(job, true) : '')
   $('#monitor').hidden = !state.whatsappEnabled
   update('#monitor', state.whatsappEnabled ? monitor() : '')
@@ -753,25 +788,16 @@ function receiveState(next) {
   const differentJob = active()?.id !== activeJobId
   if (differentJob) {
     activeJobId = active()?.id
-    answered = []
     if ($('#filled-answers')) $('#filled-answers').open = false
   }
-  questions = state.question ? [state.question] : []
-  const key = questions.length ? JSON.stringify([activeJobId, questions]) : ''
-  const changedQuestion = key !== questionKey
-  if (changedQuestion || differentJob) {
-    questionKey = key
-    $('#pdf-dialog').close()
-    rendered.delete($('#questions'))
-    update('#questions', questions.map(questionCard).join(''))
-    if (questions.length) {
-      view = 'home'
-      $('#main').scrollTop = 0
-    }
-  }
-
+  const before = questions
+  questions = state.questions ?? []
+  const previousPdf = $('#pdf-dialog').open && pdfQuestionId
   render()
-  if (changedQuestion && questions.some(question => question.type === 'file')) openPdfDialog()
+  if (view === 'home' && !$('#pdf-dialog').open) {
+    openPdfDialog(questions.find(question => question.type === 'file' && question.status === 'open' &&
+      (previousPdf || !before.some(previous => previous.id === question.id && previous.status !== 'done'))))
+  }
 }
 
 document.addEventListener('input', ({ target }) => {
@@ -837,18 +863,12 @@ document.addEventListener('submit', async event => {
   event.preventDefault()
   const form = event.target
   if (form.dataset.question !== undefined) {
-    const index = Number(form.dataset.question)
-    const question = questions[index]
+    const question = questions.find(question => question.id === form.dataset.question)
     if (!question) return
     const data = new FormData(form)
-    const values = data.getAll(`answer-${index}`)
-    if (checkboxQuestion(question) && question.required && !values.length) {
-      notice('Choisis au moins une réponse.', 'error')
-      form.querySelector('.opt input')?.focus()
-      return
-    }
-    const answer = checkboxQuestion(question) && values.length ? values : values[0] ?? ''
-    await answerQuestion(question, answer, data.has('saveAnswer'), data.has('remember'))
+    const values = data.getAll('answer')
+    const answer = checkboxQuestion(question) ? values : values[0] ?? ''
+    await answerQuestion(question.id, answer, data.has('saveAnswer'), data.has('remember'))
     return
   }
   switch (form.id) {
@@ -872,7 +892,7 @@ document.addEventListener('submit', async event => {
     }
     case 'pdf-form': {
       const path = new FormData(form).get('pdf')
-      if (path) await answerQuestion(questions.find(question => question.type === 'file'), path)
+      if (path) await answerQuestion(pdfQuestionId, path)
       break
     }
     case 'profile-form':
@@ -929,10 +949,13 @@ document.addEventListener('click', async event => {
       confirmFaculty($(`#profile-${facultyStep}`).value.trim())
       break
     case 'choose-question-pdf':
-      openPdfDialog()
+      openPdfDialog(questions.find(question => question.id === jobId))
       break
     case 'skip-pdf':
-      await answerQuestion(questions.find(question => question.type === 'file'), null)
+      await answerQuestion(pdfQuestionId, null)
+      break
+    case 'close-pdf':
+      $('#pdf-dialog').close()
       break
     case 'copy-code':
       await run(() => bridge.copyText(state.whatsapp.pairingCode), 'Code copié.')

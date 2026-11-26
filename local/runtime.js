@@ -4,7 +4,7 @@ import { basename, join } from 'node:path'
 import puppeteer from 'puppeteer'
 import { createRuntimeStore } from './runtime-store.js'
 import { chatSummary, cleanPhone, createWhatsAppSession, isChatId } from './runtime-whatsapp.js'
-import { formOpenState, prepareLocalForm, isFormSubmitted } from './forms.js'
+import { formOpenState, prepareLocalForm, isFormSubmitted, LocalFormAnswerError } from './forms.js'
 import { suggestFormAnswers } from './form-ai.js'
 import { assertPdf, documentSlots, normalizeLabel, savePdf } from './documents.js'
 import { committees, englishLevels, faculties, programs } from './exchange-options.js'
@@ -58,7 +58,7 @@ const initial = () => ({
   checkpoints: {},
   whatsapp: { status: 'idle', pairingCode: '', chats: [] },
   browser: { mode: 'dedicated', status: 'idle' },
-  question: null,
+  questions: [],
   notice: '',
   ai: { mode: 'off', provider: 'deepseek' },
   aiRemembered: {},
@@ -107,7 +107,7 @@ export function createLocalRuntime({
   const documentFile = slot => join(documentsDir, slot + '.pdf')
   let documentWrites = Promise.resolve()
   let state = initial()
-  let session, browser, browserOpening, page, currentRun, answerQuestion, preparing = false, pendingResume = false, stopped = false, closed = false, reconnectTimer, reconnectAttempt = 0
+  let session, browser, browserOpening, page, currentRun, questionBatch, preparing = false, pendingResume = false, stopped = false, closed = false, reconnectTimer, reconnectAttempt = 0
   let sessionGeneration = 0
   let sessionLaunch
   let aiKeyPresent = false
@@ -446,6 +446,7 @@ export function createLocalRuntime({
       run.abort.signal.addEventListener('abort', () => reject(run.abort.signal.reason), { once: true })
     })
     const withAbort = promise => Promise.race([promise, aborted])
+    const tabClosed = () => rejectQuestions(Error('L’onglet du formulaire a été fermé dans Chrome.'))
     state.activeJob.status = 'preparing'
     try {
       await withAbort(save())
@@ -461,6 +462,7 @@ export function createLocalRuntime({
         if (page === run.page) page = null
         return
       }
+      run.page.once?.('close', tabClosed)
       const profile = { ...state.profile, destinations: state.destinations }
       const aiSettings = { ...state.ai }
       const revision = aiRevision
@@ -478,13 +480,21 @@ export function createLocalRuntime({
       } } : { mode: 'off', remembered }
       const result = await withAbort(prepareForm(run.page, job, profile, {
         ai,
-        ask: question => new Promise((resolve, reject) => {
-          if (run.abort.signal.aborted || state.activeJob?.id !== run.id) return reject(run.abort.signal.reason)
-          state.question = question
+        ask: (questions, apply, section) => {
+          run.abort.signal.throwIfAborted()
+          if (run.section !== section) state.questions = []
+          run.section = section
+          const batch = { apply }
+          batch.promise = new Promise((resolve, reject) => Object.assign(batch, { resolve, reject }))
+          questionBatch = batch
+          state.questions.push(...questions.map(question => ({ ...question, id: randomUUID(), status: 'open', answer: null, error: '' })))
           state.activeJob.status = 'question'
-          answerQuestion = { resolve, reject }
-          background(save())
-        }),
+          publish()
+          return batch.promise
+        },
+        onNextSection: () => {
+          if (!run.abort.signal.aborted) { state.questions = []; publish() }
+        },
         pdfDirectory: documentsDir,
         documents: state.documents,
         signal: run.abort.signal,
@@ -501,7 +511,6 @@ export function createLocalRuntime({
       }))
       if (run.abort.signal.aborted || state.activeJob?.id !== run.id) return
       state.activeJob = { ...state.activeJob, status: 'ready', title: result.title, answers: result.answers, invented: result.invented ?? [], empty: result.empty ?? [], notice: result.notice ?? '' }
-      state.question = null
       await save()
     } catch (error) {
       if (run.abort.signal.aborted || state.activeJob?.id !== run.id) return
@@ -517,9 +526,10 @@ export function createLocalRuntime({
       }
       state.activeJob.status = 'paused'
       state.activeJob.error = error.message || String(error)
-      state.question = null
+      rejectQuestions(error)
       await save()
     } finally {
+      run.page?.off?.('close', tabClosed)
       preparing = false
       if (currentRun === run) currentRun = null
       if (pendingResume && state.activeJob?.status === 'paused' && !stopped) {
@@ -538,6 +548,7 @@ export function createLocalRuntime({
     page = null
     state.parked.push(job)
     state.activeJob = null
+    state.questions = []
   }
 
   // Remet au premier plan un formulaire rangé (même onglet) pour agir dessus.
@@ -570,10 +581,9 @@ export function createLocalRuntime({
 
   function detachActive() {
     pendingResume = false
-    currentRun?.abort.abort(Error('Préparation annulée.'))
-    answerQuestion?.reject(Error('Préparation annulée.'))
-    answerQuestion = null
-    state.question = null
+    const error = Error('Préparation annulée.')
+    currentRun?.abort.abort(error)
+    rejectQuestions(error)
     state.activeJob = null
     const tab = page
     page = null
@@ -598,6 +608,73 @@ export function createLocalRuntime({
     clearTimeout(reconnectTimer)
     reconnectTimer = null
     reconnectAttempt = 0
+  }
+
+  function rejectQuestions(error) {
+    questionBatch?.reject(error)
+    questionBatch = null
+    state.questions = []
+  }
+
+  function pendingQuestion(id) {
+    const question = typeof id === 'string' && state.questions.find(question => question.id === id)
+    if (!questionBatch || !question || question.status === 'applying') throw Error('Aucune question en attente ou réponse invalide.')
+    return question
+  }
+
+  async function applyQuestion(action) {
+    const question = pendingQuestion(action.id)
+    const { answer } = action
+    if (answer !== null && typeof answer !== 'string' && !(Array.isArray(answer) && answer.every(value => typeof value === 'string'))) {
+      throw Error('Aucune question en attente ou réponse invalide.')
+    }
+    if (question.type === 'file' && answer !== null && (!question.options.some(option => option.value === answer) ||
+      !documentSlots.some(({ id }) => state.documents[id]?.file === answer))) throw Error('Choisis un PDF disponible.')
+
+    const saveAnswer = action.saveAnswer === true && typeof answer === 'string' && answer.trim() &&
+      typeof question.label === 'string' && question.type !== 'file' && !question.checkbox
+    const fieldForQuestion = () => state.profile.fields.find(field => field.labels.some(label => normalizeLabel(label) === normalizeLabel(question.label)))
+    if (saveAnswer) {
+      const field = fieldForQuestion()
+      if (!String(field?.value ?? '').trim()) validateProfileChoice({ labels: field?.labels ?? [question.label], value: answer })
+    }
+    const batch = questionBatch
+    question.status = 'applying'
+    question.error = ''
+    publish()
+    let result
+    try {
+      result = await Promise.race([batch.apply(question, answer), batch.promise])
+    } catch (error) {
+      if (questionBatch !== batch) throw error
+      if (!(error instanceof LocalFormAnswerError)) {
+        rejectQuestions(error)
+        throw error
+      }
+      question.status = 'open'
+      question.error = error.message
+      return
+    }
+    if (questionBatch !== batch) throw Error('Le formulaire a changé pendant la préparation.')
+    if (result.applied) {
+      const suggestion = question.rememberSuggestion
+      if (action.remember === true && suggestion && answer === suggestion.value) {
+        const { key, fieldLabel } = suggestion
+        if (typeof key === 'string' && typeof fieldLabel === 'string' && state.profile.fields.some(field => field.labels.some(label => normalizeLabel(label) === normalizeLabel(fieldLabel)))) state.aiRemembered[key] = fieldLabel
+      }
+      if (saveAnswer) {
+        const field = fieldForQuestion()
+        if (!field) state.profile.fields.push({ labels: [question.label], value: answer })
+        else if (!String(field.value ?? '').trim()) field.value = answer
+      }
+    }
+    question.answer = result.answer
+    question.status = 'done'
+    if (state.questions.every(question => question.status === 'done')) {
+      questionBatch = null
+      state.activeJob.status = 'preparing'
+      batch.resolve()
+    }
   }
 
   async function dispatch(action) {
@@ -725,28 +802,10 @@ export function createLocalRuntime({
         stopMonitoring()
         break
       case 'question.answer':
-        if (!answerQuestion || (action.answer !== null && typeof action.answer !== 'string' && !(Array.isArray(action.answer) && action.answer.every(value => typeof value === 'string')))) throw Error('Aucune question en attente ou réponse invalide.')
-        if (state.question?.type === 'file' && action.answer !== null &&
-          (!state.question.options.some(option => option.value === action.answer) ||
-            !documentSlots.some(({ id }) => state.documents[id]?.file === action.answer))) throw Error('Choisis un PDF disponible.')
-        if (action.remember === true && state.question?.rememberSuggestion && action.answer === state.question.rememberSuggestion.value) {
-          const { key, fieldLabel } = state.question.rememberSuggestion
-          if (typeof key === 'string' && typeof fieldLabel === 'string' && state.profile.fields.some(field => field.labels.some(label => normalizeLabel(label) === normalizeLabel(fieldLabel)))) state.aiRemembered[key] = fieldLabel
-        }
-        if (action.saveAnswer === true && typeof action.answer === 'string' && action.answer.trim() && typeof state.question?.label === 'string' && state.question.type !== 'file' && !state.question.checkbox) {
-          const wanted = normalizeLabel(state.question.label)
-          const field = state.profile.fields.find(item => item.labels.some(label => normalizeLabel(label) === wanted))
-          if (!field || !String(field.value ?? '').trim()) {
-            const labels = field?.labels ?? [state.question.label]
-            validateProfileChoice({ labels, value: action.answer })
-            if (field) field.value = action.answer
-            else state.profile.fields.push({ labels, value: action.answer })
-          }
-        }
-        answerQuestion.resolve(action.answer)
-        answerQuestion = null
-        state.question = null
-        state.activeJob.status = 'preparing'
+        await applyQuestion(action)
+        break
+      case 'question.edit':
+        pendingQuestion(action.id).status = 'open'
         break
       case 'question.cancel':
       case 'form.cancel':
@@ -876,7 +935,10 @@ export function createLocalRuntime({
     stopped = false
     closed = false
     const saved = await store.read()
-    if (saved) state = { ...initial(), ...saved, whatsapp: { ...initial().whatsapp, ...saved.whatsapp, status: 'idle', pairingCode: '', chats: [] }, browser: { mode: 'dedicated', status: 'idle' }, question: null }
+    if (saved) {
+      state = { ...initial(), ...saved, whatsapp: { ...initial().whatsapp, ...saved.whatsapp, status: 'idle', pairingCode: '', chats: [] }, browser: { mode: 'dedicated', status: 'idle' }, questions: [] }
+      delete state.question
+    }
     state.documents = initial().documents
     for (const { id } of documentSlots) {
       const name = saved?.documents?.[id]?.name
@@ -918,9 +980,9 @@ export function createLocalRuntime({
     reconnectTimer = null
     const scheduleTab = takeSchedulePage()
     ++sessionGeneration
-    currentRun?.abort.abort(Error('Application fermée.'))
-    answerQuestion?.reject(Error('Application fermée.'))
-    answerQuestion = null
+    const error = Error('Application fermée.')
+    currentRun?.abort.abort(error)
+    rejectQuestions(error)
     for (const job of [state.activeJob, ...state.parked]) if (job && !['ready', 'uncertain'].includes(job.status)) job.status = 'paused'
     await scheduleTab?.close().catch(() => {})
     await documentWrites

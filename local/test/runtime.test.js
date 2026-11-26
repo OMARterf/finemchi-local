@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, readFile, rm, truncate, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createLocalRuntime, formLinks } from '../runtime.js'
+import { LocalFormAnswerError } from '../forms.js'
 import { cleanPhone } from '../runtime-whatsapp.js'
 import { matchRankedDestination } from '../ranked-destinations.js'
 
@@ -20,6 +21,8 @@ async function waitFor(predicate) {
   }
   assert.fail('État attendu non atteint')
 }
+
+const acknowledge = async (_question, answer) => ({ answer, applied: true })
 
 function mockDependencies(prepareForm, checkSubmitted = async () => false) {
   const sessions = []
@@ -146,7 +149,7 @@ test('programmation : valide le lien et l’heure, remplace les formulaires et g
   const fixture = await scheduleFixture(t, {
     saved: { doneKeys: [sent], cancelled: [cancelled] },
     prepareForm: async (_tab, job, _profile, { ask }) => {
-      if (job.url !== formUrl) await ask({ label: 'Nom', type: 'text' })
+      if (job.url !== formUrl) await ask([{ label: 'Nom', type: 'text' }], acknowledge)
       return { title: 'Formulaire', answers: [] }
     }
   })
@@ -171,7 +174,7 @@ test('programmation : valide le lien et l’heure, remplace les formulaires et g
   const state = await set('  ' + formUrl + '  ', at)
   assert.deepEqual(state.schedule, { url: formUrl, at, status: 'waiting', reloads: 0, openedAt: null, error: null })
   assert.equal(state.activeJob, null)
-  assert.equal(state.question, null)
+  assert.deepEqual(state.questions, [])
   assert.deepEqual([state.queue, state.parked, state.cancelled], [[], [], []])
   assert.equal(deps.pages.length, 2)
   assert.ok(deps.pages.every(tab => tab.closed))
@@ -496,7 +499,7 @@ test('les clés IA restent hors de l’état et une correspondance ne se mémori
   try {
     const deps = mockDependencies(async (_page, _job, _profile, { ask, ai }) => {
       seen.push(ai)
-      await ask({ type: 'text', label: 'Question', suggestedAnswer: 'Alice', rememberSuggestion: { key: 'form:question', fieldLabel: 'Nom', value: 'Alice' } })
+      await ask([{ type: 'text', label: 'Question', suggestedAnswer: 'Alice', rememberSuggestion: { key: 'form:question', fieldLabel: 'Nom', value: 'Alice' } }], acknowledge)
       return { title: 'Essai', answers: [] }
     })
     const runtime = createLocalRuntime({ dataDir, ...deps, secrets })
@@ -510,14 +513,14 @@ test('les clés IA restent hors de l’état et une correspondance ne se mémori
     await runtime.dispatch({ type: 'chat.select', chatId: groupId })
     await runtime.dispatch({ type: 'monitor.start' })
     deps.sessions[0].emit('message_create', message(groupId, 'https://docs.google.com/forms/d/e/FORM1/viewform', 'first'))
-    await waitFor(() => runtime.getState().question)
-    await runtime.dispatch({ type: 'question.answer', answer: 'Autre', remember: true })
+    await waitFor(() => runtime.getState().questions[0])
+    await runtime.dispatch({ type: 'question.answer', id: runtime.getState().questions[0].id, answer: 'Autre', remember: true })
     await waitFor(() => runtime.getState().activeJob?.status === 'ready')
     assert.deepEqual(runtime.getState().aiRemembered, {})
     await runtime.dispatch({ type: 'form.cancel' })
     deps.sessions[0].emit('message_create', message(groupId, 'https://docs.google.com/forms/d/e/FORM2/viewform', 'second'))
-    await waitFor(() => runtime.getState().question)
-    await runtime.dispatch({ type: 'question.answer', answer: 'Alice', remember: true })
+    await waitFor(() => runtime.getState().questions[0])
+    await runtime.dispatch({ type: 'question.answer', id: runtime.getState().questions[0].id, answer: 'Alice', remember: true })
     assert.equal(runtime.getState().aiRemembered['form:question'], 'Nom')
     assert.equal(seen[0].mode, 'assisted')
     await runtime.stop()
@@ -537,8 +540,8 @@ test('statut IA stocké, associations transmises sans clé, réponse retenue san
   try {
     const deps = mockDependencies(async (_page, _job, _profile, { ask, ai }) => {
       seen.push(ai)
-      if (n++ === 0) { await ai.suggest?.({}); await ask({ type: 'text', label: 'Ville' }) }
-      else await ask({ type: 'text', label: 'ville' })
+      if (n++ === 0) { await ai.suggest?.({}); await ask([{ type: 'text', label: 'Ville' }], acknowledge) }
+      else await ask([{ type: 'text', label: 'ville' }], acknowledge)
       return { title: 'Essai', answers: [], invented: ['Pays'], empty: ['Âge'], notice: 'Bouton inconnu' }
     })
     const secrets = { get: async () => 'k', set: async () => {}, clear: async () => {} }
@@ -550,24 +553,24 @@ test('statut IA stocké, associations transmises sans clé, réponse retenue san
     await runtime.dispatch({ type: 'chat.select', chatId: groupId })
     await runtime.dispatch({ type: 'monitor.start' })
     deps.sessions[0].emit('message_create', message(groupId, 'https://docs.google.com/forms/d/e/FORM1/viewform', 'a'))
-    await waitFor(() => runtime.getState().question)
+    await waitFor(() => runtime.getState().questions[0])
     assert.equal(runtime.getState().aiStatus, 'http 401')
-    await runtime.dispatch({ type: 'question.answer', answer: 'Tunis', saveAnswer: true })
+    await runtime.dispatch({ type: 'question.answer', id: runtime.getState().questions[0].id, answer: 'Tunis', saveAnswer: true })
     await waitFor(() => runtime.getState().activeJob?.status === 'ready')
     const job = runtime.getState().activeJob
     assert.deepEqual([job.invented, job.empty, job.notice], [['Pays'], ['Âge'], 'Bouton inconnu'])
     assert.deepEqual(runtime.getState().profile.fields, [{ labels: ['Ville'], value: 'Tunis' }])
     await runtime.dispatch({ type: 'form.cancel' })
     deps.sessions[0].emit('message_create', message(groupId, 'https://docs.google.com/forms/d/e/FORM2/viewform', 'b'))
-    await waitFor(() => runtime.getState().question)
-    await runtime.dispatch({ type: 'question.answer', answer: 'Sfax', saveAnswer: true })
+    await waitFor(() => runtime.getState().questions[0])
+    await runtime.dispatch({ type: 'question.answer', id: runtime.getState().questions[0].id, answer: 'Sfax', saveAnswer: true })
     await waitFor(() => runtime.getState().activeJob?.status === 'ready')
     assert.deepEqual(runtime.getState().profile.fields, [{ labels: ['Ville'], value: 'Tunis' }])
     await runtime.dispatch({ type: 'form.cancel' })
     await runtime.dispatch({ type: 'ai.save', mode: 'off', provider: 'deepseek', key: '' })
     n = 1
     deps.sessions[0].emit('message_create', message(groupId, 'https://docs.google.com/forms/d/e/FORM3/viewform', 'c'))
-    await waitFor(() => runtime.getState().question)
+    await waitFor(() => runtime.getState().questions[0])
     assert.equal(seen.at(-1).mode, 'off')
     assert.deepEqual(seen.at(-1).remembered, {})
     await runtime.stop()
@@ -632,11 +635,101 @@ test('remplace le groupe écouté, persiste les alias et évite les doublons apr
   }
 })
 
+test('un lot a des identifiants stables et ne retient que la réponse de la carte validée', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'finemchi-lot-'))
+  const labels = ['Première question', 'Deuxième question', 'Troisième question']
+  const deps = mockDependencies(async (_page, _job, _profile, { ask }) => {
+    await ask(labels.map(label => ({ label, type: 'text', suggestedAnswer: 'Alice',
+      rememberSuggestion: { key: label, fieldLabel: 'Nom', value: 'Alice' }
+    })), async (question, answer) => {
+      if (answer === 'Invalide') throw new LocalFormAnswerError('Google Forms a refusé la réponse.')
+      return acknowledge(question, answer)
+    })
+    return { title: 'Essai', answers: [] }
+  })
+  const runtime = createLocalRuntime({ dataDir, ...deps })
+  t.after(async () => {
+    await runtime.stop()
+    await rm(dataDir, { recursive: true, force: true })
+  })
+  await runtime.start()
+  await runtime.dispatch({ type: 'profile.save', profile: { fields: [{ labels: ['Nom'], value: 'Alice' }] } })
+  await connectWhatsApp(runtime)
+  await runtime.dispatch({ type: 'chat.select', chatId: groupId })
+  await runtime.dispatch({ type: 'monitor.start' })
+  deps.sessions[0].emit('message_create', message(groupId, formUrl))
+  await waitFor(() => runtime.getState().questions.length === 3)
+  const ids = runtime.getState().questions.map(question => question.id)
+  assert.equal(ids.every(id => typeof id === 'string' && id.length > 0), true)
+  assert.equal(new Set(ids).size, 3)
+  await assert.rejects(runtime.dispatch({ type: 'question.answer', answer: 'Alice' }), /Aucune question/)
+  await assert.rejects(runtime.dispatch({ type: 'question.answer', id: 'inconnue', answer: 'Alice' }), /Aucune question/)
+
+  const answer = (id, answer, flags = {}) => runtime.dispatch({ type: 'question.answer', id, answer, ...flags })
+  await answer(ids[1], 'Invalide', { saveAnswer: true, remember: true })
+  assert.deepEqual(runtime.getState().questions.map(question => question.error), ['', 'Google Forms a refusé la réponse.', ''])
+  assert.deepEqual(runtime.getState().questions.map(question => question.status), ['open', 'open', 'open'])
+  assert.equal(runtime.getState().profile.fields.length, 1)
+  await answer(ids[1], 'Alice', { saveAnswer: true, remember: true })
+  assert.deepEqual(runtime.getState().aiRemembered, { [labels[1]]: 'Nom' })
+  assert.deepEqual(runtime.getState().profile.fields, [
+    { labels: ['Nom'], value: 'Alice' },
+    { labels: [labels[1]], value: 'Alice' }
+  ])
+  assert.equal(runtime.getState().activeJob.status, 'question')
+  assert.deepEqual(runtime.getState().questions.map(question => question.id), ids)
+  assert.deepEqual(runtime.getState().questions.map(question => question.status), ['open', 'done', 'open'])
+  await runtime.dispatch({ type: 'question.edit', id: ids[1] })
+  await Promise.all([answer(ids[0], 'Première'), answer(ids[2], 'Troisième')])
+  assert.equal(runtime.getState().activeJob.status, 'question')
+  assert.equal(runtime.getState().questions[1].answer, 'Alice')
+  await answer(ids[1], 'Modifiée')
+  await waitFor(() => runtime.getState().activeJob.status === 'ready')
+  assert.deepEqual(runtime.getState().questions.map(question => question.answer), ['Première', 'Modifiée', 'Troisième'])
+})
+
+for (const close of [false, true]) {
+  test(close ? 'stop rejette toutes les réponses du lot en attente' : 'annuler rejette toutes les réponses du lot en attente', async t => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'finemchi-annulation-lot-'))
+    let rejection
+    const deps = mockDependencies(async (_page, _job, _profile, { ask }) => {
+      try {
+        await ask(['A', 'B', 'C'].map(label => ({ label, type: 'text' })), () => new Promise(() => {}))
+      } catch (error) {
+        rejection = error
+        throw error
+      }
+    })
+    const runtime = createLocalRuntime({ dataDir, ...deps })
+    t.after(async () => {
+      if (!close || !rejection) await runtime.stop()
+      await rm(dataDir, { recursive: true, force: true })
+    })
+    await runtime.start()
+    await connectWhatsApp(runtime)
+    await runtime.dispatch({ type: 'chat.select', chatId: groupId })
+    await runtime.dispatch({ type: 'monitor.start' })
+    deps.sessions[0].emit('message_create', message(groupId, formUrl))
+    await waitFor(() => runtime.getState().questions.length === 3)
+    const [first, second, third] = runtime.getState().questions
+    const messageText = close ? /Application fermée/ : /Préparation annulée/
+    const rejected = [first, second].map(({ id }) =>
+      assert.rejects(runtime.dispatch({ type: 'question.answer', id, answer: 'Réponse' }), messageText))
+    assert.deepEqual(runtime.getState().questions.map(question => question.status), ['applying', 'applying', 'open'])
+    if (close) await runtime.stop()
+    else await runtime.dispatch({ type: 'question.cancel' })
+    await Promise.all(rejected)
+    assert.match(rejection?.message, messageText)
+    assert.deepEqual(runtime.getState().questions, [])
+    await assert.rejects(runtime.dispatch({ type: 'question.answer', id: third.id, answer: 'Réponse' }), /Aucune question/)
+  })
+}
+
 test('annuler une question libère le formulaire suivant', async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'finemchi-runtime-'))
   try {
     const deps = mockDependencies(async (_page, job, _profile, { ask }) => {
-      if (job.url.includes('FORM1')) await ask({ type: 'text', label: 'Nom ?', required: true, options: [], selected: [] })
+      if (job.url.includes('FORM1')) await ask([{ type: 'text', label: 'Nom ?', required: true, options: [], selected: [] }], acknowledge)
       return { title: job.url, answers: [] }
     })
     const runtime = createLocalRuntime({ dataDir, ...deps })
@@ -645,7 +738,7 @@ test('annuler une question libère le formulaire suivant', async () => {
     await runtime.dispatch({ type: 'chat.select', chatId: groupId })
     await runtime.dispatch({ type: 'monitor.start' })
     deps.sessions[0].emit('message_create', message(groupId, 'https://docs.google.com/forms/d/e/FORM1/viewform', 'first'))
-    await waitFor(() => runtime.getState().question?.label === 'Nom ?')
+    await waitFor(() => runtime.getState().questions[0]?.label === 'Nom ?')
     deps.sessions[0].emit('message_create', message(groupId, 'https://docs.google.com/forms/d/e/FORM2/viewform', 'second'))
     await waitFor(() => runtime.getState().queue.length === 1)
     await runtime.dispatch({ type: 'question.cancel' })

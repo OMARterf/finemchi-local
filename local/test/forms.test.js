@@ -10,6 +10,9 @@ import { matchRankedDestination } from '../ranked-destinations.js'
 
 const url = 'https://docs.google.com/forms/d/e/local-test/viewform'
 const item = (label, content) => `<div role="listitem"><div role="heading">${label} *</div>${content}</div>`
+const answerEach = getAnswer => async (questions, apply) => {
+  for (const question of questions) await apply(question, await getAnswer(question))
+}
 
 test('Chrome distingue le formulaire ouvert, les fermetures Google et les autres pages', async t => {
   const browser = await puppeteer.launch({ channel: 'chrome', headless: true, args: ['--disable-background-networking'] })
@@ -104,7 +107,7 @@ test('Chrome prépare plusieurs sections avec choix et PDF sans jamais envoyer',
     formTitle:'Stage local', fields:[{ labels:['Nom'], value:'Exemple' }, { labels:['Téléphone'], value:'0600000000' }],
     destinations:['Italie', 'France']
   }, { pdfDirectory:folder, documents:{ charte:{ name:'Charte signée.pdf', file:pdf } },
-    ask:async question => { asked.push(question.label); return 'Soir' } })
+    ask:answerEach(question => { asked.push(question.label); return 'Soir' }) })
   assert.equal(result.status, 'ready')
   assert.deepEqual(asked, ['Créneau'])
   assert.equal(await page.$eval('[data-value="Italie"]', element => element.getAttribute('aria-checked')), 'true')
@@ -186,7 +189,7 @@ test('Chrome suit tous les rangs et deux sections homonymes, puis attend Envoyer
   const result = await prepareLocalForm(page, { url }, {
     destinations:['République tchèque', 'Italy*: 1 (juillet)', 'Égypte'],
     fields:[{ labels:['Type de programme'], value:'SCORE et SCOPE' }, { labels:['Nom'], value:'Essai' }]
-  }, { ask:async question => { asked.push(question.label); return 'Egypt : 1 GAP' } })
+  }, { ask:answerEach(question => { asked.push(question.label); return 'Egypt : 1 GAP' }) })
   assert.equal(result.status, 'ready')
   assert.deepEqual(asked, ['Quel est votre pays de 3ème choix ?'])
   assert.deepEqual(result.answers.map(answer => answer.value), ['Czech Republic : 2', 'Italy*: 1 (juillet)', 'Egypt : 1 GAP', 'Aucun', 'N/A', 'SCORE et SCOPE', 'SCORE et SCOPE', 'Essai'])
@@ -205,7 +208,7 @@ test('choix identiques : demande de sélectionner directement dans Chrome', asyn
     if (request.url() === url) return request.respond({ contentType:'text/html; charset=utf-8', body:`<html><h1>Test</h1><form action="./formResponse">${item('Année d’études', '<div role="radio" data-value="1ère année Médecine Générale">1ère année Médecine Générale</div><div role="radio" data-value="1ère année Médecine Générale">1ère année Médecine Générale</div>')}<button type="submit">Envoyer</button></form></html>` })
     return request.abort()
   })
-  await assert.rejects(prepareLocalForm(page, { url }, { fields:[{ labels:['Année d’études'], value:'1ère année Médecine Générale' }] }, { ask:async () => '1ère année Médecine Générale' }), /Plusieurs choix identiques.*Chrome/)
+  await assert.rejects(prepareLocalForm(page, { url }, { fields:[{ labels:['Année d’études'], value:'1ère année Médecine Générale' }] }, { ask:answerEach(() => '1ère année Médecine Générale') }), /Plusieurs choix identiques.*Chrome/)
   assert.equal(posts, 0)
 })
 
@@ -245,7 +248,7 @@ test('années et statut : équivalence unique, question ambiguë demandée et an
 
   body = form(item('Année d’études', choice('3e année') + choice('3ème année')))
   const asked = []
-  await prepareLocalForm(page, { url }, { fields }, { ask:async question => { asked.push(question.label); return '3ème année' } })
+  await prepareLocalForm(page, { url }, { fields }, { ask:answerEach(question => { asked.push(question.label); return '3ème année' }) })
   assert.deepEqual(asked, ['Année d’études'])
 
   body = form(item('Année universitaire', '<input>'))
@@ -357,7 +360,7 @@ test('IA locale : regroupe les questions, protège les données et ne soumet jam
     assert.equal(JSON.stringify(payload).includes('Secret personnel'), false)
     assert.equal(JSON.stringify(payload).includes('Texte privé'), false)
     return new Map([[payload.questions[0].id, { action:'field', fieldId:'f0' }], [payload.questions[1].id, { action:'draft', text:'Ma proposition' }]])
-  } }, ask:async question => { asked.push(question); return question.suggestedAnswer } })
+  } }, ask:answerEach(question => { asked.push(question); return question.suggestedAnswer }) })
   assert.equal(calls, 1)
   assert.equal(asked.length, 0)
   assert.deepEqual(result.invented, ['Motivation'])
@@ -375,10 +378,10 @@ test('IA locale : mode désactivé et réponse invalide utilisent la question no
   page.on('request', request => request.url() === url ? request.respond({ contentType:'text/html; charset=utf-8', body:`<html><h1>Test</h1><form action="./formResponse">${item('Question', '<input required>')}<button type="submit">Envoyer</button></form></html>` }) : request.abort())
   for (const mode of ['off', 'assisted']) {
     let called = false
-    await prepareLocalForm(page, { url }, { fields:[] }, { ai:{ mode, suggest:async () => { called = true; return new Map([['q0', { action:'field', fieldId:'f999' }]]) } }, ask:async question => {
+    await prepareLocalForm(page, { url }, { fields:[] }, { ai:{ mode, suggest:async () => { called = true; return new Map([['q0', { action:'field', fieldId:'f999' }]]) } }, ask:answerEach(question => {
       assert.equal(question.suggestedAnswer, undefined)
       return 'Réponse manuelle'
-    } })
+    }) })
     assert.equal(called, mode !== 'off')
   }
 })
@@ -404,7 +407,7 @@ test('IA locale : valeurs du profil et association mémorisée utilisent la vale
     ])
     assert.deepEqual(payload.questions.map(question => question.label), ['Autre question'])
     return new Map()
-  } }, ask:async () => 'Manuelle' })
+  } }, ask:answerEach(() => 'Manuelle') })
   assert.equal(calls, 1)
   assert.equal(await page.$eval('[role=listitem] input', input => input.value), 'Nouvelle valeur')
   await page.reload({ waitUntil:'domcontentloaded' })
@@ -427,6 +430,75 @@ async function localPage(t, body, confirmation) {
   })
   return { page, stats }
 }
+
+test('questions par page : applique le lot en série, accepte les corrections et relit les champs révélés', async t => {
+  const { page, stats } = await localPage(t, `
+    <section id="one">
+      <template>${item('Précision', '<input id="revealed" required>')}</template>
+      ${item('Nom', '<input id="nom" required>')}
+      ${item('Code', '<input id="code" required pattern="[A-Z]+">')}
+      ${item('Cases', ['A', 'B', 'C'].map(value => `<div role="checkbox" data-value="${value}" aria-checked="false"
+        onclick="this.setAttribute('aria-checked', this.getAttribute('aria-checked') !== 'true')">${value}</div>`).join(''))}
+      ${item('Date', '<input id="date" type="date" required onchange="document.querySelector(\'template\')?.replaceWith(document.querySelector(\'template\').content)">')}
+      <button type="button" onclick="document.querySelector('#one').hidden=true; document.querySelector('#two').hidden=false">Suivant</button>
+    </section>
+    <section id="two" hidden><h2>Dernière section</h2><button type="submit">Envoyer</button></section>`)
+  const original = page.$$.bind(page)
+  let inProgress = 0
+  let maxInProgress = 0
+  let tracking = false
+  page.$$ = async (...args) => {
+    if (!tracking) return original(...args)
+    inProgress++
+    maxInProgress = Math.max(maxInProgress, inProgress)
+    try {
+      await new Promise(resolve => setTimeout(resolve, 30))
+      return await original(...args)
+    } finally { inProgress-- }
+  }
+  const values = () => page.$$eval('[role=checkbox][aria-checked=true]', elements => elements.map(element => element.dataset.value))
+  const beforeNext = () => page.$eval('#two', element => element.hidden)
+  const lots = []
+  let first
+  const result = await prepareLocalForm(page, { url }, { fields:[{ labels:['Nom'], value:'Exemple' }] }, {
+    ask: async (questions, apply, section) => {
+      assert.equal(section, 1)
+      lots.push(questions.map(question => question.label))
+      assert.equal(await beforeNext(), true)
+      if (lots.length === 1) {
+        assert.deepEqual(lots[0], ['Code', 'Cases', 'Date'])
+        assert.equal(await page.$eval('#nom', input => input.value), 'Exemple')
+        first = questions
+        const [code, cases, date] = questions
+        tracking = true
+        await Promise.all([
+          apply(cases, ['A', 'C']),
+          assert.rejects(apply(code, 'invalide'), /Google Forms signale une réponse invalide : Code/)
+        ])
+        assert.deepEqual(await values(), ['A', 'C'])
+        assert.equal(await page.$eval('#code', input => input.value), 'invalide')
+        await apply(code, 'VALIDE')
+        await apply(cases, ['B'])
+        assert.deepEqual(await values(), ['B'])
+        await assert.rejects(apply(date, '2031-02-30'), /Valeur illisible.*Date/)
+        assert.equal(await beforeNext(), true)
+        await apply(date, '28/02/2031')
+        tracking = false
+        assert.equal(await page.$eval('#date', input => input.value), '2031-02-28')
+      } else {
+        assert.deepEqual(lots[1], ['Précision'])
+        await apply(first[1], ['C'])
+        await apply(questions[0], 'Révélé')
+      }
+    }
+  })
+  assert.deepEqual(lots, [['Code', 'Cases', 'Date'], ['Précision']])
+  assert.equal(maxInProgress, 1)
+  assert.equal(await beforeNext(), false)
+  assert.deepEqual(result.answers.map(({ value }) => value), ['Exemple', 'VALIDE', ['C'], '2031-02-28', 'Révélé'])
+  assert.equal(stats.posts, 0)
+})
+
 const optional = label => `<div role="listitem"><div role="heading">${label}</div><div>Zone inconnue</div></div>`
 
 test('PDF : dépose le CIN reconnu et demande les cases remplies pour les autres dépôts', async t => {
@@ -447,10 +519,10 @@ test('PDF : dépose le CIN reconnu et demande les cases remplies pour les autres
     pdfDirectory: folder, pdfMappings: { 'Pièce complémentaire': 'cin.pdf' } }
   const documents = { cin: { name: 'Identité.pdf', file: pdf }, charte: { name: 'Charte signée.pdf', file: charter } }
   const asked = []
-  await prepareLocalForm(page, { url }, profile, { pdfDirectory: folder, documents, ask: async question => {
+  await prepareLocalForm(page, { url }, profile, { pdfDirectory: folder, documents, ask: answerEach(question => {
     asked.push([question.type, question.label, question.options])
     return charter
-  } })
+  }) })
   const options = [{ value: pdf, label: 'CIN' }, { value: charter, label: 'Charte' }]
   assert.deepEqual(asked, unresolved.map(label => ['file', label, options]))
   assert.equal(await page.$eval('input[type=text]', input => input.value), 'AB0017')
@@ -501,7 +573,7 @@ test('date, heure et cases à cocher multiples reprennent les valeurs du profil'
 test('date illisible dans le profil : question posée, jamais devinée', async t => {
   const { page } = await localPage(t, item('Date', '<input type="date">') + '<button type="submit">Envoyer</button>')
   const asked = []
-  await prepareLocalForm(page, { url }, { fields:[{ labels:['Date'], value:'bientôt' }] }, { ask:async question => { asked.push(question.type); return '2031-02-30' } })
+  await prepareLocalForm(page, { url }, { fields:[{ labels:['Date'], value:'bientôt' }] }, { ask:answerEach(question => { asked.push(question.type); return '2031-02-30' }) })
     .then(() => assert.fail('31 février doit être refusé'), error => assert.match(error.message, /Valeur illisible/))
   assert.deepEqual(asked, ['date'])
 })
@@ -543,7 +615,7 @@ test('mode Assisté : applique fiche et choix fondé sans demander, demande pour
   const fields = [{ labels:['Nom'], value:'Exemple' }, { labels:['Ville'], value:'Casablanca' }]
   const result = await prepareLocalForm(page, { url }, { fields }, { ai:{ mode:'assisted', suggest:decisions(
     ['Identité', { action:'field', fieldId:'f0' }], ['Où habitez-vous', { action:'choice', optionIds:['o0'], sources:['f1'] }], ['Loisir', { action:'propose', text:'Lecture' }]) },
-  ask:async question => { asked.push(question); return question.suggestedAnswer } })
+  ask:answerEach(question => { asked.push(question); return question.suggestedAnswer }) })
   assert.equal(result.status, 'ready')
   assert.deepEqual(asked.map(question => question.label), ['Loisir'])
   assert.equal(asked[0].suggestedAnswer, 'Lecture')
