@@ -1,10 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { fileURLToPath, pathToFileURL } from 'node:url'
 import puppeteer from 'puppeteer'
 import { committees, faculties, programs } from '../exchange-options.js'
 
-const pageUrl = pathToFileURL(fileURLToPath(new URL('../renderer/index.html', import.meta.url))).href
+const pageUrl = new URL('../renderer/index.html', import.meta.url).href
 
 async function profilePage(t, fields, destinations = []) {
   const browser = await puppeteer.launch({ channel: 'chrome', headless: true, args: ['--disable-background-networking'] })
@@ -19,14 +18,25 @@ async function profilePage(t, fields, destinations = []) {
         if (action.type === 'profile.save') state = { ...state, profile: action.profile }
         if (action.type === 'destinations.save') state = { ...state, destinations: action.destinations }
         localStorage.setItem('profile-test-state', JSON.stringify(state))
+        return state
       }
     }
   }, { profile: { fields }, destinations, exchangeOptions: { committees, faculties, programs }, whatsapp: { status: 'disconnected' }, selectedChatIds: [], queue: [] })
   await page.goto(pageUrl)
-  await page.click('[data-view=profile]')
-  await page.waitForSelector('#profile-value')
+  await openSection(page, 'profile')
   return page
 }
+
+async function openSection(page, section) {
+  await page.click('[data-view=settings]')
+  await page.waitForSelector(`#sections [data-section=${section}]`, { visible: true })
+  await page.click(`#sections [data-section=${section}]`)
+}
+
+const valueOf = (page, id) => page.$eval(id, element => element.value)
+const optionValues = (page, id) => page.$$eval(`${id} option`, options => options.map(option => option.value))
+const submitProfile = page => page.click('#profile-form button[type=submit]')
+const savedState = page => page.evaluate(() => window.finemchi.getState())
 
 test('fiche : anciennes valeurs reprises, ville canonique, année et matricule conservés', async t => {
   const fields = [
@@ -37,23 +47,18 @@ test('fiche : anciennes valeurs reprises, ville canonique, année et matricule c
   ].map(([label, value]) => ({ labels: [label], value }))
   fields[4].ranked = ['2A']
   const page = await profilePage(t, fields, ['France', 'Espagne', 'Belgique', 'Portugal', 'Italie', 'Suisse'])
-  for (let index = 0; index < 3; index++) await page.click('#profile-step button[type=submit]')
-  assert.deepEqual(await page.$$eval('#profile-value option', options => options.map(option => option.value)), ['', 'Nouveau', 'Nouveau membre', 'Ancien membre'])
-  await page.select('#profile-value', 'Ancien membre')
-  await page.click('#profile-step button[type=submit]')
-  assert.deepEqual(await page.$$eval('#profile-value option', options => options.map(option => option.value)), ['', '3ème année', '1A', '2A', '3A', '4A', '5A', '6A', '7A'])
-  assert.equal(await page.$eval('#profile-value option[value="7A"]', element => element.textContent), '7e année et plus')
-  await page.select('#profile-value', '3A')
-  await page.click('#profile-step button[type=submit]')
-  assert.equal(await page.$eval('#profile-value', element => element.value), 'Rabat')
-  assert.equal(await page.$$eval('#profile-value option', options => options.length), 8)
-  await page.click('#profile-step button[type=submit]')
-  assert.equal(await page.$eval('#profile-value', element => element.value), 'FMPR')
-  await page.click('#profile-step button[type=submit]')
-  assert.equal(await page.$eval('#profile-value', element => element.value), 'SCOPE')
-  assert.deepEqual(await page.$$eval('#profile-value option', options => options.map(option => option.value)), ['', ...programs])
-  for (let index = 0; index < 3; index++) await page.click('#profile-step button[type=submit]')
-  const saved = await page.evaluate(() => window.finemchi.getState())
+  assert.deepEqual(await optionValues(page, '#profile-3'), ['', 'Nouveau', 'Nouveau membre', 'Ancien membre'])
+  await page.select('#profile-3', 'Ancien membre')
+  assert.deepEqual(await optionValues(page, '#profile-4'), ['', '3ème année', '1A', '2A', '3A', '4A', '5A', '6A', '7A'])
+  assert.equal(await page.$eval('#profile-4 option[value="7A"]', element => element.textContent), '7e année et plus')
+  await page.select('#profile-4', '3A')
+  assert.equal(await valueOf(page, '#profile-5'), 'Rabat')
+  assert.equal((await optionValues(page, '#profile-5')).length, 8)
+  assert.equal(await valueOf(page, '#profile-6'), 'FMPR')
+  assert.equal(await valueOf(page, '#profile-7'), 'SCOPE')
+  assert.deepEqual(await optionValues(page, '#profile-7'), ['', ...programs])
+  await submitProfile(page)
+  const saved = await savedState(page)
   assert.equal(saved.profile.fields.find(field => field.labels.includes('CNE')).value, 'CNE-123')
   assert.equal(saved.profile.fields.find(field => field.labels.includes('Statut de membre')).value, 'Ancien membre')
   assert.equal(saved.profile.fields.find(field => field.labels.includes('Année d’études')).value, '3A')
@@ -62,52 +67,50 @@ test('fiche : anciennes valeurs reprises, ville canonique, année et matricule c
   assert.equal(saved.profile.fields.find(field => field.labels.includes('Faculté')).value, 'FMPR')
   assert.equal(saved.profile.fields.find(field => field.labels.includes('Matricule')).value, '00AB17')
   assert.equal(saved.destinations.length, 6)
+
+  await openSection(page, 'destinations')
   await page.$eval('#destinations', element => {
-    element.value = element.value.replace('France\nEspagne', 'France\n\nFrance\nEspagne') + '\nAutre pays (contrat libre)'
+    element.value = element.value.replace('France\nEspagne', 'France\n\nFrance\nEspagne') + '\nAutre pays (contrat libre)\n\n'
     element.dispatchEvent(new Event('input', { bubbles: true }))
   })
   await page.click('#destinations-form button[type=submit]')
-  assert.deepEqual((await page.evaluate(() => window.finemchi.getState())).destinations, ['France', '', 'France', 'Espagne', 'Belgique', 'Portugal', 'Italie', 'Suisse', 'Autre pays (contrat libre)'])
+  assert.deepEqual((await savedState(page)).destinations, ['France', '', 'France', 'Espagne', 'Belgique', 'Portugal', 'Italie', 'Suisse', 'Autre pays (contrat libre)'])
   await page.reload()
-  await page.click('[data-view=profile]')
-  assert.match(await page.$eval('#destinations', element => element.value), /Autre pays \(contrat libre\)/)
+  await openSection(page, 'destinations')
+  assert.match(await valueOf(page, '#destinations'), /Autre pays \(contrat libre\)/)
 })
 
 test('faculté : choix unique, campus UM6SS et texte libre demandent confirmation', async t => {
   const page = await profilePage(t, [])
-  for (let index = 0; index < 6; index++) await page.click('#profile-step button[type=submit]')
-  await page.type('#profile-value', 'FMPC')
+  await page.type('#profile-6', 'FMPC')
   assert.deepEqual(await page.$$eval('[data-faculty-value]', buttons => buttons.map(button => button.dataset.facultyValue)), ['FMPC'])
-  await page.click('#profile-step button[type=submit]')
-  assert.match(await page.$eval('#notice', element => element.textContent), /confirmez explicitement/)
+  await submitProfile(page)
+  assert.match(await page.$eval('#notice', element => element.textContent), /confirme explicitement/)
+  assert.deepEqual((await savedState(page)).profile.fields, [])
   await page.click('[data-faculty-value="FMPC"]')
   await page.click('[data-action=faculty-change]')
-  await page.click('#profile-value', { clickCount: 3 })
-  await page.type('#profile-value', 'UM6SS')
+  await page.click('#profile-6', { clickCount: 3 })
+  await page.type('#profile-6', 'UM6SS')
   assert.deepEqual(await page.$$eval('[data-faculty-value]', buttons => buttons.map(button => button.dataset.facultyValue)), faculties.filter(value => value.startsWith('UM6SS')))
-  await page.click('#profile-step button[type=submit]')
-  assert.equal(await page.$eval('#profile-value', element => element.value), 'UM6SS')
-  await page.click('#profile-value', { clickCount: 3 })
-  await page.type('#profile-value', 'UM6SS Rabat')
+  await submitProfile(page)
+  assert.equal(await valueOf(page, '#profile-6'), 'UM6SS')
+  await page.click('#profile-6', { clickCount: 3 })
+  await page.type('#profile-6', 'UM6SS Rabat')
   assert.deepEqual(await page.$$eval('[data-faculty-value]', buttons => buttons.map(button => button.dataset.facultyValue)), ['UM6SS (Rabat)'])
   assert.equal(await page.$('[data-action=faculty-confirm-custom]'), null)
   await page.click('[data-faculty-value="UM6SS (Rabat)"]')
-  await page.click('#profile-step button[type=submit]')
-  for (let index = 0; index < 3; index++) await page.click('#profile-step button[type=submit]')
-  let saved = await page.evaluate(() => window.finemchi.getState())
-  assert.equal(saved.profile.fields.find(field => field.labels.includes('Faculté')).value, 'UM6SS (Rabat)')
+  await submitProfile(page)
+  assert.equal((await savedState(page)).profile.fields.find(field => field.labels.includes('Faculté')).value, 'UM6SS (Rabat)')
+
   await page.reload()
-  await page.click('[data-view=profile]')
-  for (let index = 0; index < 6; index++) await page.click('#profile-step button[type=submit]')
-  assert.equal(await page.$eval('#profile-value', element => element.value), 'UM6SS (Rabat)')
+  await openSection(page, 'profile')
+  assert.equal(await valueOf(page, '#profile-6'), 'UM6SS (Rabat)')
   await page.click('[data-action=faculty-change]')
-  await page.click('#profile-value', { clickCount: 3 })
-  await page.type('#profile-value', 'École libre')
-  await page.click('#profile-step button[type=submit]')
-  assert.equal(await page.$eval('#profile-value', element => element.value), 'École libre')
+  await page.click('#profile-6', { clickCount: 3 })
+  await page.type('#profile-6', 'École libre')
+  await submitProfile(page)
+  assert.equal(await valueOf(page, '#profile-6'), 'École libre')
   await page.click('[data-action=faculty-confirm-custom]')
-  await page.click('#profile-step button[type=submit]')
-  for (let index = 0; index < 3; index++) await page.click('#profile-step button[type=submit]')
-  saved = await page.evaluate(() => window.finemchi.getState())
-  assert.equal(saved.profile.fields.find(field => field.labels.includes('Faculté')).value, 'École libre')
+  await submitProfile(page)
+  assert.equal((await savedState(page)).profile.fields.find(field => field.labels.includes('Faculté')).value, 'École libre')
 })

@@ -6,31 +6,68 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'">
   <title>Finemchi Local</title>
   <link rel="stylesheet" href="styles.css">
-</head>
-<body>
-  <div class="app">
-    <aside class="sidebar">
-      <div class="brand"><span class="brand-icon">f</span><span>finemchi <small>LOCAL</small></span></div>
-      <p class="side-label">ESPACE PERSONNEL</p>
-      <nav aria-label="Navigation principale">
-        <button data-view="home" class="nav active"><span>◫</span> Accueil</button>
-        <button data-view="profile" class="nav"><span>◉</span> Ma fiche</button>
-        <button data-view="chats" class="nav"><span>▤</span> Discussions</button>
-        <button data-view="documents" class="nav"><span>▣</span> Documents PDF</button>
-        <button data-view="ai" class="nav"><span>✦</span> Assistant IA</button>
-        <button data-view="questions" class="nav"><span>?</span> Questions <span id="question-count" class="count" hidden>1</span></button>
-      </nav>
-      <div class="sidebar-bottom">
-        <span id="connection-dot" class="dot"></span><span id="connection-label">WhatsApp déconnecté</span>
-        <button id="theme-toggle" class="icon-button" aria-label="Changer le thème" title="Changer le thème">☾</button>
-      </div>
-    </aside>
-    <main>
-      <header class="topbar"><div><p class="eyebrow">APPLICATION LOCALE</p><h1 id="page-title">Tableau de bord</h1></div><span class="privacy">Envoi manuel des formulaires</span></header>
-      <div id="notice" class="notice" hidden role="status"></div>
-      <div id="content"></div>
-    </main>
-  </div>
   <script src="app.js" defer></script>
+</head>
+<body data-theme="dark">
+  <svg width="0" height="0" class="symbols" aria-hidden="true">
+    <symbol id="i-ai" viewBox="0 0 16 16"><path d="M8 1.5l1.6 4.2 4.4 1.6-4.4 1.6L8 13.1 6.4 8.9 2 7.3l4.4-1.6z" fill="currentColor"/></symbol>
+    <symbol id="i-ok" viewBox="0 0 16 16"><path d="M3 8.5l3 3 7-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-open" viewBox="0 0 16 16"><path d="M9 2.5h4.5V7M13.5 2.5L7 9M12 9.5v3.5a.5.5 0 0 1-.5.5h-8a.5.5 0 0 1-.5-.5v-8a.5.5 0 0 1 .5-.5H7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 16 16"><rect x="5.5" y="5.5" width="8" height="8" rx="1" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10.5 3.5V3a.5.5 0 0 0-.5-.5H3a.5.5 0 0 0-.5.5v7a.5.5 0 0 0 .5.5h.5" fill="none" stroke="currentColor" stroke-width="1.6"/></symbol>
+    <symbol id="i-file" viewBox="0 0 16 16"><path d="M4 1.5h5l3.5 3.5v9.5h-8.5z M9 1.5V5h3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></symbol>
+  </svg>
+
+  <header class="top">
+    <div class="name">finemchi<span>_</span></div>
+    <nav class="tabs" aria-label="Navigation principale">
+      <button class="tab" data-view="home" aria-current="page">Accueil</button>
+      <button class="tab" data-view="settings">Réglages</button>
+    </nav>
+    <div class="top-right">
+      <div class="seg" role="group" aria-label="Thème">
+        <button data-theme-set="dark" aria-pressed="true">Sombre</button>
+        <button data-theme-set="gray" aria-pressed="false">Gris</button>
+        <button data-theme-set="light" aria-pressed="false">Clair</button>
+      </div>
+      <button class="ghost-btn" data-action="journal" aria-expanded="false" aria-controls="journal">Journal</button>
+    </div>
+  </header>
+
+  <div id="notice" class="notice" hidden role="status"></div>
+  <main class="page" id="main">
+    <div class="veille" id="home-view">
+      <div class="work">
+        <section id="current-form" aria-label="Formulaire en cours"></section>
+        <div class="questions" id="questions"></div>
+        <div class="questions" id="answered"></div>
+        <div class="actions job-actions" id="form-actions"></div>
+        <section class="monitor" id="monitor" aria-label="Surveillance WhatsApp"></section>
+        <div id="job-lists"></div>
+      </div>
+      <aside class="side" id="home-side" aria-label="Détails du formulaire et réglages actifs"></aside>
+    </div>
+    <div class="settings" id="settings-view" hidden>
+      <nav class="sections" id="sections" aria-label="Réglages"></nav>
+      <section class="panel" id="settings-panel"></section>
+    </div>
+  </main>
+
+  <aside class="journal" id="journal" aria-label="Journal du moteur" aria-hidden="true" inert>
+    <header><h2>Journal</h2><button class="btn quiet" data-action="journal">Fermer</button></header>
+    <div class="log" id="log" aria-live="polite"></div>
+  </aside>
+
+  <dialog id="pdf-dialog" aria-labelledby="pdf-title" aria-describedby="pdf-question">
+    <form id="pdf-form">
+      <h2 id="pdf-title">Quel PDF pour cette question ?</h2>
+      <div class="q" id="pdf-question"></div>
+      <div class="opts" id="pdf-opts"></div>
+      <p id="pdf-error" class="error-text" role="alert" hidden></p>
+      <div class="actions">
+        <button class="btn quiet" type="button" data-action="skip-pdf">Laisser vide</button>
+        <button class="btn go" id="pdf-ok" type="submit">OK</button>
+      </div>
+    </form>
+  </dialog>
 </body>
 </html>
