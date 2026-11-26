@@ -85,6 +85,37 @@ Correctif attendu :
 
 Tests : « Maroc » trouve « MA – Maroc » ; « Côte d'Ivoire » trouve « Ivory Coast » ; « Espagne » ne trouve rien si la liste contient « Espagne » et « ES – Espagne » (ambigu).
 
+## Famille 6 : brouillon Google repris sans contrôle
+
+Constat (2e répétition) : le clone exige une connexion Google, donc Google enregistre un **brouillon** (champ caché `partialResponse`). À chaque ouverture, il remet les réponses des essais précédents. Le moteur garde toute question déjà remplie (`if (current.selected.length) { recordAnswer… continue }`) sans la confronter à la fiche. Résultat : un e-mail resté dans « Pays », Côte d'Ivoire et Ivory Coast restés dans les destinations, d'un essai à l'autre.
+
+Même défaut ailleurs :
+- `applyAnswer` garde aussi une valeur déjà présente au premier passage ;
+- les PDF déjà déposés sont gardés.
+
+Correctif attendu :
+- Au premier remplissage (`resume === false`), une réponse déjà présente n'est **pas** une réponse de confiance.
+  - Si la fiche, un rang de destination ou un PDF donne une réponse, elle **remplace** la valeur présente (champ texte vidé puis réécrit, option changée, PDF retiré puis déposé), puis `verify`.
+  - Sinon, la question est traitée comme sans réponse (posée en Manuel/Assisté, vide en IA), et la valeur trouvée est montrée comme suggestion, jamais gardée en silence.
+- En reprise (`resume === true`), garder le comportement actuel : ce que l'utilisateur a rempli à la main est respecté.
+- Ne pas cliquer sur « Effacer le formulaire » : la boîte de confirmation de Google bloquerait le pilotage.
+
+Test : une page dont un champ texte « Pays » contient déjà `ancien@exemple.com` et une liste déjà réglée sur une autre option. Au premier remplissage, la fiche remplace les deux. En reprise, les deux sont gardées.
+
+## Famille 7 : clic pendant l'animation d'une liste Google
+
+Constat mesuré sur le vrai Google Forms : à l'ouverture d'une liste déroulante, les options existent tout de suite, mais avec une **hauteur 0** et à une position provisoire. Elles arrivent à leur place après environ 130 ms. `answerQuestion` attend seulement `getClientRects().length` (vrai même pour une hauteur 0), puis clique aux coordonnées. Le clic tombe dans le vide (« not clickable », « n'a pas retenu le choix pour cette liste : 2em choix ») ou sur **l'option voisine** (« deuxième choix » réglé sur Ivory Coast au lieu d'Espagne). Après l'animation, le clic par coordonnées comme le clic DOM sélectionnent la bonne option (3 essais sur 3).
+
+Même défaut ailleurs : ouverture des listes dans `inspectPage`, sélecteur de fichiers Google (`uploadPdf`), et tout élément qui apparaît avec une animation.
+
+Correctif attendu :
+- Dans `clickElement`, avant de cliquer, attendre que la boîte de l'élément ait une hauteur et une largeur non nulles **et** soit identique sur deux lectures à environ 60 ms d'écart, avec un plafond d'environ 1,5 s.
+- Ensuite seulement, faire le clic par coordonnées, puis le secours DOM existant.
+- Au début de `prepareLocalForm`, appeler `page.bringToFront()` : Chrome ralentit les animations et les minuteries des onglets en arrière-plan, et l'onglet du formulaire est souvent derrière la fenêtre de Finemchi.
+- `verify` reste le juge final. S'il constate une autre option que celle voulue, le moteur s'arrête avec `LocalFormAnswerError` : jamais de valeur fausse gardée.
+
+Test : une liste locale dont les options s'affichent avec une hauteur 0, puis se déplacent après 150 ms. L'option voulue doit être retenue, et non sa voisine.
+
 ## Hors plan (à traiter à part)
 
 - Grilles Google (« Grille à choix multiples ») et option « Autre » : non gérées. Le moteur doit au moins s'arrêter avec un message clair, qui liste toutes les questions non gérées de la page.

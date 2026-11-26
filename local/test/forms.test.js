@@ -444,7 +444,7 @@ async function localPage(t, body, confirmation) {
   const stats = { posts:0 }
   page.on('request', request => {
     if (request.method() === 'POST') { stats.posts++; return request.abort() }
-    if (request.url() === url) return request.respond({ contentType:'text/html; charset=utf-8', body:`<html><meta charset="utf-8"><h1>Test</h1><form action="./formResponse">${body}</form></html>` })
+    if (request.url() === url) return request.respond({ contentType:'text/html; charset=utf-8', body:`<html><meta charset="utf-8"><h1>Test</h1><form action="./formResponse" method="post">${body}</form></html>` })
     if (confirmation && request.url() === url.replace('viewform', 'formResponse')) return request.respond({ contentType:'text/html; charset=utf-8', body:confirmation })
     return request.abort()
   })
@@ -520,6 +520,77 @@ test('questions par page : applique le lot en série, accepte les corrections et
 })
 
 const optional = label => `<div role="listitem"><div role="heading">${label}</div><div>Zone inconnue</div></div>`
+
+test('brouillon Google : remplace le texte, le rang et le PDF au premier passage, les préserve en reprise', async t => {
+  const folder = await mkdtemp(join(tmpdir(), 'finemchi-brouillon-'))
+  t.after(() => rm(folder, { recursive:true, force:true }))
+  const pdf = join(folder, 'charte.pdf')
+  await writeFile(pdf, '%PDF-1.4')
+  const { page, stats } = await localPage(t, `
+    <input type="hidden" name="partialResponse" value="brouillon">
+    ${item('Pays', '<input value="ancien@exemple.com">')}
+    ${item('2em choix', `<div role="listbox" data-value="Maroc" aria-controls="pays" aria-expanded="false" onclick="
+      const menu = document.querySelector('#pays'); const open = menu.hidden;
+      if (!menu.childElementCount) menu.append(document.querySelector('template').content);
+      this.setAttribute('aria-expanded', open); menu.hidden = !open">Maroc</div>`)}
+    <div id="pays" hidden></div>
+    <template><div role="option" data-value="Espagne" onclick="
+      const list = document.querySelector('[role=listbox]'); list.dataset.value = this.dataset.value;
+      list.setAttribute('aria-expanded', 'false'); this.parentNode.hidden = true">Espagne</div></template>
+    ${item('Charte signée', '<input type="file" onchange="(window.depots ??= []).push(this.files[0]?.name ?? \'\')">')}
+    <script>
+      const files = new DataTransfer(); files.items.add(new File([], 'ancienne.pdf'));
+      document.querySelector('input[type=file]').files = files.files;
+    </script>
+    <button type="button" onclick="window.efface = true">Effacer le formulaire</button>
+    <button type="submit">Envoyer</button>`)
+  const profile = { fields:[{ labels:['Pays'], value:'France' }], destinations:['France', 'Espagne'] }
+  const options = { pdfDirectory:folder, documents:{ charte:{ file:pdf } }, ask:() => assert.fail('Tout est connu') }
+  await page.goto(url)
+  const resumed = await prepareLocalForm(page, { url }, profile, { ...options, resume:true })
+  assert.deepEqual(resumed.answers.map(({ value }) => value), ['ancien@exemple.com', 'Maroc', 'ancienne.pdf'])
+  const fresh = await prepareLocalForm(page, { url }, profile, options)
+  assert.deepEqual(fresh.answers.map(({ value }) => value), ['France', 'Espagne', 'charte.pdf'])
+  assert.deepEqual(await page.evaluate(() => window.depots), ['', 'charte.pdf'])
+  assert.equal(await page.evaluate(() => window.efface), undefined)
+  assert.equal(stats.posts, 0)
+})
+
+test('brouillon sans réponse de la fiche : suggère en Manuel et Assisté, efface en IA', async t => {
+  const { page, stats } = await localPage(t, `
+    ${item('Commentaire', '<input required value="Ancien commentaire">')}
+    ${item('Créneau', `<div role="listbox" data-value="Matin" aria-expanded="false" onclick="
+      const menu = this.querySelector('#menu'); this.setAttribute('aria-expanded', menu.hidden); menu.hidden = !menu.hidden">Matin
+      <div id="menu" hidden>${['', 'Matin', 'Soir'].map(value => `<div role="option" data-value="${value}" onclick="
+        event.stopPropagation(); const list = this.closest('[role=listbox]'); list.dataset.value = this.dataset.value;
+        list.setAttribute('aria-expanded', 'false'); this.parentNode.hidden = true">${value || 'Choisir'}</div>`).join('')}</div>
+    </div>`)}
+    <button type="submit">Envoyer</button>`)
+  const profile = { fields:[] }
+  let suggestions = 0
+  for (const mode of ['off', 'assisted', 'auto']) {
+    const asked = []
+    const result = await prepareLocalForm(page, { url }, profile, {
+      ai:{ mode, suggest:async () => { suggestions++; return new Map() } },
+      ask:answerEach(question => {
+        asked.push(question.suggestedAnswer)
+        return question.label === 'Créneau' ? 'Soir' : 'Nouveau commentaire'
+      })
+    })
+    if (mode === 'auto') {
+      assert.deepEqual(asked, [])
+      assert.deepEqual(result.answers, [])
+      assert.deepEqual(result.empty, ['Commentaire', 'Créneau'])
+    } else {
+      assert.deepEqual(asked, ['Ancien commentaire', 'Matin'])
+      assert.deepEqual(result.answers.map(({ value }) => value), ['Nouveau commentaire', 'Soir'])
+    }
+    assert.equal(await page.$eval('input', input => input.value), mode === 'auto' ? '' : 'Nouveau commentaire')
+    assert.equal(await page.$eval('[role=listbox]', list => list.dataset.value), mode === 'auto' ? '' : 'Soir')
+  }
+  assert.equal(suggestions, 0)
+  assert.equal(stats.posts, 0)
+})
 
 test('PDF : dépose le CIN reconnu et demande les cases remplies pour les autres dépôts', async t => {
   const folder = await mkdtemp(join(tmpdir(), 'finemchi-cin-'))
@@ -669,6 +740,34 @@ test('liste : le clic de secours sélectionne une option initialement sans surfa
   assert.deepEqual(result.answers, [{ label:'Pays', value:'Espagne' }])
   await page.reload({ waitUntil:'domcontentloaded' })
   await page.$eval('[role=option]', option => { option.dataset.ignore = 'true' })
+  await assert.rejects(prepareLocalForm(page, { url }, profile, { resume:true }), LocalFormAnswerError)
+  assert.equal(stats.posts, 0)
+})
+
+test('liste animée : attend la fin du déplacement et refuse une option voisine', async t => {
+  const { page, stats } = await localPage(t, `
+    <style>
+      #menu { position:relative; height:56px }
+      #espagne { position:absolute; top:0; height:0; overflow:hidden; transition:top 120ms linear }
+      #menu.ouvert #espagne { top:36px; height:18px }
+    </style>
+    ${item('Pays', `<div role="listbox" aria-expanded="false" onclick="
+      this.setAttribute('aria-expanded', 'true'); const menu = this.querySelector('#menu');
+      menu.hidden = false; setTimeout(() => menu.classList.add('ouvert'), 150)">Choisir
+      <div id="menu" hidden onclick="
+        event.stopPropagation(); const option = event.target; if (!option.matches('[role=option]')) return;
+        if (option.id === 'espagne' && (!event.isTrusted || option.offsetTop !== 36)) return;
+        this.parentNode.dataset.value = option.dataset.voisine || option.dataset.value;
+        this.parentNode.setAttribute('aria-expanded', 'false'); this.hidden = true">
+        <div role="option" data-value="Maroc">Maroc</div>
+        <div id="espagne" role="option" data-value="Espagne">Espagne</div>
+      </div></div>`)}
+    <button type="submit">Envoyer</button>`)
+  const profile = { destinations:['Espagne'] }
+  const result = await prepareLocalForm(page, { url }, profile)
+  assert.deepEqual(result.answers, [{ label:'Pays', value:'Espagne' }])
+  await page.reload({ waitUntil:'domcontentloaded' })
+  await page.$eval('#espagne', option => { option.dataset.voisine = 'Maroc' })
   await assert.rejects(prepareLocalForm(page, { url }, profile, { resume:true }), LocalFormAnswerError)
   assert.equal(stats.posts, 0)
 })

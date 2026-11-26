@@ -111,21 +111,35 @@ async function settledState(page) {
 
 async function clickElement(handle) {
   await handle.evaluate(element => element.scrollIntoView({ block:'center' }))
-  try {
-    await handle.click()
-  } catch (error) {
-    if (!/not clickable|zero (?:size|area)/i.test(error.message)) throw error
-    await delay(100)
-    await handle.evaluate(element => {
-      if (!element.isConnected || element.matches(':disabled') || element.getAttribute('aria-disabled') === 'true') return
-      const event = { bubbles:true, cancelable:true, composed:true, button:0 }
-      for (const [phase, buttons] of [['down', 1], ['up', 0]]) {
-        element.dispatchEvent(new PointerEvent('pointer' + phase, { ...event, buttons, pointerType:'mouse', pointerId:1, isPrimary:true }))
-        element.dispatchEvent(new MouseEvent('mouse' + phase, { ...event, buttons }))
-      }
-      element.click()
+  const deadline = Date.now() + 1500
+  let previous
+  while (Date.now() < deadline) {
+    const box = await handle.evaluate(element => {
+      const { x, y, width, height } = element.getBoundingClientRect()
+      return width > 0 && height > 0 ? [x, y, width, height].join(',') : null
     })
+    if (box && box === previous) {
+      try {
+        await handle.click()
+        return
+      } catch (error) {
+        if (!/not clickable|zero (?:size|area)/i.test(error.message)) throw error
+        await delay(100)
+        break
+      }
+    }
+    previous = box
+    await delay(60)
   }
+  await handle.evaluate(element => {
+    if (!element.isConnected || element.matches(':disabled') || element.getAttribute('aria-disabled') === 'true') return
+    const event = { bubbles:true, cancelable:true, composed:true, button:0 }
+    for (const [phase, buttons] of [['down', 1], ['up', 0]]) {
+      element.dispatchEvent(new PointerEvent('pointer' + phase, { ...event, buttons, pointerType:'mouse', pointerId:1, isPrimary:true }))
+      element.dispatchEvent(new MouseEvent('mouse' + phase, { ...event, buttons }))
+    }
+    element.click()
+  })
 }
 
 async function questionItem(page, question) {
@@ -205,13 +219,14 @@ function matchSaved(question, profile, onAmbiguous) {
   return null
 }
 
-async function inspectPage(page, state) {
+async function inspectPage(page, state, resume) {
   if (state.error) return state
-  for (const question of state.questions.filter(question => question.dropdown && !question.options.length && !question.selected.length)) {
+  for (const question of state.questions.filter(question => question.dropdown && !question.options.length && (!resume || !question.selected.length))) {
     const item = await questionItem(page, question)
     const list = await item.$('[role=listbox]')
     if (!list) continue
-    await clickElement(list)
+    const open = await list.evaluate(element => element.getAttribute('aria-expanded') === 'true')
+    if (!open) await clickElement(list)
     await page.waitForFunction(root => {
       const list = root.querySelector('[role=listbox]')
       const popup = list?.getAttribute('aria-controls') ? document.getElementById(list.getAttribute('aria-controls')) : null
@@ -222,7 +237,7 @@ async function inspectPage(page, state) {
     const options = opened.questions?.find(current => current.token === question.token && current.label === question.label)?.options ?? []
     question.options = options
     question.kind = options.length ? 'choice' : question.kind
-    await clickElement(list).catch(() => {})
+    if (!open) await clickElement(list).catch(() => {})
   }
   return state
 }
@@ -236,7 +251,7 @@ async function answerQuestion(page, question, answer, pdfDirectory) {
       input.dispatchEvent(new Event('input', { bubbles:true }))
       input.dispatchEvent(new Event('change', { bubbles:true }))
       input.blur()
-    }, answer)
+    }, answer ?? '')
   } else if (question.kind === 'date' || question.kind === 'time') {
     const value = answer == null ? '' : canon(question, answer)
     if (value === null) throw new LocalFormAnswerError('Valeur illisible (' + (question.kind === 'date' ? 'AAAA-MM-JJ ou JJ/MM/AAAA' : 'HH:MM') + ') : ' + question.label)
@@ -272,6 +287,19 @@ async function answerQuestion(page, question, answer, pdfDirectory) {
       return
     }
     const listbox = question.dropdown && await item.$('[role=listbox]')
+    if (answer == null) {
+      const cleared = await item.evaluate(root => {
+        const controls = [...root.querySelectorAll('button, [role=button]')].filter(element =>
+          !element.matches(':disabled, [aria-disabled=true]') && element.getClientRects().length &&
+          /^(clear (selection|answer)|effacer (la sélection|la réponse))$/i.test((element.getAttribute('aria-label') || element.innerText).trim()))
+        if (controls.length !== 1) return false
+        controls[0].addEventListener('click', event => event.preventDefault(), { once:true })
+        controls[0].click()
+        return true
+      })
+      if (cleared) return
+      if (!listbox) throw new LocalFormAnswerError('Efface la réponse du brouillon dans Chrome : ' + question.label)
+    }
     if (listbox && await listbox.evaluate(element => element.getAttribute('aria-expanded') !== 'true')) await clickElement(listbox)
     const handle = await page.waitForFunction((root, expected) => {
       const list = root.querySelector('[role=listbox]')
@@ -279,30 +307,33 @@ async function answerQuestion(page, question, answer, pdfDirectory) {
       const options = list?.getAttribute('aria-controls') ? [...(popup?.querySelectorAll('[role=option]') ?? [])] : root.querySelectorAll('[role=option], [role=radio]')
       const matches = [...options].filter(element => {
         const value = element.dataset.value ?? element.dataset.answerValue ?? element.getAttribute('aria-label') ?? element.innerText.trim()
-        return value === expected && element.getAttribute('aria-disabled') !== 'true'
+        const placeholder = /^(choose|select|choisir|choisissez|selectionner|selectionnez)(?: une reponse| an option)?$/
+        return element.getAttribute('aria-disabled') !== 'true' && (expected === null
+          ? !value || placeholder.test(value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()) : value === expected)
       })
       return matches.length === 1 && matches[0].getClientRects().length && matches[0]
-    }, { timeout:3000 }, item, values[0]).catch(async error => {
+    }, { timeout:3000 }, item, values[0] ?? null).catch(async error => {
       if (error.name !== 'TimeoutError') throw error
       if (listbox && await listbox.evaluate(element => element.getAttribute('aria-expanded') === 'true')) await clickElement(listbox)
-      throw new LocalFormAnswerError('Choix indisponible : ' + question.label)
+      throw new LocalFormAnswerError((answer == null ? 'Efface la réponse du brouillon dans Chrome : ' : 'Choix indisponible : ') + question.label)
     })
     try {
       await clickElement(handle.asElement())
     } finally { await handle.dispose() }
   } else if (question.kind === 'file') {
     if (answer != null) await assertPdf(answer, pdfDirectory).catch(error => { throw new LocalFormAnswerError(error.message) })
-    if (question.selected.length && (answer == null || !await item.$('input[type=file]'))) {
+    if (question.selected.length) {
       await item.evaluate(root => {
         const input = root.querySelector('input[type=file]')
-        if (input) {
+        if (input?.files.length) {
           input.value = ''
           input.dispatchEvent(new Event('change', { bubbles:true }))
-          return
         }
-        const remove = [...root.querySelectorAll('button, [role=button]')].find(element =>
+        const controls = [...root.querySelectorAll('button, [role=button]')].filter(element =>
+          !element.matches(':disabled, [aria-disabled=true]') && element.getClientRects().length &&
           /^(remove|supprimer|retirer)(?:\s|$)/i.test(element.getAttribute('aria-label') || element.innerText.trim()))
-        if (remove) {
+        for (const remove of controls) {
+          if (!remove.isConnected) continue
           remove.addEventListener('click', event => event.preventDefault(), { once:true })
           remove.click()
         }
@@ -383,11 +414,13 @@ async function verify(page, question, answer) {
   const current = await page.evaluate(inspect)
   const after = current.questions?.find(item => item.token === question.token && item.label === question.label)
   if (!after) throw new LocalFormError('La question a changé après la saisie : ' + question.label)
-  const expected = answer == null ? [] : question.kind === 'date' || question.kind === 'time' ? [canon(question, answer)] : [].concat(answer)
-  if (question.kind !== 'file' && (after.selected.length !== expected.length || expected.some(value => !after.selected.includes(value)))) {
+  const expected = answer == null ? [] : question.kind === 'file' ? [basename(answer)] :
+    question.kind === 'date' || question.kind === 'time' ? [canon(question, answer)] : [].concat(answer)
+  const selected = question.kind === 'file' ? [...new Set(after.selected)] : after.selected
+  if (selected.length !== expected.length || expected.some(value => !selected.includes(value))) {
     throw new LocalFormAnswerError('Google Forms n’a pas retenu la réponse : ' + question.label)
   }
-  if (await item.$('[aria-invalid=true], input:invalid, textarea:invalid')) {
+  if ((answer != null || !question.required) && await item.$('[aria-invalid=true], input:invalid, textarea:invalid')) {
     throw new LocalFormAnswerError('Google Forms signale une réponse invalide : ' + question.label)
   }
 }
@@ -418,6 +451,7 @@ function aiContext(profile, availableDocuments) {
 export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, documents = {}, signal, resume = false, onOpened, onNextSection, ai } = {}) {
   if (!responseUrl(job?.url)) throw new LocalFormError('Seul un lien de réponse Google Forms est accepté.')
   signal?.throwIfAborted()
+  await page.bringToFront()
   const requestedId = formIdentity(job.url)
   if (!resume) await page.goto(job.url, { waitUntil:'domcontentloaded', timeout:20000 })
   if (resume && !formIdentity(page.url())) {
@@ -467,7 +501,7 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
       const write = writes.then(async () => {
         if (writeError) throw writeError
         const current = await findQuestion(question)
-        if (current.selected.length && !attempted.has(question.token)) {
+        if (resume && current.selected.length && !attempted.has(question.token)) {
           const value = current.checkbox ? current.selected : current.selected[0]
           attempted.add(question.token)
           recordAnswer(question, value)
@@ -475,7 +509,7 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
         }
         const blank = answer == null || answer === '' || Array.isArray(answer) && !answer.length
         if (blank && current.required) throw new LocalFormAnswerError('Réponse requise : ' + question.label)
-        if (blank && current.selected.length && current.kind === 'choice' && !current.checkbox) {
+        if (blank && resume && current.selected.length && current.kind === 'choice' && !current.checkbox) {
           throw new LocalFormAnswerError('Choisis une réponse : ' + question.label)
         }
         try {
@@ -508,7 +542,7 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
         state = await readPage(true)
         continue
       }
-      await inspectPage(page, { ...state, questions:fresh })
+      await inspectPage(page, { ...state, questions:fresh }, resume)
       const unresolved = []
       const ambiguous = new Set()
       const maySuggest = question => !ambiguous.has(question.token) && rankedDestinationIndex(question.label, question.options) === undefined
@@ -520,8 +554,8 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
           continue
         }
         const current = await findQuestion(question)
-        if (current.selected.length) {
-          recordAnswer(question, current.selected[0])
+        if (resume && current.selected.length) {
+          recordAnswer(question, current.checkbox ? current.selected : current.selected[0])
           continue
         }
         if (question.dropdown && !question.options.length) throw new LocalFormError('Les choix de cette liste ne sont pas disponibles dans Google Forms : ' + question.label)
@@ -531,7 +565,7 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
         const answer = question.kind === 'file' ? pdfCandidates(question, documents).selected :
           ranked !== undefined ? ranked : exchange !== undefined ? exchange : matchSaved(question, profile, markAmbiguous)
         if (answer === null || answer === undefined || answer === '') {
-          unresolved.push(question)
+          unresolved.push({ ...question, selected:current.selected })
           continue
         }
         await answerQuestion(page, { ...current, options:current.options.length ? current.options : question.options }, answer, pdfDirectory)
@@ -550,7 +584,7 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
           if (label && matches.length === 1) decisions.set(`q${question.index}`, { action:'field', fieldId:matches[0].id, remembered:true })
         }
       }
-      const toSuggest = unresolved.filter(question => maySuggest(question) && !decisions.has(`q${question.index}`))
+      const toSuggest = unresolved.filter(question => !question.selected.length && maySuggest(question) && !decisions.has(`q${question.index}`))
       if (ai?.mode !== 'off' && typeof ai?.suggest === 'function' && toSuggest.length) {
         try {
           const result = await ai.suggest({ title:state.title, section:sectionId, fields:context.fields, documents:context.documents,
@@ -563,12 +597,14 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
       for (const question of unresolved) {
         signal?.throwIfAborted()
         const current = await findQuestion(question)
-        if (current.selected.length) { recordAnswer(question, current.selected[0]); continue }
+        if (resume && current.selected.length) { recordAnswer(question, current.checkbox ? current.selected : current.selected[0]); continue }
+        const selected = current.selected.length ? current.selected : question.selected
+        const draft = selected.length ? (question.checkbox ? selected : selected[0]) : null
         const decision = decisions.get(`q${question.index}`)
         let proposal = null
         let sources = []
         const choiceIds = Array.isArray(decision?.optionIds) && decision.optionIds.length && (question.checkbox || decision.optionIds.length === 1)
-        if (decision && maySuggest(question)) {
+        if (decision && (draft === null || decision.remembered) && maySuggest(question)) {
           const text = typeof decision.text === 'string' ? decision.text.trim() : ''
           if (decision.action === 'field' && question.kind === 'text') {
             const field = context.fields.find(field => field.id === decision.fieldId)
@@ -596,10 +632,12 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
         const apply = proposal !== null && !consent && question.kind !== 'file' &&
           (auto || decision.remembered || (ai?.mode === 'assisted' && (decision.action === 'field' || groundedChoice)))
         const answer = apply ? proposal : null
-        if (answer === null && !auto && (proposal !== null || decision?.action === 'ask' || question.required || question.kind === 'file' || question.kind === 'choice' || rankedDestinationIndex(question.label, question.options) !== undefined)) {
+        const suggestion = draft ?? proposal
+        if (answer === null && !auto && (suggestion !== null || decision?.action === 'ask' || question.required || question.kind === 'file' || question.kind === 'choice' || rankedDestinationIndex(question.label, question.options) !== undefined)) {
           const options = question.kind === 'file' ? pdfCandidates(question, documents).candidates : question.options
           pending.push({ ...question, type:question.kind, options, title:state.title,
-            ...(proposal !== null ? { suggestedAnswer:proposal } : {}),
+            ...(suggestion !== null ? { suggestedAnswer:suggestion } : {}),
+            ...(draft !== null ? { description:[question.description, 'Brouillon Google : ' + [].concat(draft).join(', ')].filter(Boolean).join('\n') } : {}),
             ...(invented ? { suggestionInvented:true } : {}),
             ...(proposal !== null && decision?.action === 'field' && question.kind === 'text' ? { rememberSuggestion:{ key:memoryKey(question), fieldLabel:context.fields.find(field => field.id === decision.fieldId)?.label, value:proposal } } : {}),
             ...(typeof decision?.question === 'string' && decision.question.trim() ? { suggestedQuestion:decision.question.trim() } : {}),
@@ -607,13 +645,16 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
           recordAnswer(question, null)
           continue
         }
-        if (answer === null || answer === undefined || answer === '') {
-          if (auto) { empty.push(question.label); if (question.required) blocked = true; continue }
-          if (question.required) throw new LocalFormError('Réponse requise : ' + question.label)
+        if (answer === null && !auto) continue
+        if (answer !== null || current.selected.length) {
+          await answerQuestion(page, { ...current, options:current.options.length ? current.options : question.options }, answer, pdfDirectory)
+          await verify(page, current, answer)
+        }
+        if (answer === null) {
+          empty.push(question.label)
+          blocked ||= question.required
           continue
         }
-        await answerQuestion(page, { ...current, options:current.options.length ? current.options : question.options }, answer, pdfDirectory)
-        await verify(page, current, answer)
         if (apply && invented) inventedLabels.push(question.label)
         recordAnswer(question, answer)
       }
