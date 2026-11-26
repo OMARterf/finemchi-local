@@ -1131,3 +1131,15 @@ test('reconnexion WhatsApp avec délai croissant, notification, remise à zéro 
     await rm(dataDir, { recursive: true, force: true })
   }
 })
+
+test('branchement sur un Chrome absent : message clair au lieu de l’erreur brute', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'finemchi-chrome-'))
+  t.after(() => rm(dataDir, { recursive: true, force: true }))
+  const runtime = createLocalRuntime({ dataDir, browserDriver: { connect: async () => { throw Error('fetch failed') } } })
+  await runtime.start()
+  await assert.rejects(
+    runtime.dispatch({ type: 'browser.connectExisting', url: 'http://127.0.0.1:9222' }),
+    { message: 'Aucun Chrome trouvé à cette adresse. Inutile en temps normal : Finemchi ouvre son propre Chrome.' }
+  )
+  await runtime.stop()
+})

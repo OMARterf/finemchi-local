@@ -660,13 +660,18 @@ function whatsappView() {
     <div class="wa-block">
       <h3>Chrome pour les formulaires</h3>
       <p id="browser-status" class="note"></p>
-      <form id="browser-form">
-        <div class="field"><label for="browser-url">Adresse de cette instance Chrome</label>
-          <input id="browser-url" value="http://127.0.0.1:9222" type="url" spellcheck="false" required>
-        </div>
-        <div class="actions"><button class="btn" type="submit">Utiliser ce Chrome</button>
-          ${button('browser.openGoogle', 'Ouvrir Google')}${button('browser.useDedicated', 'Utiliser Chrome dédié')}</div>
-      </form>
+      <p class="note">Finemchi ouvre son propre Chrome. Connecte-toi une fois à Google ici.</p>
+      <div class="actions">${button('browser.openGoogle', 'Ouvrir Google')}</div>
+      <details class="more">
+        <summary>Avancé : utiliser un autre Chrome</summary>
+        <form id="browser-form">
+          <div class="field"><label for="browser-url">Adresse de cette instance Chrome</label>
+            <input id="browser-url" value="http://127.0.0.1:9222" type="url" spellcheck="false" required>
+          </div>
+          <div class="actions"><button class="btn" type="submit">Utiliser ce Chrome</button>
+            ${button('browser.useDedicated', 'Utiliser Chrome dédié')}</div>
+        </form>
+      </details>
     </div>`
 }
 

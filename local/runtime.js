@@ -961,7 +961,11 @@ export function createLocalRuntime({
           browser = null
           state.browser.mode === 'dedicated' ? await old.close() : old.disconnect()
         }
-        browser = await browserDriver.connect({ browserURL: endpoint.origin })
+        try {
+          browser = await browserDriver.connect({ browserURL: endpoint.origin })
+        } catch {
+          throw Error('Aucun Chrome trouvé à cette adresse. Inutile en temps normal : Finemchi ouvre son propre Chrome.')
+        }
         const attached = browser
         attached.on('disconnected', () => {
           if (browser !== attached) return

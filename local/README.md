@@ -77,7 +77,7 @@ WhatsApp est désactivé par défaut. Dans **Réglages → WhatsApp**, activez *
 
 ### Connecter le compte Google
 
-Finemchi ouvre lui-même le **Chrome installé** (et non un Chrome d’automatisation), avec son propre profil sous `dataDir\chrome`, puis s’y branche. Google accepte donc la connexion dans cette fenêtre, et la session est gardée d’un lancement à l’autre. Pour les formulaires nécessitant un compte Google (dépôt de fichiers notamment), utilisez une fois **Ouvrir Google** dans **Réglages → WhatsApp**, bloc **Chrome pour les formulaires**, et connectez-vous. Ce Chrome se ferme avec l’application. Si Chrome refuse de démarrer, fermez la fenêtre Chrome de Finemchi restée ouverte, puis réessayez.
+Finemchi ouvre lui-même le **Chrome installé** (et non un Chrome d’automatisation), avec son propre profil sous `dataDir\chrome`, puis s’y branche. Google accepte donc la connexion dans cette fenêtre, et la session est gardée d’un lancement à l’autre. Pour les formulaires nécessitant un compte Google (dépôt de fichiers notamment), utilisez une fois **Ouvrir Google** dans **Réglages → WhatsApp**, bloc **Chrome pour les formulaires**, et connectez-vous. Chrome s’ouvre au lancement de l’application, et le branchement sur un autre Chrome se trouve sous « Avancé ». Ce Chrome se ferme avec l’application. Si Chrome refuse de démarrer, fermez la fenêtre Chrome de Finemchi restée ouverte, puis réessayez.
 
 Pour utiliser un autre Chrome à la place (facultatif), lancez une **instance séparée** avec un profil de données distinct :
 

@@ -113,6 +113,7 @@ app.whenReady().then(async () => {
     runtimeStarted = true
     createWindow()
     publish(runtime.getState())
+    runtime.dispatch({ type: 'browser.show' }).catch(() => {})
   } catch (error) {
     dialog.showErrorBox('Démarrage impossible', error.message)
     app.quit()
