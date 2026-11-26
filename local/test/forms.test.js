@@ -180,6 +180,26 @@ test('liste Google : ouvre les options différées et ignore le choix provisoire
   assert.equal(posts, 0)
 })
 
+test('liste Google : une option déjà retenue n’est pas recliquée, la liste reste fermée', async t => {
+  const browser = await puppeteer.launch({ channel:'chrome', headless:true, args:['--disable-background-networking'] })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  await page.setRequestInterception(true)
+  // Comme Google : cliquer l'option déjà choisie ne referme pas la liste.
+  const option = (value, selected) => `<div role="option" data-value="${value}" aria-selected="${selected}" onclick="event.stopPropagation(); if(this.getAttribute('aria-selected')==='true') return; this.parentNode.querySelectorAll('[role=option]').forEach(x=>x.setAttribute('aria-selected',x===this)); const l=this.closest('[role=listbox]'); l.setAttribute('aria-expanded','false'); this.parentNode.hidden=true">${value}</div>`
+  const body = `<html><meta charset="utf-8"><h1>Test</h1><form action="./formResponse">
+    ${item('Quel est votre pays de 1er choix ?', `<div role="listbox" aria-expanded="false" onclick="const m=this.querySelector('.menu'); m.hidden=!m.hidden; this.setAttribute('aria-expanded', !m.hidden)"><div class="menu" hidden>${option('Portugal', false)}${option('Espagne', true)}</div></div>`)}
+    <button type="submit">Envoyer</button></form></html>`
+  page.on('request', request => {
+    if (request.method() === 'POST') return request.abort()
+    if (request.url() === url) return request.respond({ contentType:'text/html; charset=utf-8', body })
+    return request.abort()
+  })
+  const result = await prepareLocalForm(page, { url }, { destinations:['Espagne'] }, { ask:() => assert.fail('Espagne est dans la liste') })
+  assert.equal(result.status, 'ready')
+  assert.equal(await page.$eval('[role=listbox]', element => element.getAttribute('aria-expanded')), 'false')
+})
+
 test('Chrome suit tous les rangs et deux sections homonymes, puis attend Envoyer sans POST', async t => {
   const browser = await puppeteer.launch({ channel:'chrome', headless:true, args:['--disable-background-networking'] })
   t.after(() => browser.close())

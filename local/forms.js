@@ -142,6 +142,33 @@ async function clickElement(handle) {
   })
 }
 
+// La liste porte-t-elle déjà ce choix ? (fermée, sauf si open vaut true)
+function listChoice(root, expected, open = false) {
+  const list = root.querySelector('[role=listbox]')
+  if (!list || (list.getAttribute('aria-expanded') === 'true') !== open) return false
+  if (list.dataset.value === expected || list.dataset.answerValue === expected) return true
+  const selected = [...root.querySelectorAll('[role=option][aria-selected="true"]')].map(option =>
+    option.dataset.value ?? option.dataset.answerValue ?? option.getAttribute('aria-label') ?? option.innerText.trim())
+  return selected.length === 1 && selected[0] === expected
+}
+
+// Un onglet caché (fenêtre réduite) n'est plus dessiné : Google Forms ignore alors les clics.
+async function ensureVisible(page) {
+  if (await page.evaluate(() => document.visibilityState) === 'visible') return
+  try {
+    const session = await page.createCDPSession()
+    const { windowId } = await session.send('Browser.getWindowForTarget')
+    const { bounds } = await session.send('Browser.getWindowBounds', { windowId })
+    if (bounds.windowState === 'minimized') await session.send('Browser.setWindowBounds', { windowId, bounds:{ windowState:'normal' } })
+    await session.detach()
+  } catch {}
+  await page.bringToFront()
+  await delay(500)
+  if (await page.evaluate(() => document.visibilityState) !== 'visible') {
+    throw new LocalFormAnswerError('Chrome est réduit ou caché : affiche la fenêtre du formulaire, puis reprends.')
+  }
+}
+
 async function questionItem(page, question) {
   const changed = 'La question a changé pendant la préparation : ' + question.label
   if (!/^[a-f\d-]{36}$/i.test(question.token)) throw new LocalFormError(changed)
@@ -309,6 +336,9 @@ async function answerQuestion(page, question, answer, pdfDirectory) {
       if (cleared) return
       if (!listbox) throw new LocalFormAnswerError('Efface la réponse du brouillon dans Chrome : ' + question.label)
     }
+    // Recliquer l'option déjà retenue laisse la liste Google ouverte : on la garde telle quelle.
+    if (listbox && values.length === 1 && await item.evaluate(listChoice, values[0])) return
+    await ensureVisible(page)
     if (listbox && await listbox.evaluate(element => element.getAttribute('aria-expanded') !== 'true')) await clickElement(listbox)
     const handle = await page.waitForFunction((root, expected) => {
       const list = root.querySelector('[role=listbox]')
@@ -329,6 +359,12 @@ async function answerQuestion(page, question, answer, pdfDirectory) {
     try {
       await clickElement(handle.asElement())
     } finally { await handle.dispose() }
+    if (listbox && values.length === 1) {
+      await delay(300)
+      if (await listbox.evaluate(element => element.getAttribute('aria-expanded') === 'true') && await item.evaluate(listChoice, values[0], true)) {
+        await page.keyboard.press('Escape')
+      }
+    }
   } else if (question.kind === 'file') {
     if (answer != null) await assertPdf(answer, pdfDirectory).catch(error => { throw new LocalFormAnswerError(error.message) })
     if (question.selected.length) {
@@ -461,6 +497,7 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
   if (!responseUrl(job?.url)) throw new LocalFormError('Seul un lien de réponse Google Forms est accepté.')
   signal?.throwIfAborted()
   await page.bringToFront()
+  await ensureVisible(page).catch(() => {})
   const requestedId = formIdentity(job.url)
   if (!resume) await page.goto(job.url, { waitUntil:'domcontentloaded', timeout:20000 })
   if (resume && !formIdentity(page.url())) {

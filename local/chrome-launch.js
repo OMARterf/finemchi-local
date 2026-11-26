@@ -25,7 +25,12 @@ async function launch({ userDataDir, defaultViewport }, spawnChrome = spawn) {
     '--no-first-run',
     '--no-default-browser-check',
     // Chromium active navigator.webdriver dès que le port de débogage vaut 0.
-    '--disable-blink-features=AutomationControlled'
+    '--disable-blink-features=AutomationControlled',
+    // Sans elles, Chrome met en veille l'onglet d'une fenêtre recouverte : Google Forms ne réagit plus aux clics.
+    '--disable-backgrounding-occluded-windows',
+    '--disable-renderer-backgrounding',
+    '--disable-background-timer-throttling',
+    '--disable-features=CalculateNativeWinOcclusion'
   ], { stdio: 'ignore' })
 
   let exited = false
