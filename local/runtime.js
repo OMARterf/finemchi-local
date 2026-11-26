@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, rm } from 'node:fs/promises'
 import { basename, join } from 'node:path'
-import puppeteer from 'puppeteer'
+import chromeDriver from './chrome-launch.js'
 import { createRuntimeStore } from './runtime-store.js'
 import { chatSummary, cleanPhone, createWhatsAppSession, isChatId } from './runtime-whatsapp.js'
 import { formOpenState, prepareLocalForm, isFormSubmitted, LocalFormAnswerError } from './forms.js'
@@ -94,7 +94,7 @@ export function createLocalRuntime({
   prepareForm = prepareLocalForm,
   checkSubmitted = isFormSubmitted,
   detectForm = formOpenState,
-  browserDriver = puppeteer,
+  browserDriver = chromeDriver,
   secrets = { get: async provider => process.env[provider === 'deepseek' ? 'DEEPSEEK_API_KEY' : 'CEREBRAS_API_KEY'] || '', set: async () => { throw Error('Stockage sécurisé indisponible.') }, clear: async () => {} },
   suggest = suggestFormAnswers,
   onNotify = () => {},
