@@ -92,6 +92,22 @@ h2{margin:0 0 var(--s3);font:600 13px/1.3 var(--sans);color:var(--dim)}
 .steps li.done{border-top-color:var(--green);color:var(--dim)}
 .steps li.now{border-top-color:var(--cyan);color:var(--text);font-weight:600}
 .steps li.now b{color:var(--cyan)}
+.steps li.stopped,.steps li.stopped b{border-color:var(--red);color:var(--red)}
+
+.schedule-info{display:flex;flex-wrap:wrap;gap:var(--s2) var(--s4);margin-bottom:var(--s5);color:var(--dim);font-size:13px}
+.schedule-info b{color:var(--text)}
+.schedule-plan{display:grid;gap:var(--s4);max-width:540px;margin-top:var(--s6)}
+.schedule-plan input[type=time]{width:auto;min-width:150px}
+.schedule-plan input[aria-invalid=true]{border-color:var(--red)}
+.schedule-plan .error-text{margin:var(--s2) 0 0;font-size:13px}
+.schedule-submit{display:flex;align-items:center;flex-wrap:wrap;gap:var(--s2) var(--s4)}
+.schedule-submit p{margin:0}
+.schedule-wait{margin-top:var(--s6);padding:var(--s5);border:1px solid var(--line-2);border-radius:2px;background:var(--pane);overflow-wrap:anywhere}
+.schedule-wait > p{margin:var(--s3) 0 0}
+.schedule-count{font-size:clamp(32px,6vw,64px);line-height:1.1;margin:var(--s2) 0 var(--s3)}
+.schedule-state{display:inline-block;padding:4px 8px;border-radius:2px;color:var(--amber);background:var(--amber-bg);font-size:12px;font-weight:600}
+.schedule-state.reloading{color:var(--cyan);background:var(--cyan-bg)}
+.other-form{margin-top:var(--s7);padding-top:var(--s5);border-top:1px solid var(--line-2)}
 
 
 /* Boutons */

@@ -4,7 +4,7 @@ import { basename, join } from 'node:path'
 import puppeteer from 'puppeteer'
 import { createRuntimeStore } from './runtime-store.js'
 import { chatSummary, cleanPhone, createWhatsAppSession, isChatId } from './runtime-whatsapp.js'
-import { prepareLocalForm, isFormSubmitted } from './forms.js'
+import { formOpenState, prepareLocalForm, isFormSubmitted } from './forms.js'
 import { suggestFormAnswers } from './form-ai.js'
 import { assertPdf, documentSlots, normalizeLabel, savePdf } from './documents.js'
 import { committees, englishLevels, faculties, programs } from './exchange-options.js'
@@ -12,6 +12,8 @@ import { committees, englishLevels, faculties, programs } from './exchange-optio
 const formPath = /^\/forms\/(?:u\/\d+\/)?d\/((?:e\/)?[\w-]+)\/viewform\/?$/i
 const shortPath = /^\/[\w-]+\/?$/
 const startMargin = 5 * 60 * 1000
+const scheduleLead = 20000
+const scheduleHour = 60 * 60 * 1000
 
 function formKey(raw) {
   try {
@@ -50,6 +52,7 @@ const initial = () => ({
   parked: [],
   cancelled: [],
   doneKeys: [],
+  schedule: null,
   monitoring: false,
   monitorSince: null,
   checkpoints: {},
@@ -90,11 +93,13 @@ export function createLocalRuntime({
   createSession = createWhatsAppSession,
   prepareForm = prepareLocalForm,
   checkSubmitted = isFormSubmitted,
+  detectForm = formOpenState,
   browserDriver = puppeteer,
   secrets = { get: async provider => process.env[provider === 'deepseek' ? 'DEEPSEEK_API_KEY' : 'CEREBRAS_API_KEY'] || '', set: async () => { throw Error('Stockage sécurisé indisponible.') }, clear: async () => {} },
   suggest = suggestFormAnswers,
   onNotify = () => {},
-  reconnectDelays = [5000, 15000, 60000, 180000]
+  reconnectDelays = [5000, 15000, 60000, 180000],
+  scheduleClock = { now: Date.now, setTimeout, clearTimeout }
 } = {}) {
   if (!dataDir) throw Error('Dossier de données locales requis.')
   const store = createRuntimeStore(dataDir)
@@ -108,6 +113,7 @@ export function createLocalRuntime({
   let aiKeyPresent = false
   let aiRequest
   let aiRevision = 0
+  let scheduleTimer, schedulePage, scheduleRun
   const tasks = new Set()
   const pages = new Map()
   const readKey = async provider => { try { return await secrets.get(provider) } catch { return '' } }
@@ -250,7 +256,8 @@ export function createLocalRuntime({
     const at = Number(message.timestamp) * 1000
     if (!state.monitoring || !state.selectedChatIds.includes(chatId) || !messageId ||
         !Number.isFinite(at) || at < Math.floor((minimumAt ?? Math.max((state.monitorSince ?? 0) - startMargin, state.checkpoints[chatId] ?? 0)) / 1000) * 1000) return
-    const known = new Set([...state.doneKeys, ...state.queue.flatMap(keysFor), ...state.parked.flatMap(keysFor), ...state.cancelled.flatMap(keysFor), ...keysFor(state.activeJob)])
+    const scheduledKey = state.schedule?.status !== 'abandoned' && formKey(state.schedule?.url)
+    const known = new Set([...state.doneKeys, ...state.queue.flatMap(keysFor), ...state.parked.flatMap(keysFor), ...state.cancelled.flatMap(keysFor), ...keysFor(state.activeJob), scheduledKey])
     for (const url of formLinks(body)) {
       const key = formKey(url)
       if (!key || known.has(key)) continue
@@ -306,6 +313,129 @@ export function createLocalRuntime({
     try { return await browserOpening } finally { browserOpening = null }
   }
 
+  function schedulePending(schedule = state.schedule) {
+    return !stopped && schedule === state.schedule && ['waiting', 'reloading'].includes(schedule?.status)
+  }
+
+  function takeSchedulePage() {
+    scheduleClock.clearTimeout(scheduleTimer)
+    scheduleTimer = null
+    const tab = schedulePage
+    schedulePage = null
+    return tab
+  }
+
+  function armSchedule(schedule, due, reload = false) {
+    if (!schedulePending(schedule)) return
+    scheduleClock.clearTimeout(scheduleTimer)
+    const deadline = schedule.at + scheduleHour
+    scheduleTimer = scheduleClock.setTimeout(() => {
+      scheduleTimer = null
+      if (!schedulePending(schedule)) return
+      return background(scheduleClock.now() >= deadline ? abandonSchedule(schedule) : pollSchedule(schedule, reload))
+    }, Math.max(0, Math.min(due, deadline) - scheduleClock.now()))
+  }
+
+  async function abandonSchedule(schedule) {
+    schedule.status = 'abandoned'
+    const tab = takeSchedulePage()
+    try { onNotify({ title: 'Finemchi : formulaire abandonné', body: 'Le formulaire ne s’est pas ouvert dans l’heure.' }) } catch {}
+    await Promise.all([save(), tab?.close().catch(() => {})])
+    background(pump())
+  }
+
+  async function pollSchedule(schedule, reloadNow = false) {
+    if (!schedulePending(schedule)) return
+    const startedAt = scheduleClock.now()
+    const deadline = schedule.at + scheduleHour
+    if (startedAt >= deadline) return abandonSchedule(schedule)
+    if (scheduleRun?.schedule === schedule) {
+      if (reloadNow && !scheduleRun.reload) scheduleRun.reloadNow = true
+      return
+    }
+    const reload = reloadNow || Boolean(schedulePage || schedule.error || schedule.reloads)
+    const run = { schedule, reload, reloadNow: false }
+    scheduleRun = run
+    // Pendant la navigation, seul le délai d’abandon reste armé.
+    armSchedule(schedule, deadline)
+    if (reload) {
+      schedule.status = 'reloading'
+      schedule.reloads++
+      background(save())
+    }
+    let tab = schedulePage
+    let result
+    try {
+      if (!tab || tab.isClosed?.()) {
+        const connected = await ensureBrowser()
+        if (!schedulePending(schedule)) return
+        tab = await connected.newPage()
+        if (!schedulePending(schedule)) {
+          await tab.close().catch(() => {})
+          return
+        }
+        schedulePage = tab
+      }
+      const options = { waitUntil: 'domcontentloaded', timeout: 20000 }
+      // Une redirection vers closedform ou la connexion doit repasser par le lien d’origine.
+      const response = reload && tab.url() === schedule.url ? await tab.reload(options) : await tab.goto(schedule.url, options)
+      if (!schedulePending(schedule)) return
+      result = await detectForm(tab)
+      const http = response?.status?.()
+      if (result.status === 'unknown' && http >= 400) result.error = `Google Forms a répondu avec le code HTTP ${http}.`
+    } catch (error) {
+      result = { status: 'unknown', error: 'Impossible de charger le formulaire : ' + (error.message || String(error)) }
+    } finally {
+      if (scheduleRun === run) scheduleRun = null
+    }
+    if (!schedulePending(schedule)) return
+    if (scheduleClock.now() >= deadline) return abandonSchedule(schedule)
+    if (result.status === 'open') {
+      const key = formKey(schedule.url)
+      const canonical = formKey(tab.url())
+      const keys = new Set([key, canonical].filter(Boolean))
+      if (state.doneKeys.some(done => keys.has(done))) {
+        if (!state.doneKeys.includes(key)) state.doneKeys.push(key)
+        state.notice = 'Ce formulaire a déjà été envoyé.'
+        return clearSchedule()
+      }
+      schedule.status = 'open'
+      schedule.openedAt = scheduleClock.now()
+      schedule.error = null
+      state.queue = state.queue.filter(job => !keysFor(job).some(known => keys.has(known)))
+      state.queue.unshift({ id: randomUUID(), key, aliases: [], url: schedule.url, receivedAt: schedule.openedAt, status: 'queued' })
+      scheduleClock.clearTimeout(scheduleTimer)
+      scheduleTimer = null
+      await save()
+      background(pump())
+      return
+    }
+    const first = schedule.at - scheduleLead
+    const cadence = startedAt < schedule.at ? 3000 : 1000
+    const anchor = startedAt < schedule.at ? first : schedule.at
+    const next = startedAt < first ? first : startedAt + cadence - (startedAt - anchor) % cadence
+    armSchedule(schedule, run.reloadNow ? scheduleClock.now() : Math.min(next, startedAt < schedule.at ? schedule.at : deadline), run.reloadNow)
+    const error = result.error ?? null
+    if (schedule.error !== error) {
+      schedule.error = error
+      await save()
+    }
+  }
+
+  function isScheduledJob(job) {
+    return job && state.schedule?.status === 'open' && job.key === formKey(state.schedule.url)
+  }
+
+  async function clearSchedule() {
+    const activeScheduled = isScheduledJob(state.activeJob)
+    state.queue = state.queue.filter(job => !isScheduledJob(job))
+    state.schedule = null
+    const tab = takeSchedulePage()
+    if (activeScheduled) return cancelActive()
+    await Promise.all([save(), tab?.close().catch(() => {})])
+    background(pump())
+  }
+
   async function prepareActive(resume = false) {
     if (preparing || !state.activeJob || stopped) return
     preparing = true
@@ -317,8 +447,8 @@ export function createLocalRuntime({
     })
     const withAbort = promise => Promise.race([promise, aborted])
     state.activeJob.status = 'preparing'
-    await save()
     try {
+      await withAbort(save())
       if (!page || page.isClosed?.()) {
         const connected = await withAbort(ensureBrowser())
         const opening = connected.newPage()
@@ -335,6 +465,7 @@ export function createLocalRuntime({
       const aiSettings = { ...state.ai }
       const revision = aiRevision
       const aiKey = aiSettings.mode === 'off' ? '' : await readKey(aiSettings.provider)
+      if (run.abort.signal.aborted) return
       const remembered = { ...state.aiRemembered }
       const ai = aiKey ? { mode: aiSettings.mode, remembered, suggest: async args => {
         if (revision !== aiRevision || run.abort.signal.aborted) return new Map()
@@ -345,7 +476,7 @@ export function createLocalRuntime({
         try { return await suggest({ ...args, provider: aiSettings.provider, apiKey: aiKey, signal: controller.signal, onStatus: code => { state.aiStatus = String(code || ''); background(save()) } }) }
         finally { run.abort.signal.removeEventListener('abort', abort); if (aiRequest === controller) aiRequest = null }
       } } : { mode: 'off', remembered }
-      const result = await withAbort(prepareForm(page, job, profile, {
+      const result = await withAbort(prepareForm(run.page, job, profile, {
         ai,
         ask: question => new Promise((resolve, reject) => {
           if (run.abort.signal.aborted || state.activeJob?.id !== run.id) return reject(run.abort.signal.reason)
@@ -376,9 +507,11 @@ export function createLocalRuntime({
       if (run.abort.signal.aborted || state.activeJob?.id !== run.id) return
       if (error instanceof DuplicateForm) {
         state.doneKeys.push(...keysFor(state.activeJob))
+        if (isScheduledJob(state.activeJob)) state.schedule = null
         state.activeJob = null
-        await page?.close().catch(() => {})
+        const tab = page
         page = null
+        await tab?.close().catch(() => {})
         await save()
         return
       }
@@ -421,28 +554,39 @@ export function createLocalRuntime({
   }
 
   async function pump() {
-    if (preparing || !state.queue.length || stopped) return
+    if (preparing || !state.queue.length || stopped || schedulePending() || isScheduledJob(state.activeJob)) return
+    const scheduled = state.schedule?.status === 'open'
+    const index = scheduled ? state.queue.findIndex(isScheduledJob) : 0
+    if (index < 0) return
     if (state.activeJob) {
       if (!['ready', 'paused'].includes(state.activeJob.status)) return
       park()
     }
-    state.activeJob = { ...state.queue.shift(), status: 'preparing' }
-    await prepareActive()
+    const [job] = state.queue.splice(index, 1)
+    state.activeJob = { ...job, status: 'preparing' }
+    if (scheduled) page = takeSchedulePage()
+    await prepareActive(Boolean(page && !page.isClosed?.()))
   }
 
-  async function cancelActive(id) {
-    focus(id)
-    if (!state.activeJob) return
+  function detachActive() {
     pendingResume = false
     currentRun?.abort.abort(Error('Préparation annulée.'))
     answerQuestion?.reject(Error('Préparation annulée.'))
     answerQuestion = null
     state.question = null
+    state.activeJob = null
+    const tab = page
+    page = null
+    return tab
+  }
+
+  async function cancelActive(id) {
+    focus(id)
+    if (!state.activeJob) return
+    if (isScheduledJob(state.activeJob)) state.schedule = null
     const { answers, error, ...cancelledJob } = state.activeJob
     state.cancelled.push({ ...cancelledJob, status: 'cancelled' })
-    state.activeJob = null
-    await page?.close().catch(() => {})
-    page = null
+    await detachActive()?.close().catch(() => {})
     await save()
     if (!preparing) background(pump())
   }
@@ -459,6 +603,34 @@ export function createLocalRuntime({
   async function dispatch(action) {
     if (!action || typeof action.type !== 'string') throw Error('Action invalide.')
     switch (action.type) {
+      case 'schedule.set': {
+        const url = typeof action.url === 'string' ? action.url.trim() : ''
+        const key = formKey(url)
+        if (!key) throw Error('Colle un lien Google Forms (forms.gle/… ou docs.google.com/forms/…).')
+        const { at } = action
+        if (!Number.isFinite(at)) throw Error('Choisis une heure d’ouverture valide.')
+        const now = scheduleClock.now()
+        if (at > now + 7 * 24 * scheduleHour) throw Error('Choisis une ouverture dans les 7 prochains jours.')
+        if (at < now - scheduleHour) throw Error('L’heure d’ouverture est passée depuis plus d’une heure.')
+        if (state.doneKeys.includes(key)) throw Error('Ce formulaire a déjà été envoyé.')
+        const tabs = [takeSchedulePage(), detachActive(), ...pages.values()]
+        pages.clear()
+        state.queue = []
+        state.parked = []
+        state.cancelled = []
+        const schedule = { url, at, status: 'waiting', reloads: 0, openedAt: null, error: null }
+        state.schedule = schedule
+        await Promise.all([save(), ...tabs.map(tab => tab?.close().catch(() => {}))])
+        if (scheduleTimer == null && scheduleRun?.schedule !== schedule) armSchedule(schedule, at - scheduleLead)
+        return getState()
+      }
+      case 'schedule.reloadNow':
+        if (!schedulePending()) throw Error('Aucun formulaire en attente à recharger.')
+        background(pollSchedule(state.schedule, true))
+        return getState()
+      case 'schedule.cancel':
+        await clearSchedule()
+        return getState()
       case 'ai.save': {
         if (!['off', 'assisted', 'auto'].includes(action.mode) || !['deepseek', 'cerebras'].includes(action.provider) || typeof action.key !== 'string' || action.key.length > 4096) throw Error('Paramètres IA invalides.')
         if (action.key.trim()) await secrets.set(action.provider, action.key.trim())
@@ -595,9 +767,7 @@ export function createLocalRuntime({
         if (job?.status !== 'uncertain') throw Error('Aucun envoi incertain à préparer à nouveau.')
         const { answers, error, title, ...fresh } = job
         state.queue.unshift({ ...fresh, status: 'queued' })
-        state.activeJob = null
-        await page?.close().catch(() => {})
-        page = null
+        await detachActive()?.close().catch(() => {})
         await save()
         background(pump())
         return getState()
@@ -606,26 +776,29 @@ export function createLocalRuntime({
         focus(action.id)
         if (!state.activeJob) throw Error('Aucun formulaire à reprendre.')
         if (state.activeJob.status === 'ready') {
-          if (!page || page.isClosed?.()) {
+          const job = state.activeJob
+          const tab = page
+          if (!tab || tab.isClosed?.()) {
             state.activeJob.status = 'uncertain'
             state.activeJob.error = 'L’onglet du formulaire a été fermé. Vérifie l’envoi dans Google Forms avant de confirmer ou d’ignorer ce formulaire.'
             await save()
             return getState()
           }
-          const expected = keysFor(state.activeJob).find(key => key?.startsWith('form:'))
+          const expected = keysFor(job).find(key => key?.startsWith('form:'))
           let submitted = false
-          try { submitted = await checkSubmitted(page, expected) } catch (error) {
-            if (!page.isClosed?.()) throw error
-            state.activeJob.status = 'uncertain'
-            state.activeJob.error = 'L’onglet du formulaire a été fermé. Vérifie l’envoi dans Google Forms avant de confirmer ou d’ignorer ce formulaire.'
+          try { submitted = await checkSubmitted(tab, expected) } catch (error) {
+            if (state.activeJob !== job) return getState()
+            if (!tab.isClosed?.()) throw error
+            job.status = 'uncertain'
+            job.error = 'L’onglet du formulaire a été fermé. Vérifie l’envoi dans Google Forms avant de confirmer ou d’ignorer ce formulaire.'
             await save()
             return getState()
           }
+          if (state.activeJob !== job) return getState()
           if (!submitted) throw Error('La confirmation de ce formulaire Google Forms n’est pas visible. Termine l’envoi dans Chrome ou annule.')
-          state.doneKeys.push(...keysFor(state.activeJob))
-          state.activeJob = null
-          await page.close().catch(() => {})
-          page = null
+          state.doneKeys.push(...keysFor(job))
+          if (isScheduledJob(job)) state.schedule = null
+          await detachActive()?.close().catch(() => {})
           await save()
           background(pump())
           return getState()
@@ -639,9 +812,8 @@ export function createLocalRuntime({
         focus(action.id)
         if (state.activeJob?.status !== 'uncertain') throw Error('Aucun envoi incertain à confirmer.')
         state.doneKeys.push(...keysFor(state.activeJob))
-        state.activeJob = null
-        await page?.close().catch(() => {})
-        page = null
+        if (isScheduledJob(state.activeJob)) state.schedule = null
+        await detachActive()?.close().catch(() => {})
         await save()
         background(pump())
         return getState()
@@ -665,7 +837,7 @@ export function createLocalRuntime({
         if (endpoint.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(endpoint.hostname) || endpoint.username || endpoint.password) {
           throw Error('La connexion Chrome doit utiliser un port local.')
         }
-        if (state.activeJob || state.parked.length) throw Error('Termine le formulaire ouvert avant de changer de session Chrome.')
+        if (state.activeJob || state.parked.length || schedulePage || scheduleRun?.schedule === state.schedule) throw Error('Termine le formulaire ouvert avant de changer de session Chrome.')
         if (browser) {
           const old = browser
           browser = null
@@ -683,7 +855,7 @@ export function createLocalRuntime({
         break
       }
       case 'browser.useDedicated':
-        if (state.activeJob || state.parked.length) throw Error('Termine le formulaire ouvert avant de changer de session Chrome.')
+        if (state.activeJob || state.parked.length || schedulePage || scheduleRun?.schedule === state.schedule) throw Error('Termine le formulaire ouvert avant de changer de session Chrome.')
         if (browser) {
           const old = browser
           browser = null
@@ -730,6 +902,10 @@ export function createLocalRuntime({
       } else if (job.status !== 'uncertain') job.status = 'paused'
     }
     await save()
+    if (schedulePending()) {
+      if (scheduleClock.now() >= state.schedule.at + scheduleHour) await abandonSchedule(state.schedule)
+      else armSchedule(state.schedule, state.schedule.at - scheduleLead)
+    }
     if (state.whatsappEnabled && state.monitoring) background(startSession())
     if (state.queue.length) background(pump())
   }
@@ -739,11 +915,14 @@ export function createLocalRuntime({
   async function stop({ keepBrowser = false } = {}) {
     stopped = true
     clearTimeout(reconnectTimer)
+    reconnectTimer = null
+    const scheduleTab = takeSchedulePage()
     ++sessionGeneration
     currentRun?.abort.abort(Error('Application fermée.'))
     answerQuestion?.reject(Error('Application fermée.'))
     answerQuestion = null
     for (const job of [state.activeJob, ...state.parked]) if (job && !['ready', 'uncertain'].includes(job.status)) job.status = 'paused'
+    await scheduleTab?.close().catch(() => {})
     await documentWrites
     await save()
     if (session) await closeSession()

@@ -5,11 +5,37 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import puppeteer from 'puppeteer'
 import { assertPdf, pdfCandidates } from '../documents.js'
-import { isFormSubmitted, prepareLocalForm } from '../forms.js'
+import { formOpenState, isFormSubmitted, prepareLocalForm } from '../forms.js'
 import { matchRankedDestination } from '../ranked-destinations.js'
 
 const url = 'https://docs.google.com/forms/d/e/local-test/viewform'
 const item = (label, content) => `<div role="listitem"><div role="heading">${label} *</div>${content}</div>`
+
+test('Chrome distingue le formulaire ouvert, les fermetures Google et les autres pages', async t => {
+  const browser = await puppeteer.launch({ channel: 'chrome', headless: true, args: ['--disable-background-networking'] })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  await page.setRequestInterception(true)
+  let body
+  page.on('request', request => request.isNavigationRequest()
+    ? request.respond({ contentType: 'text/html; charset=utf-8', body }) : request.abort())
+  const cases = [
+    [url, '<form action="./formResponse"><input></form>', 'open'],
+    [url.replace('viewform', 'closedform'), '<p>Inscription</p>', 'closed'],
+    [url, '<p>Le formulaire n’accepte plus de réponses.</p>', 'closed'],
+    [url, '<p>Le formulaire N\'ACCEPTE PLUS DE REPONSES.</p>', 'closed'],
+    [url, '<p>This form is no longer accepting responses.</p>', 'closed'],
+    [url, '<p>Cette page est indisponible.</p>', 'unknown'],
+    ['https://accounts.google.com/signin', '<p>Connexion</p>', 'unknown']
+  ]
+  for (const [address, html, status] of cases) {
+    body = html
+    await page.goto(address)
+    const result = await formOpenState(page)
+    assert.equal(result.status, status, html)
+    if (status === 'unknown') assert.ok(result.error)
+  }
+})
 
 test('PDF : le contrôle du dossier refuse aussi un lien vers un fichier externe', async t => {
   const folder = await mkdtemp(join(tmpdir(), 'local-pdf-'))

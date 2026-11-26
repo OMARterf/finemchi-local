@@ -78,6 +78,9 @@ let answerPending = false
 let facultyConfirmed = true
 const profileDraft = new Map()
 let destinationsDraft
+let scheduleDraft = { url: '', time: '' }
+let scheduleError = ''
+let countdownTimer
 
 const rendered = new WeakMap()
 const active = () => state.activeJob
@@ -131,12 +134,14 @@ async function run(work, success) {
   }
 }
 
+async function sendAction(action) {
+  const version = stateVersion
+  const next = await bridge.dispatch(action)
+  if (version === stateVersion && next) receiveState(next)
+}
+
 function dispatch(action, success) {
-  return run(async () => {
-    const version = stateVersion
-    const next = await bridge.dispatch(action)
-    if (version === stateVersion && next) receiveState(next)
-  }, success)
+  return run(() => sendAction(action), success)
 }
 
 const button = (type, label, classes = '', id) => `<button type="button" class="btn${classes ? ` ${classes}` : ''}" data-action="${type}"${id === undefined ? '' : ` data-job-id="${esc(id)}"`}>${label}</button>`
@@ -169,12 +174,93 @@ function aiStatusText(code) {
 
 function steps(status) {
   const current = { preparing: 1, question: 2, ready: 3, paused: 1, uncertain: 3 }[status] ?? 0
-  const needsAttention = ['question', 'paused', 'uncertain'].includes(status)
   const labels = ['Lien reçu', 'Remplissage', 'Questions', 'Envoi dans Chrome']
+  return formSteps(labels, current, ['question', 'paused', 'uncertain'].includes(status) ? 'now attention' : 'now')
+}
+
+function formSteps(labels, current, currentClass = 'now') {
   return `<ol class="steps" aria-label="Étapes du formulaire">${labels.map((label, index) => {
-    const classes = index < current ? 'done' : index === current ? `now${needsAttention ? ' attention' : ''}` : ''
-    return `<li class="${classes}"${index === current ? ' aria-current="step"' : ''}><b>${index + 1}/${labels.length}</b>${label}</li>`
+    const classes = index < current ? 'done' : index === current ? currentClass : ''
+    return `<li class="${classes}"${index === current ? ' aria-current="step"' : ''}><b>${index + 1}/${labels.length}</b>${esc(label)}</li>`
   }).join('')}</ol>`
+}
+
+const plannedTime = new Intl.DateTimeFormat('fr-FR', { hour: '2-digit', minute: '2-digit' })
+const openedTime = new Intl.DateTimeFormat('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+
+function scheduleTimestamp(time) {
+  if (!time) return null
+  const [hours, minutes] = time.split(':').map(Number)
+  const now = Date.now()
+  const at = new Date(now)
+  at.setHours(hours, minutes, 0, 0)
+  if (at.getTime() < now - 3600000) {
+    at.setDate(at.getDate() + 1)
+    at.setHours(hours, minutes, 0, 0)
+  }
+  return at.getTime()
+}
+
+function scheduleSteps(schedule, status) {
+  const abandoned = schedule.status === 'abandoned'
+  const current = abandoned ? 1 : schedule.status === 'open' ? (status === 'ready' || status === 'uncertain' ? 3 : 2) : Number(schedule.reloads > 0)
+  const labels = ['Ouverture du lien', abandoned ? 'Abandon après 1 h' : `Rechargement n° ${schedule.reloads}`, 'Formulaire ouvert, remplissage', 'Prêt, clique sur Envoyer dans Chrome']
+  return formSteps(labels, current, abandoned ? 'stopped' : 'now')
+}
+
+function scheduleInfo(schedule) {
+  return `<div class="schedule-info">
+    <span>Ouverture prévue <b class="mono">${esc(plannedTime.format(schedule.at))}</b></span>
+    <span>Rechargements <b class="mono">${esc(schedule.reloads)}</b></span>
+    ${schedule.openedAt != null ? `<span>Ouvert à <b class="mono">${esc(openedTime.format(schedule.openedAt))}</b></span>` : ''}
+  </div>`
+}
+
+function scheduleCard(schedule) {
+  if (!schedule) return `<h1>Programmer un formulaire</h1>
+    <p class="lede">Colle le lien et l’heure d’ouverture. Finemchi recharge le lien jusqu’à ce que le formulaire s’ouvre, puis le remplit.</p>
+    <form id="schedule-form" class="schedule-plan" novalidate>
+      <div class="field">
+        <label for="schedule-url">Lien du formulaire</label>
+        <input id="schedule-url" name="url" type="url" value="${esc(scheduleDraft.url)}" placeholder="https://forms.gle/…" spellcheck="false" aria-describedby="schedule-error"${scheduleError ? ' aria-invalid="true"' : ''}>
+        <p id="schedule-error" class="error-text" role="alert"${scheduleError ? '' : ' hidden'}>${esc(scheduleError)}</p>
+      </div>
+      <div class="field">
+        <label for="schedule-time">Heure d’ouverture</label>
+        <input id="schedule-time" name="time" type="time" value="${esc(scheduleDraft.time)}" class="mono">
+      </div>
+      <div class="schedule-submit"><button type="submit" class="btn go">Programmer</button><p class="note">Si le formulaire ne s’ouvre pas dans l’heure, Finemchi abandonne.</p></div>
+    </form>`
+  if (schedule.status === 'open') return scheduleInfo(schedule) + currentForm(schedule)
+  const abandoned = schedule.status === 'abandoned'
+  return `${scheduleInfo(schedule)}
+    <h1 id="schedule-heading">${abandoned ? 'Formulaire abandonné' : 'En attente de l’ouverture'}</h1>
+    ${scheduleSteps(schedule)}
+    <div class="schedule-wait">
+      ${abandoned ? '<p>Aucune ouverture en 1 h.</p>' : `<div id="schedule-countdown">
+        <div class="note">Ouverture dans</div>
+        <div class="schedule-count mono" id="schedule-count"></div>
+      </div><span id="schedule-state" class="schedule-state mono"></span>`}
+      ${schedule.error ? `<p class="error-text">${esc(schedule.error)}</p>` : ''}
+      <div class="actions">${abandoned ? button('schedule.reprogram', 'Reprogrammer', 'go') : button('schedule.reloadNow', 'Recharger maintenant') + button('schedule.cancel', 'Annuler', 'quiet danger')}</div>
+    </div>`
+}
+
+function updateCountdown() {
+  const count = $('#schedule-count')
+  if (!count) return
+  const { at, reloads, status } = state.schedule
+  const seconds = Math.max(0, Math.ceil((at - Date.now()) / 1000))
+  const before = seconds > 0
+  const parts = [Math.floor(seconds / 60) % 60, seconds % 60]
+  if (seconds >= 3600) parts.unshift(Math.floor(seconds / 3600))
+  count.textContent = parts.map(part => String(part).padStart(2, '0')).join(':')
+  $('#schedule-countdown').hidden = !before
+  $('#schedule-heading').textContent = before ? 'En attente de l’ouverture' : 'Le formulaire n’est pas encore ouvert'
+  const badge = $('#schedule-state')
+  const reloading = !before || status === 'reloading'
+  badge.textContent = reloading ? `Rechargement n° ${reloads}` : 'En attente'
+  badge.classList.toggle('reloading', reloading)
 }
 
 function jobNotes(job) {
@@ -196,9 +282,9 @@ function jobActions(job, isActive) {
   ].filter(Boolean).join('')
 }
 
-function currentForm() {
+function currentForm(schedule) {
   const job = active()
-  if (!job) return state.whatsappEnabled ? '' : '<h1>Aucun formulaire en cours</h1>'
+  if (!job) return schedule ? `<h1>Remplissage en cours</h1>${scheduleSteps(schedule, 'preparing')}` : ''
   const count = questions.length
   const heading = {
     queued: jobStatuses.queued,
@@ -210,7 +296,7 @@ function currentForm() {
   const title = count ? `<span class="n">${count}</span> ${count === 1 ? 'question' : 'questions'} à répondre` : heading
   return `<h1>${title}</h1>
     <p class="job-title">${esc(job.title || questions[0]?.title || job.url)}</p>
-    ${steps(job.status)}
+    ${schedule ? scheduleSteps(schedule, job.status) : steps(job.status)}
     ${job.status === 'preparing' ? '<div class="progress" role="progressbar" aria-label="Remplissage en cours"></div>' : ''}
     ${jobNotes(job)}
     ${job.status === 'ready' ? `<div class="all-done"><p>Vérifie les réponses, puis clique sur <strong>Envoyer</strong> dans Chrome.</p><div class="actions job-actions">${jobActions(job, true)}</div></div>` : ''}`
@@ -221,7 +307,7 @@ function monitor() {
   const [id] = selected()
   const name = chats().find(chat => chat.id === id)?.name || id
   const label = running ? 'Arrêter l’écoute' : 'Démarrer l’écoute'
-  return `${active() ? '<h2>Surveillance WhatsApp</h2>' : '<h1>Surveillance WhatsApp</h1><p class="lede">Finemchi ouvre les liens Google Forms reçus dans ton groupe.</p>'}
+  return `<h2>Surveillance WhatsApp</h2>
     <p class="lede">${name ? esc(name) : 'Aucun groupe sélectionné.'}</p>
     <div class="actions">
       <button class="btn go" data-action="${running ? 'monitor.stop' : 'monitor.start'}"${!running && !(connected() && id) ? ' disabled' : ''}>${label}</button>
@@ -250,16 +336,21 @@ function jobLists() {
 
 function homeSide() {
   const job = active()
+  const schedule = state.schedule
   const answers = job?.answers ?? []
   const mode = modes[ai().mode] ?? modes.off
   const ready = readyDocuments()
-  return `${job || state.whatsappEnabled ? `<section><h2>Lien reçu</h2>
-    ${job?.url ? `<div class="linkbox"><span class="u mono" title="${esc(job.url)}">${esc(job.url.replace(/^https?:\/\//, ''))}</span></div>
-      <div class="link-actions">${button('open-link', `${icon('open')}Ouvrir`)}${button('copy-link', `${icon('copy')}Copier`)}</div>
-      <details class="more" id="filled-answers">
+  const scheduledJob = schedule?.status === 'open' && schedule.url === job?.url
+  const link = (url, suffix = '') => `<div class="linkbox"><span class="u mono" title="${esc(url)}">${esc(url.replace(/^https?:\/\//, ''))}</span></div>
+    <div class="link-actions">${button('open-link' + suffix, `${icon('open')}Ouvrir`)}${button('copy-link' + suffix, `${icon('copy')}Copier`)}</div>`
+  const filled = `<details class="more" id="filled-answers">
         <summary>${answers.length} champ${answers.length === 1 ? ' rempli' : 's remplis'} depuis ta fiche</summary>
         ${answers.length ? `<div class="filled">${answers.map(({ label, value }) => `<div><span>${esc(label)}</span><span title="${esc(showValue(value))}">${esc(showValue(value))}</span></div>`).join('')}</div>` : ''}
-      </details>` : '<div class="empty">Aucun formulaire en cours.</div>'}</section>` : ''}
+      </details>`
+  return `<section><h2>Formulaire programmé</h2>
+    ${schedule ? link(schedule.url, '-scheduled') : '<div class="empty">Aucun formulaire programmé.</div>'}
+    ${scheduledJob ? filled : ''}</section>
+    ${job && !scheduledJob ? `<section><h2>Lien reçu</h2>${link(job.url)}${filled}</section>` : ''}
     <section class="kvs"><h2>Réglages actifs</h2>
       <div><div class="k">Mode</div><div class="seg wide" role="group" aria-label="Mode">
         ${Object.entries(modes).map(([value, [label]]) => `<button data-mode="${value}" aria-pressed="${value === ai().mode}">${label}</button>`).join('')}
@@ -628,7 +719,20 @@ function render() {
   })
   if (view === 'settings') renderSettings()
   const job = active()
-  update('#current-form', currentForm())
+  const schedule = state.schedule
+  const otherForm = job && schedule?.status !== 'open' ? `<div class="other-form">${currentForm()}</div>` : ''
+  const scheduleAction = $('#current-form').contains(document.activeElement) ? document.activeElement?.dataset.action : null
+  update('#current-form', scheduleCard(schedule) + otherForm)
+  if (scheduleAction === 'schedule.reloadNow' || scheduleAction === 'schedule.cancel') {
+    $(`#current-form [data-action="${scheduleAction}"]`)?.focus({ preventScroll: true })
+  }
+  updateCountdown()
+  if (view === 'home' && ['waiting', 'reloading'].includes(schedule?.status)) {
+    countdownTimer ??= setInterval(updateCountdown, 1000)
+  } else {
+    clearInterval(countdownTimer)
+    countdownTimer = null
+  }
   update('#answered', answeredRows())
   update('#form-actions', job && job.status !== 'ready' ? jobActions(job, true) : '')
   $('#monitor').hidden = !state.whatsappEnabled
@@ -643,7 +747,7 @@ function render() {
 function receiveState(next) {
   stateVersion++
   if (next.notice && state?.notice !== next.notice) notice(next.notice, 'engine')
-  if (!state && !next.profile?.fields?.some(field => field.value.trim()) && !next.activeJob) view = 'settings'
+  if (!state && !next.profile?.fields?.some(field => field.value.trim()) && !next.activeJob && !next.schedule) view = 'settings'
   state = next
 
   const differentJob = active()?.id !== activeJobId
@@ -671,6 +775,7 @@ function receiveState(next) {
 }
 
 document.addEventListener('input', ({ target }) => {
+  if (target.form?.id === 'schedule-form') scheduleDraft[target.name] = target.value
   const { profileField } = target.dataset
   if (profileField !== undefined) {
     const index = Number(profileField)
@@ -747,6 +852,24 @@ document.addEventListener('submit', async event => {
     return
   }
   switch (form.id) {
+    case 'schedule-form': {
+      const data = new FormData(form)
+      scheduleDraft = { url: data.get('url'), time: data.get('time') }
+      const submit = form.querySelector('button[type=submit]')
+      submit.disabled = true
+      try {
+        await sendAction({ type: 'schedule.set', url: scheduleDraft.url.trim(), at: scheduleTimestamp(scheduleDraft.time) })
+        scheduleError = ''
+        scheduleDraft = { url: '', time: '' }
+      } catch (error) {
+        scheduleError = error.message.replace(/^Error invoking remote method 'dispatch': Error: /, '')
+        render()
+        $('#schedule-url')?.focus()
+      } finally {
+        submit.disabled = false
+      }
+      break
+    }
     case 'pdf-form': {
       const path = new FormData(form).get('pdf')
       if (path) await answerQuestion(questions.find(question => question.type === 'file'), path)
@@ -819,6 +942,18 @@ document.addEventListener('click', async event => {
       break
     case 'copy-link':
       await run(() => bridge.copyText(active().url), 'Lien copié.')
+      break
+    case 'open-link-scheduled':
+      if (state.schedule.status === 'open' && active()?.url === state.schedule.url) await dispatch({ type: 'browser.show' })
+      else await run(() => bridge.openUrl(state.schedule.url))
+      break
+    case 'copy-link-scheduled':
+      await run(() => bridge.copyText(state.schedule.url), 'Lien copié.')
+      break
+    case 'schedule.reprogram':
+      scheduleDraft = { url: state.schedule.url, time: '' }
+      scheduleError = ''
+      if (await dispatch({ type: 'schedule.cancel' })) $('#schedule-time')?.focus()
       break
     case 'ai.clearKey':
       await dispatch({ type: action, provider: $('#ai-provider').value }, 'Clé enregistrée effacée. Une variable d’environnement reste prioritaire.')

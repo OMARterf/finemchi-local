@@ -10,7 +10,25 @@ export class LocalFormError extends Error {}
 const formSelector = 'form[action*="/formResponse"]'
 const textSelector = 'textarea, input:not([type]), input[type=text], input[type=email], input[type=number], input[type=tel]'
 const formIdentity = url => /^https:\/\/docs\.google\.com\/forms\/(?:u\/\d+\/)?d\/(?:e\/)?([^/]+)\/(?:viewform|formResponse)(?:[/?#]|$)/.exec(url)?.[1]
-const responseUrl = url => (formIdentity(url) && /\/viewform(?:[?#]|$)/.test(url)) || /^https:\/\/forms\.gle\/[^/?#]+(?:[?#]|$)/.test(url)
+const responseUrl = url => (formIdentity(url) && /\/viewform\/?(?:[?#]|$)/.test(url)) || /^https:\/\/forms\.gle\/[^/?#]+\/?(?:[?#]|$)/.test(url)
+
+export async function formOpenState(page) {
+  const url = new URL(page.url())
+  if (url.hostname === 'accounts.google.com') {
+    return { status: 'unknown', error: 'Connecte-toi à Google dans Chrome.' }
+  }
+  if (url.protocol === 'chrome-error:') {
+    return { status: 'unknown', error: 'Chrome n’a pas pu charger le formulaire.' }
+  }
+  return page.evaluate((selector, path) => {
+    if (document.querySelector(selector)) return { status: 'open' }
+    const body = (document.body?.innerText ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^a-z]+/g, ' ')
+    if (path.includes('/closedform') || /\bn accepte (?:actuellement )?(?:plus|pas) (?:(?:de|les) )?reponses\b|\bno longer accept(?:ing|s)? responses\b|\bnot (?:currently )?accepting responses\b/.test(body)) {
+      return { status: 'closed' }
+    }
+    return { status: 'unknown', error: 'La page ouverte ne contient pas le formulaire de réponse.' }
+  }, formSelector, url.pathname.toLowerCase())
+}
 
 function inspect() {
   const form = document.querySelector('form[action*="/formResponse"]')

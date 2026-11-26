@@ -70,6 +70,275 @@ function message(chatId, url, id = 'msg-1') {
   return { from: chatId, id: { _serialized: id }, timestamp: Math.ceil(Date.now() / 1000), body: url }
 }
 
+function fakeScheduleClock() {
+  let now = Date.UTC(2026, 10, 26, 20)
+  const timers = new Map()
+  const next = () => timers.entries().next().value
+  const fire = at => {
+    const [id, timer] = next()
+    assert.ok(at >= timer.due)
+    now = at
+    timers.delete(id)
+    return timer.run()
+  }
+  return {
+    now: () => now,
+    setTimeout(run, delay) {
+      assert.equal(timers.size, 0)
+      const id = Symbol()
+      timers.set(id, { run, due: now + delay })
+      return id
+    },
+    clearTimeout: id => timers.delete(id),
+    get pending() { return timers.size },
+    fire,
+    async advanceTo(at) {
+      assert.ok(at >= now)
+      while (next()?.[1].due <= at) await fire(next()[1].due)
+      now = at
+    }
+  }
+}
+
+async function scheduleFixture(t, { saved = {}, detectForm = async () => ({ status: 'closed' }), prepareForm } = {}) {
+  const dataDir = await mkdtemp(join(tmpdir(), 'finemchi-programmation-'))
+  const file = join(dataDir, 'state.json')
+  await writeFile(file, JSON.stringify({ version: 1, ...saved }))
+  const deps = mockDependencies(prepareForm)
+  const launch = deps.browserDriver.launch
+  const clock = fakeScheduleClock()
+  const launches = []
+  const navigations = []
+  const notifications = []
+  const states = []
+  deps.browserDriver.launch = async () => {
+    launches.push(clock.now())
+    const browser = await launch()
+    const newPage = browser.newPage
+    browser.newPage = async () => {
+      const tab = await newPage()
+      tab.currentUrl = 'about:blank'
+      tab.url = () => tab.currentUrl
+      tab.goto = async url => { tab.currentUrl = url; navigations.push({ method: 'goto', url, at: clock.now(), tab }) }
+      tab.reload = async () => { navigations.push({ method: 'reload', url: tab.url(), at: clock.now(), tab }) }
+      return tab
+    }
+    return browser
+  }
+  const newRuntime = () => createLocalRuntime({
+    dataDir, ...deps, detectForm, scheduleClock: clock,
+    onState: state => states.push(state), onNotify: notice => notifications.push(notice)
+  })
+  let runtime = newRuntime()
+  t.after(async () => { await runtime.stop(); await rm(dataDir, { recursive: true, force: true }) })
+  await runtime.start()
+  return {
+    deps, file, clock, launches, navigations, notifications, states,
+    get runtime() { return runtime },
+    set: (url, at) => runtime.dispatch({ type: 'schedule.set', url, at }),
+    async restart() { await runtime.stop(); runtime = newRuntime(); await runtime.start() }
+  }
+}
+
+test('programmation : valide le lien et l’heure, remplace les formulaires et garde les envois connus', async t => {
+  const sent = 'form:ENVOYE'
+  const cancelled = { id: 'annulé', key: 'short:ancien', url: 'https://forms.gle/ancien', status: 'cancelled' }
+  const fixture = await scheduleFixture(t, {
+    saved: { doneKeys: [sent], cancelled: [cancelled] },
+    prepareForm: async (_tab, job, _profile, { ask }) => {
+      if (job.url !== formUrl) await ask({ label: 'Nom', type: 'text' })
+      return { title: 'Formulaire', answers: [] }
+    }
+  })
+  const { runtime, clock, deps, file, set } = fixture
+  await connectWhatsApp(runtime)
+  await runtime.dispatch({ type: 'chat.select', chatId: groupId })
+  await runtime.dispatch({ type: 'monitor.start' })
+  deps.sessions[0].emit('message_create', message(groupId, `${formUrl}\nhttps://forms.gle/autre\nhttps://forms.gle/suivant`))
+  await waitFor(() => runtime.getState().activeJob?.status === 'question')
+  const now = clock.now()
+  for (const url of ['https://example.com/viewform', formUrl.replace('viewform', 'edit'), null]) {
+    await assert.rejects(set(url, now), { message: 'Colle un lien Google Forms (forms.gle/… ou docs.google.com/forms/…).' })
+  }
+  for (const at of [NaN, Infinity, String(now)]) await assert.rejects(set(formUrl, at), /heure d’ouverture valide/)
+  await assert.rejects(set(formUrl, now + 7 * 86400000 + 1), /7 prochains jours/)
+  await assert.rejects(set(formUrl, now - 3600001), /depuis plus d’une heure/)
+  await assert.rejects(set(formUrl.replace('FORM123', 'ENVOYE'), now), { message: 'Ce formulaire a déjà été envoyé.' })
+  assert.equal(runtime.getState().activeJob.status, 'question')
+  assert.equal(runtime.getState().parked.length, 1)
+  assert.equal(runtime.getState().queue.length, 1)
+  const at = now - 1000
+  const state = await set('  ' + formUrl + '  ', at)
+  assert.deepEqual(state.schedule, { url: formUrl, at, status: 'waiting', reloads: 0, openedAt: null, error: null })
+  assert.equal(state.activeJob, null)
+  assert.equal(state.question, null)
+  assert.deepEqual([state.queue, state.parked, state.cancelled], [[], [], []])
+  assert.equal(deps.pages.length, 2)
+  assert.ok(deps.pages.every(tab => tab.closed))
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')).doneKeys, [sent])
+  await clock.advanceTo(now)
+  assert.equal(fixture.navigations[0].at, now)
+})
+
+test('programmation : ouvre à 20 s, recharge à 3 s puis à 1 s et garde la cause des erreurs', async t => {
+  let probes = 0
+  const { runtime, clock, launches, navigations, states, set } = await scheduleFixture(t, {
+    detectForm: async () => ++probes === 2 ? { status: 'unknown', error: 'Connexion Google requise.' } : { status: 'closed' }
+  })
+  const at = clock.now() + 30000
+  await set(formUrl, at)
+  const count = states.length
+  await clock.advanceTo(at - 20001)
+  assert.deepEqual(launches, [])
+  assert.equal(states.length, count)
+  await clock.advanceTo(at - 20000)
+  assert.deepEqual(launches, [at - 20000])
+  assert.equal(runtime.getState().schedule.status, 'waiting')
+  assert.equal(runtime.getState().schedule.reloads, 0)
+  await clock.advanceTo(at - 17000)
+  assert.equal(runtime.getState().schedule.error, 'Connexion Google requise.')
+  await clock.advanceTo(at - 14000)
+  assert.equal(runtime.getState().schedule.error, null)
+  await clock.advanceTo(at + 2000)
+  assert.deepEqual(navigations.map(nav => nav.at - at), [-20000, -17000, -14000, -11000, -8000, -5000, -2000, 0, 1000, 2000])
+  assert.deepEqual(navigations.map(nav => nav.method), ['goto', ...Array(9).fill('reload')])
+  assert.equal(runtime.getState().schedule.status, 'reloading')
+  assert.equal(runtime.getState().schedule.reloads, 9)
+  assert.equal(clock.pending, 1)
+})
+
+test('programmation : le lien ouvert passe par la file et réutilise l’onglet, en priorité sur WhatsApp', async t => {
+  const url = 'https://forms.gle/programme'
+  let probe = 0
+  const prepared = []
+  const { runtime, clock, deps, navigations, states, set } = await scheduleFixture(t, {
+    detectForm: async tab => {
+      if (++probe === 1) {
+        tab.currentUrl = formUrl.replace('viewform', 'closedform')
+        return { status: 'closed' }
+      }
+      tab.currentUrl = formUrl
+      return { status: 'open' }
+    },
+    prepareForm: async (tab, job, _profile, { resume, onOpened }) => {
+      prepared.push({ tab, job, resume })
+      await onOpened(tab.url())
+      return { title: 'Formulaire programmé', answers: [] }
+    }
+  })
+  const at = clock.now() + 20000
+  await set(url, at)
+  await connectWhatsApp(runtime)
+  await runtime.dispatch({ type: 'chat.select', chatId: groupId })
+  await runtime.dispatch({ type: 'monitor.start' })
+  deps.sessions[0].emit('message_create', message(groupId, `${url}\n${formUrl}\nhttps://forms.gle/whatsapp`))
+  await waitFor(() => runtime.getState().queue.length === 2)
+  assert.equal(runtime.getState().activeJob, null)
+  await clock.advanceTo(at - 17000)
+  await waitFor(() => runtime.getState().activeJob?.status === 'ready')
+  const state = runtime.getState()
+  assert.deepEqual(state.schedule, { url, at, status: 'open', reloads: 1, openedAt: at - 17000, error: null })
+  assert.ok(states.some(({ schedule, queue }) => schedule?.status === 'open' && queue[0]?.url === url))
+  assert.deepEqual(state.activeJob.aliases, ['form:FORM123'])
+  assert.deepEqual(state.queue.map(job => job.url), ['https://forms.gle/whatsapp'])
+  assert.equal(prepared.length, 1)
+  assert.equal(prepared[0].tab, deps.pages[0])
+  assert.equal(prepared[0].resume, true)
+  assert.equal(deps.pages.length, 1)
+  assert.deepEqual(navigations.map(nav => [nav.method, nav.url]), [['goto', url], ['goto', url]])
+  assert.equal(clock.pending, 0)
+})
+
+test('programmation : le lien court redirigé vers un formulaire envoyé est écarté avant le remplissage', async t => {
+  const { runtime, clock, deps, file, set } = await scheduleFixture(t, {
+    saved: { doneKeys: ['form:FORM123'] },
+    detectForm: async tab => { tab.currentUrl = formUrl; return { status: 'open' } },
+    prepareForm: () => assert.fail('Un formulaire envoyé ne doit jamais être repris')
+  })
+  const url = 'https://forms.gle/deja-envoye'
+  await set(url, clock.now() + 20000)
+  await clock.advanceTo(clock.now())
+  assert.equal(runtime.getState().schedule, null)
+  assert.equal(runtime.getState().activeJob, null)
+  assert.equal(runtime.getState().notice, 'Ce formulaire a déjà été envoyé.')
+  assert.equal(clock.pending, 0)
+  assert.equal(deps.pages[0].closed, true)
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')).doneKeys, ['form:FORM123', 'short:/deja-envoye'])
+  await assert.rejects(set(url, clock.now()), { message: 'Ce formulaire a déjà été envoyé.' })
+})
+
+test('programmation : rechargement immédiat, pas de chevauchement et annulation pendant la navigation', async t => {
+  const { runtime, clock, deps, navigations, set } = await scheduleFixture(t)
+  const at = clock.now() + 120000
+  await set(formUrl, at)
+  await runtime.dispatch({ type: 'schedule.reloadNow' })
+  await waitFor(() => navigations.length === 1)
+  assert.equal(navigations[0].at, at - 120000)
+  assert.equal(runtime.getState().schedule.reloads, 1)
+  await clock.advanceTo(at - 20001)
+  assert.equal(navigations.length, 1)
+  let release
+  deps.pages[0].reload = () => new Promise(resolve => { release = resolve })
+  const inFlight = clock.fire(at - 20000)
+  assert.equal(runtime.getState().schedule.reloads, 2)
+  await runtime.dispatch({ type: 'schedule.reloadNow' })
+  assert.equal(runtime.getState().schedule.reloads, 2)
+  await runtime.dispatch({ type: 'schedule.cancel' })
+  assert.equal(clock.pending, 0)
+  assert.equal(deps.pages[0].closed, true)
+  release()
+  await inFlight
+  await clock.advanceTo(at + 3600000)
+  assert.equal(clock.pending, 0)
+  assert.equal(runtime.getState().schedule, null)
+})
+
+test('programmation : abandonne exactement après une heure même pendant un rechargement', async t => {
+  const { runtime, clock, deps, notifications, file, set } = await scheduleFixture(t)
+  const at = clock.now()
+  await set(formUrl, at)
+  await clock.advanceTo(at)
+  let release
+  deps.pages[0].reload = () => new Promise(resolve => { release = resolve })
+  const inFlight = clock.fire(at + 3599999)
+  assert.equal(runtime.getState().schedule.status, 'reloading')
+  assert.deepEqual(notifications, [])
+  await clock.advanceTo(at + 3600000)
+  assert.equal(runtime.getState().schedule.status, 'abandoned')
+  assert.equal(deps.pages[0].closed, true)
+  assert.equal(notifications.length, 1)
+  assert.equal(notifications[0].title, 'Finemchi : formulaire abandonné')
+  assert.equal(JSON.parse(await readFile(file, 'utf8')).schedule.status, 'abandoned')
+  release()
+  await inFlight
+  assert.equal(clock.pending, 0)
+})
+
+test('programmation : stop efface le minuteur, le redémarrage reprend, une échéance dépassée abandonne', async t => {
+  const fixture = await scheduleFixture(t)
+  const { clock, launches, deps, notifications, set } = fixture
+  const at = clock.now() + 30000
+  await set(formUrl, at)
+  await fixture.runtime.stop()
+  assert.equal(clock.pending, 0)
+  await clock.advanceTo(at - 20000)
+  assert.deepEqual(launches, [])
+  await fixture.restart()
+  assert.equal(fixture.runtime.getState().schedule.status, 'waiting')
+  await clock.advanceTo(at - 20000)
+  assert.deepEqual(launches, [at - 20000])
+  await clock.advanceTo(at - 17000)
+  await fixture.runtime.stop()
+  assert.equal(clock.pending, 0)
+  assert.equal(deps.pages[0].closed, true)
+  await clock.advanceTo(at + 3600000)
+  await fixture.restart()
+  assert.equal(fixture.runtime.getState().schedule.status, 'abandoned')
+  assert.equal(fixture.runtime.getState().schedule.reloads, 1)
+  assert.equal(clock.pending, 0)
+  assert.equal(notifications.length, 1)
+})
+
 test('documents : valide les cases, le format, la signature et la taille avant de remplacer', async t => {
   const dataDir = await mkdtemp(join(tmpdir(), 'finemchi-documents-'))
   t.after(() => rm(dataDir, { recursive: true, force: true }))

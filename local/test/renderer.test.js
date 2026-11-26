@@ -3,6 +3,100 @@ import assert from 'node:assert/strict'
 import puppeteer from 'puppeteer'
 import { documentSlots } from '../documents.js'
 
+test('accueil : programme un lien, actualise le compte à rebours et permet de reprogrammer après l’abandon', async t => {
+  const browser = await puppeteer.launch({ channel: 'chrome', headless: true, args: ['--disable-background-networking'] })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  await page.setViewport({ width: 840, height: 600 })
+  const errors = []
+  page.on('pageerror', error => errors.push(error.message))
+  page.on('console', message => {
+    if (message.type() === 'error' && /Content Security Policy/.test(message.text())) errors.push(message.text())
+  })
+  await page.evaluateOnNewDocument(() => {
+    let onState
+    const state = { profile: { fields: [{ value: 'Salma' }] }, schedule: null, whatsappEnabled: true }
+    window.scheduleNow = new Date(2026, 10, 26, 20, 30).getTime()
+    Date.now = () => window.scheduleNow
+    window.actions = []
+    window.publish = changes => {
+      Object.assign(state, changes)
+      onState(structuredClone(state))
+    }
+    window.finemchi = {
+      getState: async () => structuredClone(state),
+      onState: callback => { onState = callback },
+      openUrl: async url => window.actions.push({ type: 'open', url }),
+      copyText: async url => window.actions.push({ type: 'copy', url }),
+      dispatch: async action => {
+        window.actions.push(action)
+        if (action.type === 'schedule.set') {
+          if (!action.url.startsWith('https://forms.gle/')) throw Error('Colle un lien valide. <img src=x>')
+          state.schedule = { url: action.url, at: action.at, status: 'waiting', reloads: 0, openedAt: null, error: null }
+        }
+        if (action.type === 'schedule.reloadNow') {
+          state.schedule.status = 'reloading'
+          state.schedule.reloads++
+        }
+        if (action.type === 'schedule.cancel') state.schedule = null
+        return structuredClone(state)
+      }
+    }
+  })
+  await page.goto(new URL('../renderer/index.html', import.meta.url).href)
+  await page.waitForSelector('#schedule-form', { visible: true })
+  assert.equal(await page.$eval('#current-form h1', el => el.textContent), 'Programmer un formulaire')
+  assert.equal(await page.$eval('#schedule-time', el => el.type), 'time')
+  await page.$eval('#schedule-time', el => { el.value = '18:00' })
+  await page.type('#schedule-url', 'lien invalide')
+  await page.click('#schedule-form button')
+  await page.waitForSelector('#schedule-error:not([hidden])')
+  assert.equal(await page.$eval('#schedule-error', el => el.textContent), 'Colle un lien valide. <img src=x>')
+  assert.equal(await page.$('#schedule-error img'), null)
+  assert.equal(await page.$eval('#schedule-time', el => el.value), '18:00')
+
+  const url = 'https://forms.gle/exchange'
+  await page.$eval('#schedule-url', (el, link) => { el.value = link }, url)
+  await page.click('#schedule-form button')
+  await page.waitForSelector('#schedule-count')
+  assert.equal(await page.evaluate(() => window.actions.at(-1).at === new Date(2026, 10, 27, 18).getTime()), true)
+  assert.equal(await page.$eval('#home-side h2', el => el.textContent), 'Formulaire programmé')
+  await page.click('[data-action=open-link-scheduled]')
+  await page.click('[data-action=copy-link-scheduled]')
+  assert.deepEqual(await page.evaluate(() => window.actions.slice(-2)), [{ type: 'open', url }, { type: 'copy', url }])
+
+  await page.evaluate(link => window.publish({ schedule: {
+    url: link, at: window.scheduleNow + 3500, status: 'waiting', reloads: 0, openedAt: null, error: null
+  } }), url)
+  assert.equal(await page.$eval('#schedule-count', el => el.textContent), '00:04')
+  await page.evaluate(() => { window.scheduleNow += 2000 })
+  await page.waitForFunction(() => document.querySelector('#schedule-count').textContent === '00:02')
+  await page.click('[data-action="schedule.reloadNow"]')
+  await page.waitForFunction(() => document.querySelector('#schedule-state').textContent === 'Rechargement n° 1')
+  await page.evaluate(() => { window.scheduleNow += 2000 })
+  await page.waitForSelector('#schedule-countdown[hidden]')
+
+  await page.evaluate(link => window.publish({
+    schedule: { url: link, at: window.scheduleNow - 500, openedAt: window.scheduleNow, status: 'open', reloads: 2 },
+    activeJob: { id: 'programme', url: link, status: 'ready' }
+  }), url)
+  assert.match(await page.$eval('.schedule-info', el => el.textContent), /Ouvert à\s+20:30:04/)
+  assert.match(await page.$eval('.steps [aria-current=step]', el => el.textContent), /Prêt, clique sur Envoyer dans Chrome/)
+  await page.click('[data-action=open-link-scheduled]')
+  assert.deepEqual(await page.evaluate(() => window.actions.at(-1)), { type: 'browser.show' })
+
+  await page.evaluate(link => window.publish({
+    schedule: { url: link, at: window.scheduleNow - 3600000, status: 'abandoned', reloads: 12 }, activeJob: null
+  }), url)
+  assert.equal(await page.$eval('#current-form h1', el => el.textContent), 'Formulaire abandonné')
+  assert.match(await page.$eval('.steps .stopped', el => el.textContent), /Abandon après 1 h/)
+  await page.click('[data-action="schedule.reprogram"]')
+  await page.waitForSelector('#schedule-form', { visible: true })
+  assert.equal(await page.$eval('#schedule-url', el => el.value), url)
+  assert.equal(await page.$eval('#schedule-time', el => el.value), '')
+  assert.deepEqual(errors, [])
+})
+
 test('accueil : valide les questions et les PDF, puis efface les réponses au changement de formulaire', async t => {
   const browser = await puppeteer.launch({ channel: 'chrome', headless: true, args: ['--disable-background-networking'] })
   t.after(() => browser.close())
