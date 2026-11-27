@@ -13,6 +13,8 @@ const rounds = Number(args[args.indexOf('--tours') + 1]) || 1
 const dataDir = join(process.env.APPDATA, 'finemchi-local', 'data')
 const saved = JSON.parse(readFileSync(join(dataDir, 'state.json'), 'utf8'))
 const profile = { ...saved.profile, destinations: saved.destinations }
+// --ville X : ajoute en mémoire seulement (pas dans la fiche) une ville de résidence.
+if (args.includes('--ville')) profile.fields = [...(profile.fields ?? []), { labels: ['Ville de résidence', 'Lieu de résidence'], value: args[args.indexOf('--ville') + 1] }]
 
 const browser = await chrome.launch({ userDataDir: join(dataDir, 'chrome'), defaultViewport: null })
 const page = await browser.newPage()

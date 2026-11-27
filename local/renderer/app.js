@@ -10,7 +10,8 @@ const fields = [
   ['Adresse e-mail', ['Adresse e-mail', 'Email']],
   ['Numéro étudiant', ['Numéro étudiant', 'Matricule']],
   ['Niveau d’anglais', ['Niveau d’anglais', 'Niveau d\'anglais', 'Niveau en anglais', 'English level']],
-  ['Numéro de CIN', ['Numéro de CIN', 'N° CIN', 'CIN', 'Numéro de carte d’identité nationale']]
+  ['Numéro de CIN', ['Numéro de CIN', 'N° CIN', 'CIN', 'Numéro de carte d’identité nationale']],
+  ['Ville de résidence', ['Ville de résidence', 'Lieu de résidence', 'Ville d’habitation', 'Ville actuelle', 'City of residence']]
 ]
 const statusChoices = ['Nouveau membre', 'Ancien membre']
 const yearChoices = Array.from({ length: 7 }, (_, index) => [`${index + 1}A`, index === 6 ? '7e année et plus' : `${index + 1}${index === 0 ? 're' : 'e'} année`])

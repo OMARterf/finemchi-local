@@ -10,7 +10,6 @@
 - Nom et prénom du contact d'urgence
 - Téléphone du contact d'urgence
 - Identifiant (préciser lequel : CNE, Massar, Apogée…)
-- Ville de résidence
 - Attention : « urgence » et « contact » sont exclus exprès aujourd'hui (pour ne jamais y mettre le nom ou le numéro de l'étudiant). Relier ces nouveaux champs à leurs questions sans casser cette protection.
 
 ## 4. « numero » seul

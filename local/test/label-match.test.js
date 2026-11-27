@@ -88,3 +88,12 @@ test('le nom complet suit l’ordre indiqué malgré la ponctuation et la casse'
   assert.equal(fullNameOrder('Nom du père'), undefined)
   assert.equal(fullNameOrder('Nom et prénom du contact d’urgence'), undefined)
 })
+
+test('ville de résidence : champ à part, distinct du comité local et d’un tiers', () => {
+  const committee = { labels: ['Comité local', 'Comité local (ville)', 'Ville', 'Association'], value: 'Rabat' }
+  const residence = { labels: ['Ville de résidence', 'Lieu de résidence', 'Ville d’habitation', 'Ville actuelle', 'City of residence'], value: 'Salé' }
+  const match = label => findProfileField({ label }, [committee, residence])?.value ?? null
+  for (const label of ['Ville de résidence', 'Quelle est votre ville de résidence ?', 'Lieu de résidence']) assert.equal(match(label), 'Salé', label)
+  for (const label of ['Ville', 'Comité local (ville)']) assert.equal(match(label), 'Rabat', label)
+  for (const label of ['Ville de résidence du contact d’urgence', 'Ville de naissance']) assert.equal(match(label), null, label)
+})
