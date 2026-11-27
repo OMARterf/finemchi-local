@@ -12,8 +12,7 @@
   },
   "dependencies": {
     "archiver-utils": "5.0.2",
-    "puppeteer": "24.38.0",
-    "whatsapp-web.js": "github:wwebjs/whatsapp-web.js#38eb45b2759450cc6fccb6a7a3f2cbc3bdb87db2"
+    "puppeteer": "24.38.0"
   },
   "devDependencies": {
     "electron": "45.4.1",
@@ -35,7 +34,6 @@
       "!data/**/*"
     ],
     "asar": true,
-    "asarUnpack": ["node_modules/whatsapp-web.js/**/*"],
     "win": { "icon": "build/icon.ico", "signAndEditExecutable": true, "target": [{ "target": "portable", "arch": ["x64"] }] }
   }
 }

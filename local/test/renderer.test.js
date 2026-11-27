@@ -19,7 +19,7 @@ test('accueil : programme un lien, actualise le compte à rebours et permet de r
   })
   await page.evaluateOnNewDocument(() => {
     let onState
-    const state = { profile: { fields: [{ value: 'Salma' }] }, schedule: null, whatsappEnabled: true }
+    const state = { profile: { fields: [{ value: 'Salma' }] }, schedule: null }
     window.scheduleNow = new Date(2026, 10, 26, 20, 30).getTime()
     Date.now = () => window.scheduleNow
     window.actions = []
@@ -240,8 +240,7 @@ test('accueil : affiche le lot, permet de modifier une réponse et ouvre un PDF 
         { id: 'code', status: 'open', label: 'Code', description: 'Ton code', type: 'text', required: true },
         { id: 'town', status: 'open', label: 'Ville', type: 'text', required: true }
       ],
-      ai: { mode: 'assisted', provider: 'cerebras', keyPresent: true },
-      whatsapp: { status: 'ready' }
+      ai: { mode: 'assisted', provider: 'cerebras', keyPresent: true }
     }
     window.actions = []
     window.publish = changes => {

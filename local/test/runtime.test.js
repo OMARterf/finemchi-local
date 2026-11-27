@@ -4,14 +4,10 @@ import { EventEmitter } from 'node:events'
 import { mkdir, mkdtemp, readFile, rm, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createLocalRuntime, formLinks } from '../runtime.js'
+import { createLocalRuntime } from '../runtime.js'
 import { LocalFormAnswerError } from '../forms.js'
-import { cleanPhone } from '../runtime-whatsapp.js'
 import { matchRankedDestination } from '../ranked-destinations.js'
 
-const groupId = '12345@g.us'
-const otherGroupId = '54321@g.us'
-const personalId = '67890@c.us'
 const formUrl = 'https://docs.google.com/forms/d/e/FORM123/viewform'
 
 async function waitFor(predicate) {
@@ -25,21 +21,7 @@ async function waitFor(predicate) {
 const acknowledge = async (_question, answer) => ({ answer, applied: true })
 
 function mockDependencies(prepareForm, checkSubmitted = async () => false) {
-  const sessions = []
   const pages = []
-  const createSession = () => {
-    const session = new EventEmitter()
-    session.initialize = async () => { queueMicrotask(() => session.emit('ready')) }
-    session.destroy = async () => {}
-    session.getChats = async () => [
-      { id: { _serialized: groupId }, name: 'Groupe' },
-      { id: { _serialized: otherGroupId }, name: 'Autre groupe' },
-      { id: { _serialized: personalId }, name: 'Privé' }
-    ]
-    session.getChatById = async id => ({ id: { _serialized: id }, fetchMessages: async () => [] })
-    sessions.push(session)
-    return session
-  }
   const browserDriver = {
     launch: async () => {
       const browser = new EventEmitter()
@@ -60,18 +42,21 @@ function mockDependencies(prepareForm, checkSubmitted = async () => false) {
       return browser
     }
   }
-  return { sessions, pages, createSession, browserDriver, prepareForm, checkSubmitted, aiFetch: async () => new Response('{}') }
+  return { pages, browserDriver, prepareForm, checkSubmitted, aiFetch: async () => new Response('{}') }
 }
 
-async function connectWhatsApp(runtime) {
-  await runtime.dispatch({ type: 'whatsapp.setEnabled', enabled: true })
-  await runtime.dispatch({ type: 'whatsapp.start' })
-  await waitFor(() => runtime.getState().whatsapp.chats.length > 0)
+// Hors programmation, relancer un formulaire annulé est la seule façon de remplir la file : les tests partent de là.
+function jobFor(url) {
+  const id = url.match(/\/d\/e\/([\w-]+)/)?.[1]
+  return { id: url, key: id ? 'form:' + id : 'short:' + new URL(url).pathname, aliases: [], url, status: 'cancelled' }
 }
 
-function message(chatId, url, id = 'msg-1') {
-  return { from: chatId, id: { _serialized: id }, timestamp: Math.ceil(Date.now() / 1000), body: url }
+async function startWith(runtime, dataDir, urls = [formUrl]) {
+  await writeFile(join(dataDir, 'state.json'), JSON.stringify({ version: 1, cancelled: urls.map(jobFor) }))
+  await runtime.start()
 }
+
+const relaunch = (runtime, url = formUrl) => runtime.dispatch({ type: 'form.relaunch', id: url })
 
 function fakeScheduleClock() {
   let now = Date.UTC(2026, 10, 26, 20)
@@ -147,17 +132,14 @@ test('programmation : valide le lien et l’heure, remplace les formulaires et g
   const sent = 'form:ENVOYE'
   const cancelled = { id: 'annulé', key: 'short:ancien', url: 'https://forms.gle/ancien', status: 'cancelled' }
   const fixture = await scheduleFixture(t, {
-    saved: { doneKeys: [sent], cancelled: [cancelled] },
+    saved: { doneKeys: [sent], cancelled: [cancelled, ...[formUrl, 'https://forms.gle/autre', 'https://forms.gle/suivant'].map(jobFor)] },
     prepareForm: async (_tab, job, _profile, { ask }) => {
       if (job.url !== formUrl) await ask([{ label: 'Nom', type: 'text' }], acknowledge)
       return { title: 'Formulaire', answers: [] }
     }
   })
   const { runtime, clock, deps, file, set } = fixture
-  await connectWhatsApp(runtime)
-  await runtime.dispatch({ type: 'chat.select', chatId: groupId })
-  await runtime.dispatch({ type: 'monitor.start' })
-  deps.sessions[0].emit('message_create', message(groupId, `${formUrl}\nhttps://forms.gle/autre\nhttps://forms.gle/suivant`))
+  for (const url of [formUrl, 'https://forms.gle/autre', 'https://forms.gle/suivant']) await relaunch(runtime, url)
   await waitFor(() => runtime.getState().activeJob?.status === 'question')
   const now = clock.now()
   for (const url of ['https://example.com/viewform', formUrl.replace('viewform', 'edit'), null]) {
@@ -210,7 +192,7 @@ test('programmation : ouvre à 20 s, recharge à 3 s puis à 1 s et garde la cau
   assert.equal(clock.pending, 1)
 })
 
-test('programmation : le lien ouvert passe par la file et réutilise l’onglet, en priorité sur WhatsApp', async t => {
+test('programmation : le lien ouvert passe par la file et réutilise l’onglet', async t => {
   const url = 'https://forms.gle/programme'
   let probe = 0
   const prepared = []
@@ -231,11 +213,6 @@ test('programmation : le lien ouvert passe par la file et réutilise l’onglet,
   })
   const at = clock.now() + 20000
   await set(url, at)
-  await connectWhatsApp(runtime)
-  await runtime.dispatch({ type: 'chat.select', chatId: groupId })
-  await runtime.dispatch({ type: 'monitor.start' })
-  deps.sessions[0].emit('message_create', message(groupId, `${url}\n${formUrl}\nhttps://forms.gle/whatsapp`))
-  await waitFor(() => runtime.getState().queue.length === 2)
   assert.equal(runtime.getState().activeJob, null)
   await clock.advanceTo(at - 17000)
   await waitFor(() => runtime.getState().activeJob?.status === 'ready')
@@ -243,7 +220,7 @@ test('programmation : le lien ouvert passe par la file et réutilise l’onglet,
   assert.deepEqual(state.schedule, { url, at, status: 'open', reloads: 1, openedAt: at - 17000, error: null })
   assert.ok(states.some(({ schedule, queue }) => schedule?.status === 'open' && queue[0]?.url === url))
   assert.deepEqual(state.activeJob.aliases, ['form:FORM123'])
-  assert.deepEqual(state.queue.map(job => job.url), ['https://forms.gle/whatsapp'])
+  assert.deepEqual(state.queue, [])
   assert.equal(prepared.length, 1)
   assert.equal(prepared[0].tab, deps.pages[0])
   assert.ok(!prepared[0].resume)
@@ -446,69 +423,6 @@ test('la fiche limite le programme et le niveau d’anglais aux valeurs proposé
   await runtime.stop()
 })
 
-test('WhatsApp désactivé refuse les démarrages, ferme la session et efface les points de reprise', async t => {
-  const dataDir = await mkdtemp(join(tmpdir(), 'finemchi-whatsapp-'))
-  t.after(() => rm(dataDir, { recursive: true, force: true }))
-  const deps = mockDependencies()
-  const runtime = createLocalRuntime({ dataDir, ...deps })
-  await runtime.start()
-  assert.equal(runtime.getState().whatsappEnabled, false)
-  assert.equal(deps.sessions.length, 0)
-  const enabled = value => runtime.dispatch({ type: 'whatsapp.setEnabled', enabled: value })
-  for (const value of [null, undefined, 'false', 1]) await assert.rejects(enabled(value), /invalide/)
-  for (const type of ['monitor.start', 'whatsapp.start', 'whatsapp.pair']) {
-    await assert.rejects(runtime.dispatch({ type }), { message: 'Active WhatsApp dans les réglages.' })
-  }
-  await connectWhatsApp(runtime)
-  await runtime.dispatch({ type: 'chat.select', chatId: groupId })
-  await runtime.dispatch({ type: 'monitor.start' })
-  const client = deps.sessions[0]
-  let destroyed = false
-  client.destroy = async () => {
-    destroyed = true
-    client.emit('disconnected', 'NAVIGATION')
-  }
-  client.emit('message_create', message(groupId, 'Message sans lien'))
-  const off = await enabled(false)
-  assert.equal(destroyed, true)
-  assert.equal(off.monitoring, false)
-  assert.deepEqual(off.whatsapp, { status: 'idle', pairingCode: '', chats: [] })
-  const saved = JSON.parse(await readFile(join(dataDir, 'state.json'), 'utf8'))
-  assert.equal(saved.monitorSince, null)
-  assert.deepEqual(saved.checkpoints, {})
-  client.emit('message_create', message(groupId, formUrl))
-  assert.equal(runtime.getState().activeJob, null)
-  await assert.rejects(runtime.dispatch({ type: 'monitor.start' }), /Active WhatsApp/)
-  await runtime.stop()
-  const restored = createLocalRuntime({ dataDir, ...deps })
-  await restored.start()
-  assert.equal(restored.getState().whatsappEnabled, false)
-  assert.equal(deps.sessions.length, 1)
-  await restored.stop()
-})
-
-test('la migration WhatsApp tient compte de l’écoute et des discussions déjà sélectionnées', async t => {
-  const dataDir = await mkdtemp(join(tmpdir(), 'finemchi-migration-'))
-  t.after(() => rm(dataDir, { recursive: true, force: true }))
-  const cases = [
-    [{}, false, [], 0],
-    [{ selectedChatIds: [personalId] }, true, [], 0],
-    [{ selectedChatIds: [personalId, otherGroupId, groupId] }, true, [otherGroupId], 0],
-    [{ monitoring: true }, true, [], 1],
-    [{ whatsappEnabled: false, monitoring: true, selectedChatIds: [groupId] }, false, [groupId], 0]
-  ]
-  for (const [previous, enabled, selection, sessions] of cases) {
-    await writeFile(join(dataDir, 'state.json'), JSON.stringify({ version: 1, ...previous }))
-    const deps = mockDependencies()
-    const runtime = createLocalRuntime({ dataDir, ...deps })
-    await runtime.start()
-    assert.equal(runtime.getState().whatsappEnabled, enabled)
-    assert.deepEqual(runtime.getState().selectedChatIds, selection)
-    assert.equal(deps.sessions.length, sessions)
-    await runtime.stop()
-  }
-})
-
 test('en mode Assisté, ai.save lance la vérification et publie son résultat sans attendre la réponse', async t => {
   let key = ''
   const secrets = { get: async () => key, set: async (_provider, value) => { key = value } }
@@ -587,22 +501,19 @@ test('les clés IA restent hors de l’état et une correspondance ne se mémori
       return { title: 'Essai', answers: [] }
     })
     const runtime = createLocalRuntime({ dataDir, ...deps, secrets })
-    await runtime.start()
+    await startWith(runtime, dataDir, ['https://docs.google.com/forms/d/e/FORM1/viewform', 'https://docs.google.com/forms/d/e/FORM2/viewform'])
     await runtime.dispatch({ type: 'profile.save', profile: { fields: [{ labels: ['Nom'], value: 'Alice' }] } })
     await runtime.dispatch({ type: 'ai.save', mode: 'assisted', provider: 'deepseek', key: 'secret-test' })
     assert.equal(runtime.getState().ai.keyPresent, true)
     assert.doesNotMatch(JSON.stringify(runtime.getState()), /secret-test/)
     assert.doesNotMatch(await readFile(join(dataDir, 'state.json'), 'utf8'), /secret-test/)
-    await connectWhatsApp(runtime)
-    await runtime.dispatch({ type: 'chat.select', chatId: groupId })
-    await runtime.dispatch({ type: 'monitor.start' })
-    deps.sessions[0].emit('message_create', message(groupId, 'https://docs.google.com/forms/d/e/FORM1/viewform', 'first'))
+    await relaunch(runtime, 'https://docs.google.com/forms/d/e/FORM1/viewform')
     await waitFor(() => runtime.getState().questions[0])
     await runtime.dispatch({ type: 'question.answer', id: runtime.getState().questions[0].id, answer: 'Autre', remember: true })
     await waitFor(() => runtime.getState().activeJob?.status === 'ready')
     assert.deepEqual(runtime.getState().aiRemembered, {})
     await runtime.dispatch({ type: 'form.cancel' })
-    deps.sessions[0].emit('message_create', message(groupId, 'https://docs.google.com/forms/d/e/FORM2/viewform', 'second'))
+    await relaunch(runtime, 'https://docs.google.com/forms/d/e/FORM2/viewform')
     await waitFor(() => runtime.getState().questions[0])
     await runtime.dispatch({ type: 'question.answer', id: runtime.getState().questions[0].id, answer: 'Alice', remember: true })
     assert.equal(runtime.getState().aiRemembered['form:question'], 'Nom')
@@ -630,13 +541,10 @@ test('statut IA stocké, associations transmises sans clé, réponse retenue san
     })
     const secrets = { get: async () => 'k', set: async () => {}, clear: async () => {} }
     const runtime = createLocalRuntime({ dataDir, ...deps, secrets, suggest: async ({ onStatus }) => { onStatus('http 401'); return new Map() } })
-    await runtime.start()
+    await startWith(runtime, dataDir, ['https://docs.google.com/forms/d/e/FORM1/viewform', 'https://docs.google.com/forms/d/e/FORM2/viewform', 'https://docs.google.com/forms/d/e/FORM3/viewform'])
     await runtime.dispatch({ type: 'profile.save', profile: { fields: [] } })
     await runtime.dispatch({ type: 'ai.save', mode: 'assisted', provider: 'deepseek', key: '' })
-    await connectWhatsApp(runtime)
-    await runtime.dispatch({ type: 'chat.select', chatId: groupId })
-    await runtime.dispatch({ type: 'monitor.start' })
-    deps.sessions[0].emit('message_create', message(groupId, 'https://docs.google.com/forms/d/e/FORM1/viewform', 'a'))
+    await relaunch(runtime, 'https://docs.google.com/forms/d/e/FORM1/viewform')
     await waitFor(() => runtime.getState().questions[0])
     assert.equal(runtime.getState().aiStatus, 'http 401')
     await runtime.dispatch({ type: 'question.answer', id: runtime.getState().questions[0].id, answer: 'Tunis', saveAnswer: true })
@@ -645,7 +553,7 @@ test('statut IA stocké, associations transmises sans clé, réponse retenue san
     assert.deepEqual([job.invented, job.empty, job.notice], [['Pays'], ['Âge'], 'Bouton inconnu'])
     assert.deepEqual(runtime.getState().profile.fields, [{ labels: ['Ville'], value: 'Tunis' }])
     await runtime.dispatch({ type: 'form.cancel' })
-    deps.sessions[0].emit('message_create', message(groupId, 'https://docs.google.com/forms/d/e/FORM2/viewform', 'b'))
+    await relaunch(runtime, 'https://docs.google.com/forms/d/e/FORM2/viewform')
     await waitFor(() => runtime.getState().questions[0])
     await runtime.dispatch({ type: 'question.answer', id: runtime.getState().questions[0].id, answer: 'Sfax', saveAnswer: true })
     await waitFor(() => runtime.getState().activeJob?.status === 'ready')
@@ -653,70 +561,12 @@ test('statut IA stocké, associations transmises sans clé, réponse retenue san
     await runtime.dispatch({ type: 'form.cancel' })
     await runtime.dispatch({ type: 'ai.save', mode: 'off', provider: 'deepseek', key: '' })
     n = 1
-    deps.sessions[0].emit('message_create', message(groupId, 'https://docs.google.com/forms/d/e/FORM3/viewform', 'c'))
+    await relaunch(runtime, 'https://docs.google.com/forms/d/e/FORM3/viewform')
     await waitFor(() => runtime.getState().questions[0])
     assert.equal(seen.at(-1).mode, 'off')
     assert.deepEqual(seen.at(-1).remembered, {})
     await runtime.stop()
   } finally { await rm(dataDir, { recursive: true, force: true }) }
-})
-
-test('accepte seulement les liens Google Forms et valide le numéro de liaison', () => {
-  assert.deepEqual(formLinks('Voir https://forms.gle/abc. et https://docs.google.com/forms/d/e/FORM123/viewform?x=1'),
-    ['https://forms.gle/abc', 'https://docs.google.com/forms/d/e/FORM123/viewform?x=1'])
-  assert.deepEqual(formLinks('https://example.com/forms/d/e/FORM123/viewform https://docs.google.com.evil.test/forms/d/e/X/viewform'), [])
-  assert.equal(cleanPhone('+212 600 000 000'), '212600000000')
-  assert.throws(() => cleanPhone('0600000000'), /numéro international/)
-})
-
-test('remplace le groupe écouté, persiste les alias et évite les doublons après redémarrage', async () => {
-  const dataDir = await mkdtemp(join(tmpdir(), 'finemchi-runtime-'))
-  try {
-    const deps = mockDependencies(async (_page, _job, _profile, { onOpened }) => {
-      await onOpened(formUrl)
-      return { title: 'Essai', answers: [] }
-    }, async (_page, expected) => {
-      assert.equal(expected, 'form:FORM123')
-      return false
-    })
-    const runtime = createLocalRuntime({ dataDir, ...deps })
-    await runtime.start()
-    await connectWhatsApp(runtime)
-    await runtime.dispatch({ type: 'chat.select', chatId: groupId })
-    await runtime.dispatch({ type: 'monitor.start' })
-    await assert.rejects(runtime.dispatch({ type: 'chat.select', chatId: personalId }), /inconnue/)
-    const earliest = Date.now() - 5 * 60 * 1000
-    await runtime.dispatch({ type: 'chat.select', chatId: otherGroupId })
-    assert.deepEqual(runtime.getState().selectedChatIds, [otherGroupId])
-    const saved = JSON.parse(await readFile(join(dataDir, 'state.json'), 'utf8'))
-    assert.ok(saved.checkpoints[otherGroupId] >= earliest && saved.checkpoints[otherGroupId] <= Date.now() - 5 * 60 * 1000)
-    deps.sessions[0].emit('message_create', message(groupId, 'https://forms.gle/ancien'))
-    deps.sessions[0].emit('message_create', message(otherGroupId, 'https://forms.gle/abc'))
-    deps.sessions[0].emit('message_create', message(otherGroupId, formUrl, 'msg-2'))
-    await waitFor(() => runtime.getState().activeJob?.status === 'ready')
-    assert.equal(runtime.getState().queue.length, 0)
-    assert.equal(runtime.getState().activeJob.url, 'https://forms.gle/abc')
-    await assert.rejects(runtime.dispatch({ type: 'form.resume' }), /confirmation/)
-    assert.equal(runtime.getState().activeJob.status, 'ready')
-    await runtime.stop()
-
-    const resumed = createLocalRuntime({ dataDir, ...deps })
-    await resumed.start()
-    assert.equal(resumed.getState().activeJob.status, 'uncertain')
-    await waitFor(() => resumed.getState().whatsapp.status === 'ready')
-    assert.deepEqual(resumed.getState().selectedChatIds, [otherGroupId])
-    deps.sessions.at(-1).emit('message_create', message(otherGroupId, formUrl, 'msg-3'))
-    await new Promise(resolve => setTimeout(resolve, 30))
-    assert.equal(resumed.getState().queue.length, 0)
-    await resumed.dispatch({ type: 'form.cancel' })
-    deps.sessions.at(-1).emit('message_create', message(otherGroupId, 'https://forms.gle/abc', 'msg-4'))
-    await new Promise(resolve => setTimeout(resolve, 30))
-    assert.equal(resumed.getState().activeJob, null)
-    assert.equal(resumed.getState().queue.length, 0)
-    await resumed.stop()
-  } finally {
-    await rm(dataDir, { recursive: true, force: true })
-  }
 })
 
 test('un lot a des identifiants stables et ne retient que la réponse de la carte validée', async t => {
@@ -736,12 +586,9 @@ test('un lot a des identifiants stables et ne retient que la réponse de la cart
     await runtime.stop()
     await rm(dataDir, { recursive: true, force: true })
   })
-  await runtime.start()
+  await startWith(runtime, dataDir, [formUrl])
   await runtime.dispatch({ type: 'profile.save', profile: { fields: [{ labels: ['Nom'], value: 'Alice' }] } })
-  await connectWhatsApp(runtime)
-  await runtime.dispatch({ type: 'chat.select', chatId: groupId })
-  await runtime.dispatch({ type: 'monitor.start' })
-  deps.sessions[0].emit('message_create', message(groupId, formUrl))
+  await relaunch(runtime, formUrl)
   await waitFor(() => runtime.getState().questions.length === 3)
   const ids = runtime.getState().questions.map(question => question.id)
   assert.equal(ids.every(id => typeof id === 'string' && id.length > 0), true)
@@ -789,11 +636,8 @@ for (const close of [false, true]) {
       if (!close || !rejection) await runtime.stop()
       await rm(dataDir, { recursive: true, force: true })
     })
-    await runtime.start()
-    await connectWhatsApp(runtime)
-    await runtime.dispatch({ type: 'chat.select', chatId: groupId })
-    await runtime.dispatch({ type: 'monitor.start' })
-    deps.sessions[0].emit('message_create', message(groupId, formUrl))
+    await startWith(runtime, dataDir, [formUrl])
+    await relaunch(runtime, formUrl)
     await waitFor(() => runtime.getState().questions.length === 3)
     const [first, second, third] = runtime.getState().questions
     const messageText = close ? /Application fermée/ : /Préparation annulée/
@@ -817,13 +661,10 @@ test('annuler une question libère le formulaire suivant', async () => {
       return { title: job.url, answers: [] }
     })
     const runtime = createLocalRuntime({ dataDir, ...deps })
-    await runtime.start()
-    await connectWhatsApp(runtime)
-    await runtime.dispatch({ type: 'chat.select', chatId: groupId })
-    await runtime.dispatch({ type: 'monitor.start' })
-    deps.sessions[0].emit('message_create', message(groupId, 'https://docs.google.com/forms/d/e/FORM1/viewform', 'first'))
+    await startWith(runtime, dataDir, ['https://docs.google.com/forms/d/e/FORM1/viewform', 'https://docs.google.com/forms/d/e/FORM2/viewform'])
+    await relaunch(runtime, 'https://docs.google.com/forms/d/e/FORM1/viewform')
     await waitFor(() => runtime.getState().questions[0]?.label === 'Nom ?')
-    deps.sessions[0].emit('message_create', message(groupId, 'https://docs.google.com/forms/d/e/FORM2/viewform', 'second'))
+    await relaunch(runtime, 'https://docs.google.com/forms/d/e/FORM2/viewform')
     await waitFor(() => runtime.getState().queue.length === 1)
     await runtime.dispatch({ type: 'question.cancel' })
     await waitFor(() => runtime.getState().activeJob?.status === 'ready')
@@ -844,11 +685,8 @@ test('reprend un formulaire en pause dans le même onglet', async () => {
       return { title: 'Prêt', answers: [] }
     })
     const runtime = createLocalRuntime({ dataDir, ...deps })
-    await runtime.start()
-    await connectWhatsApp(runtime)
-    await runtime.dispatch({ type: 'chat.select', chatId: groupId })
-    await runtime.dispatch({ type: 'monitor.start' })
-    deps.sessions[0].emit('message_create', message(groupId, formUrl))
+    await startWith(runtime, dataDir, [formUrl])
+    await relaunch(runtime, formUrl)
     await waitFor(() => runtime.getState().activeJob?.status === 'paused')
     await runtime.dispatch({ type: 'form.resume' })
     await waitFor(() => runtime.getState().activeJob?.status === 'ready')
@@ -871,13 +709,10 @@ test('annuler pendant le lancement de Chrome laisse avancer la file', async () =
       return launch()
     }
     const runtime = createLocalRuntime({ dataDir, ...deps })
-    await runtime.start()
-    await connectWhatsApp(runtime)
-    await runtime.dispatch({ type: 'chat.select', chatId: groupId })
-    await runtime.dispatch({ type: 'monitor.start' })
-    deps.sessions[0].emit('message_create', message(groupId, 'https://docs.google.com/forms/d/e/FORM1/viewform', 'first'))
+    await startWith(runtime, dataDir, ['https://docs.google.com/forms/d/e/FORM1/viewform', 'https://docs.google.com/forms/d/e/FORM2/viewform'])
+    await relaunch(runtime, 'https://docs.google.com/forms/d/e/FORM1/viewform')
     await waitFor(() => typeof releaseLaunch === 'function')
-    deps.sessions[0].emit('message_create', message(groupId, 'https://docs.google.com/forms/d/e/FORM2/viewform', 'second'))
+    await relaunch(runtime, 'https://docs.google.com/forms/d/e/FORM2/viewform')
     await waitFor(() => runtime.getState().queue.length === 1)
     await runtime.dispatch({ type: 'form.cancel' })
     releaseLaunch()
@@ -889,44 +724,13 @@ test('annuler pendant le lancement de Chrome laisse avancer la file', async () =
   }
 })
 
-test('le rattrapage conserve les anciens messages reçus pendant un événement direct', async () => {
-  const dataDir = await mkdtemp(join(tmpdir(), 'finemchi-runtime-'))
-  try {
-    const deps = mockDependencies(async (_page, job) => ({ title: job.url, answers: [] }))
-    const runtime = createLocalRuntime({ dataDir, ...deps })
-    await runtime.start()
-    await connectWhatsApp(runtime)
-    await runtime.dispatch({ type: 'chat.select', chatId: groupId })
-    let releaseHistory
-    deps.sessions[0].getChatById = async id => ({
-      id: { _serialized: id },
-      fetchMessages: () => new Promise(resolve => { releaseHistory = resolve })
-    })
-    await runtime.dispatch({ type: 'monitor.start' })
-    await waitFor(() => typeof releaseHistory === 'function')
-    const timestamp = Math.ceil(Date.now() / 1000) + 1
-    deps.sessions[0].emit('message_create', { ...message(groupId, 'https://docs.google.com/forms/d/e/LIVE/viewform', 'live'), timestamp: timestamp + 1 })
-    await waitFor(() => runtime.getState().activeJob?.status === 'ready')
-    releaseHistory([{ ...message(groupId, 'https://docs.google.com/forms/d/e/OFFLINE/viewform', 'older'), timestamp }])
-    await waitFor(() => runtime.getState().parked.length === 1 && runtime.getState().activeJob?.status === 'ready')
-    assert.match(runtime.getState().parked[0].url, /LIVE/)
-    assert.match(runtime.getState().activeJob.url, /OFFLINE/)
-    await runtime.stop()
-  } finally {
-    await rm(dataDir, { recursive: true, force: true })
-  }
-})
-
 test('un onglet fermé garde le formulaire incertain jusqu’à confirmation manuelle', async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'finemchi-runtime-'))
   try {
     const deps = mockDependencies(async () => ({ title: 'Essai', answers: [] }), async () => assert.fail('Un onglet fermé ne doit pas être vérifié'))
     const runtime = createLocalRuntime({ dataDir, ...deps })
-    await runtime.start()
-    await connectWhatsApp(runtime)
-    await runtime.dispatch({ type: 'chat.select', chatId: groupId })
-    await runtime.dispatch({ type: 'monitor.start' })
-    deps.sessions[0].emit('message_create', message(groupId, formUrl))
+    await startWith(runtime, dataDir, [formUrl])
+    await relaunch(runtime, formUrl)
     await waitFor(() => runtime.getState().activeJob?.status === 'ready')
     await deps.pages[0].close()
     await runtime.dispatch({ type: 'form.resume' })
@@ -944,13 +748,6 @@ test('un onglet fermé garde le formulaire incertain jusqu’à confirmation man
   }
 })
 
-async function startMonitoring(runtime, deps) {
-  await runtime.start()
-  await connectWhatsApp(runtime)
-  await runtime.dispatch({ type: 'chat.select', chatId: groupId })
-  await runtime.dispatch({ type: 'monitor.start' })
-}
-
 const formN = n => 'https://docs.google.com/forms/d/e/FORM' + n + '/viewform'
 
 test('un formulaire prêt ou en pause ne bloque plus la file : le suivant s’ouvre dans un nouvel onglet', async () => {
@@ -962,8 +759,9 @@ test('un formulaire prêt ou en pause ne bloque plus la file : le suivant s’ou
       return { title: 'Essai', answers: [] }
     })
     const runtime = createLocalRuntime({ dataDir, ...deps })
-    await startMonitoring(runtime, deps)
-    deps.sessions[0].emit('message_create', message(groupId, formN(1) + ' ' + formN(2), 'm1'))
+    await startWith(runtime, dataDir, [formN(1), formN(2)])
+    await relaunch(runtime, formN(1))
+    await relaunch(runtime, formN(2))
     await waitFor(() => runtime.getState().activeJob?.status === 'ready')
     assert.match(runtime.getState().activeJob.url, /FORM2/)
     assert.equal(runtime.getState().parked.length, 1)
@@ -990,9 +788,9 @@ test('à la fermeture, stop peut laisser Chrome ouvert et signale les formulaire
       return browser
     }
     const runtime = createLocalRuntime({ dataDir, ...deps })
-    await startMonitoring(runtime, deps)
+    await startWith(runtime, dataDir, [formUrl])
     assert.equal(runtime.hasPreparedForm(), false)
-    deps.sessions[0].emit('message_create', message(groupId, formUrl))
+    await relaunch(runtime, formUrl)
     await waitFor(() => runtime.getState().activeJob?.status === 'ready')
     assert.equal(runtime.hasPreparedForm(), true)
     await runtime.stop({ keepBrowser: true })
@@ -1009,8 +807,8 @@ test('un envoi incertain peut être préparé à nouveau', async () => {
     let calls = 0
     const deps = mockDependencies(async () => ({ title: 'Essai ' + ++calls, answers: [] }))
     const runtime = createLocalRuntime({ dataDir, ...deps })
-    await startMonitoring(runtime, deps)
-    deps.sessions[0].emit('message_create', message(groupId, formUrl))
+    await startWith(runtime, dataDir, [formUrl])
+    await relaunch(runtime, formUrl)
     await waitFor(() => runtime.getState().activeJob?.status === 'ready')
     await deps.pages[0].close()
     await runtime.dispatch({ type: 'form.resume' })
@@ -1030,14 +828,12 @@ test('un formulaire annulé reste relançable, sans être refait automatiquement
   try {
     const deps = mockDependencies(async () => ({ title: 'Essai', answers: [] }))
     const runtime = createLocalRuntime({ dataDir, ...deps })
-    await startMonitoring(runtime, deps)
-    deps.sessions[0].emit('message_create', message(groupId, formUrl, 'a'))
+    await startWith(runtime, dataDir, [formUrl])
+    await relaunch(runtime, formUrl)
     await waitFor(() => runtime.getState().activeJob?.status === 'ready')
     await runtime.dispatch({ type: 'form.cancel' })
     assert.equal(runtime.getState().activeJob, null)
     assert.equal(runtime.getState().cancelled.length, 1)
-    deps.sessions[0].emit('message_create', message(groupId, formUrl, 'b'))
-    await new Promise(resolve => setTimeout(resolve, 50))
     assert.equal(runtime.getState().activeJob, null)
     assert.equal(runtime.getState().queue.length, 0)
     await runtime.stop()
@@ -1050,103 +846,6 @@ test('un formulaire annulé reste relançable, sans être refait automatiquement
     await restored.stop()
   } finally {
     await rm(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
-  }
-})
-
-test('accepte les liens sans https et retire la mise en forme WhatsApp collée', () => {
-  assert.deepEqual(formLinks('forms.gle/abc _docs.google.com/forms/d/e/FORM1/viewform_ ~https://forms.gle/def~ *forms.gle/ghi*'),
-    ['https://forms.gle/abc', 'https://docs.google.com/forms/d/e/FORM1/viewform', 'https://forms.gle/def', 'https://forms.gle/ghi'])
-  assert.deepEqual(formLinks('evil.forms.gle/x http://forms.gle/y notforms.gle/z'), [])
-})
-
-test('un message modifié contenant un lien est traité sans refaire un lien déjà traité', async () => {
-  const dataDir = await mkdtemp(join(tmpdir(), 'finemchi-runtime-'))
-  try {
-    const deps = mockDependencies(async (_page, job) => ({ title: job.url, answers: [] }))
-    const runtime = createLocalRuntime({ dataDir, ...deps })
-    await runtime.start()
-    await connectWhatsApp(runtime)
-    await runtime.dispatch({ type: 'chat.select', chatId: groupId })
-    await runtime.dispatch({ type: 'monitor.start' })
-    const edited = message(groupId, 'sans lien', 'edit-1')
-    deps.sessions[0].emit('message_edit', edited, 'forms.gle/EDIT1', 'sans lien')
-    await waitFor(() => runtime.getState().activeJob?.status === 'ready')
-    assert.match(runtime.getState().activeJob.url, /EDIT1/)
-    await runtime.dispatch({ type: 'form.cancel' })
-    deps.sessions[0].emit('message_edit', edited, 'forms.gle/EDIT1', 'sans lien')
-    await new Promise(resolve => setTimeout(resolve, 50))
-    assert.equal(runtime.getState().activeJob, null)
-    assert.equal(runtime.getState().queue.length, 0)
-    await runtime.stop()
-  } finally {
-    await rm(dataDir, { recursive: true, force: true })
-  }
-})
-
-test('une marge sur l’heure de départ accepte un message légèrement antérieur mais pas un ancien', async () => {
-  const dataDir = await mkdtemp(join(tmpdir(), 'finemchi-runtime-'))
-  try {
-    const deps = mockDependencies(async (_page, job) => ({ title: job.url, answers: [] }))
-    const runtime = createLocalRuntime({ dataDir, ...deps })
-    await runtime.start()
-    await connectWhatsApp(runtime)
-    await runtime.dispatch({ type: 'chat.select', chatId: groupId })
-    await runtime.dispatch({ type: 'monitor.start' })
-    const ago = minutes => Math.floor(Date.now() / 1000) - minutes * 60
-    deps.sessions[0].emit('message_create', { ...message(groupId, 'https://forms.gle/OLD', 'old'), timestamp: ago(30) })
-    await new Promise(resolve => setTimeout(resolve, 50))
-    assert.equal(runtime.getState().activeJob, null)
-    deps.sessions[0].emit('message_create', { ...message(groupId, 'https://forms.gle/RECENT', 'recent'), timestamp: ago(2) })
-    await waitFor(() => runtime.getState().activeJob?.status === 'ready')
-    assert.match(runtime.getState().activeJob.url, /RECENT/)
-    await runtime.stop()
-  } finally {
-    await rm(dataDir, { recursive: true, force: true })
-  }
-})
-
-test('reconnexion WhatsApp avec délai croissant, notification, remise à zéro et arrêt sur stop', async () => {
-  const dataDir = await mkdtemp(join(tmpdir(), 'finemchi-runtime-'))
-  try {
-    const deps = mockDependencies(async (_page, job) => ({ title: job.url, answers: [] }))
-    const base = deps.createSession
-    const times = []
-    let failures = 0
-    deps.createSession = () => {
-      const session = base()
-      session.pupBrowser = new EventEmitter()
-      times.push(Date.now())
-      if (times.length > 1 && failures < 2) {
-        failures++
-        session.initialize = async () => { throw Error('échec de démarrage') }
-      }
-      return session
-    }
-    const notices = []
-    const runtime = createLocalRuntime({ dataDir, ...deps, reconnectDelays: [40, 120, 300], onNotify: notice => notices.push(notice) })
-    await runtime.start()
-    await connectWhatsApp(runtime)
-    await runtime.dispatch({ type: 'chat.select', chatId: groupId })
-    await runtime.dispatch({ type: 'monitor.start' })
-    // Fermeture du navigateur + événement disconnected : une seule reconnexion.
-    deps.sessions[0].pupBrowser.emit('disconnected')
-    deps.sessions[0].emit('disconnected', 'NAVIGATION')
-    assert.equal(notices.length, 1)
-    assert.match(notices[0].body, /navigateur/)
-    await waitFor(() => times.length === 4 && runtime.getState().whatsapp.status === 'ready')
-    assert.ok(times[2] - times[1] >= 100, 'le délai augmente après un échec')
-    assert.ok(times[3] - times[2] >= 280)
-    // Remise à zéro : la prochaine coupure repart du premier délai.
-    const before = times.length
-    deps.sessions[3].emit('disconnected', 'NAVIGATION')
-    await waitFor(() => times.length === before + 1)
-    await waitFor(() => runtime.getState().whatsapp.status === 'ready')
-    deps.sessions[before].emit('disconnected', 'NAVIGATION')
-    await runtime.stop()
-    await new Promise(resolve => setTimeout(resolve, 100))
-    assert.equal(times.length, before + 1)
-  } finally {
-    await rm(dataDir, { recursive: true, force: true })
   }
 })
 

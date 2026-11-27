@@ -17,16 +17,11 @@ async function profilePage(t, fields, destinations = []) {
       dispatch: async action => {
         if (action.type === 'profile.save') state = { ...state, profile: action.profile }
         if (action.type === 'destinations.save') state = { ...state, destinations: action.destinations }
-        if (action.type === 'whatsapp.setEnabled') state.whatsappEnabled = action.enabled
-        if (action.type === 'whatsapp.start') state.whatsapp = { status: 'ready', chats: [
-          { id: '123@g.us', name: '<b>Premier</b>' }, { id: '456@g.us', name: 'Deuxième' }
-        ] }
-        if (action.type === 'chat.select') state.selectedChatIds = [action.chatId]
         localStorage.setItem('profile-test-state', JSON.stringify(state))
         return state
       }
     }
-  }, { profile: { fields }, destinations, exchangeOptions: { committees, englishLevels, faculties, programs }, whatsappEnabled: false, whatsapp: { status: 'idle' }, selectedChatIds: [], queue: [] })
+  }, { profile: { fields }, destinations, exchangeOptions: { committees, englishLevels, faculties, programs }, queue: [] })
   await page.goto(pageUrl)
   await openSection(page, 'profile')
   return page
@@ -43,30 +38,13 @@ const optionValues = (page, id) => page.$$eval(`${id} option`, options => option
 const submitProfile = page => page.click('#profile-form button[type=submit]')
 const savedState = page => page.evaluate(() => window.finemchi.getState())
 
-test('WhatsApp facultatif : masque l’écoute sur l’accueil, conserve Chrome et choisit un seul groupe', async t => {
+test('réglage Chrome : réglages du navigateur, sans trace de WhatsApp', async t => {
   const page = await profilePage(t, [])
-  await openSection(page, 'whatsapp')
-  assert.equal(await page.$eval('#wa-enabled', input => input.checked), false)
-  await page.waitForSelector('#phone', { hidden: true })
+  await openSection(page, 'chrome')
   await page.waitForSelector('#browser-form', { visible: true })
-  await page.click('#wa-enabled')
-  await page.waitForSelector('#phone', { visible: true })
-  await page.click('[data-action="whatsapp.start"]')
-  const radios = 'input[type=radio][name=wa-group]'
-  await page.waitForSelector(radios, { visible: true })
-  assert.equal(await page.$('#whatsapp-chats b'), null)
-  await page.click('[data-chat-id="123@g.us"]')
-  await page.click('[data-chat-id="456@g.us"]')
-  assert.deepEqual(await page.$$eval(radios, inputs => inputs.map(input => input.checked)), [false, true])
+  assert.match(await page.$eval('#browser-status', el => el.textContent), /Chrome dédié/)
   await page.click('[data-view=home]')
-  await page.waitForSelector('#monitor', { visible: true })
-  assert.match(await page.$eval('#monitor', el => el.innerText), /Deuxième/)
-  await openSection(page, 'whatsapp')
-  await page.click('#wa-enabled')
-  await page.waitForSelector('#whatsapp-chats', { hidden: true })
-  await page.waitForSelector('#browser-form', { visible: true })
-  await page.click('[data-view=home]')
-  assert.doesNotMatch(await page.$eval('#home-view', el => el.innerText), /WhatsApp|écoute|Deuxième/)
+  assert.doesNotMatch(await page.$eval('#home-view', el => el.innerText), /WhatsApp|écoute/)
 })
 
 test('fiche : anciennes valeurs reprises, ville canonique, année et matricule conservés', async t => {

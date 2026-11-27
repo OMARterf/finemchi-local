@@ -287,17 +287,9 @@ dialog .actions{justify-content:flex-end}
 .question-flags { display: grid; gap: var(--s2); }
 .question-flags label { display: flex; gap: var(--s2); color: var(--dim); font-size: 13px; }
 .question-flags input { flex: none; }
-.question-flags input, .chat-list input { accent-color: var(--green); }
+.question-flags input { accent-color: var(--green); }
 .pdf-name { overflow-wrap: anywhere; }
 
-.monitor { min-width: 0; }
-.monitor h2 { margin: 0; }
-.work:has(#current-form:not(:empty)) .monitor {
-  margin-top: var(--s7);
-  padding-top: var(--s5);
-  border-top: 1px solid var(--line);
-}
-.monitor .actions { margin-top: var(--s4); }
 #job-lists { margin-top: var(--s6); }
 .job-list + .job-list { margin-top: var(--s4); }
 .job-list[open] .show-details, .job-list:not([open]) .hide-details { display: none; }
@@ -337,45 +329,6 @@ dialog .actions{justify-content:flex-end}
 .document-empty { border-style: dashed; cursor: pointer; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
 .document-empty .document-file { color: var(--dim); }
 .document-empty:hover, .document-empty.over { border-color: var(--green); background: var(--green-bg); }
-.chat-list { max-height: 320px; overflow: auto; }
-.chat-list label {
-  display: flex;
-  gap: var(--s3);
-  align-items: start;
-  padding: var(--s2) 0;
-  border-bottom: 1px solid var(--line);
-  cursor: pointer;
-}
-.chat-list small { display: block; color: var(--meta); overflow-wrap: anywhere; }
-.wa-switch {
-  display: flex;
-  align-items: center;
-  gap: var(--s3);
-  margin: var(--s4) 0;
-  cursor: pointer;
-}
-.wa-switch input {
-  appearance: none;
-  width: 40px;
-  height: 22px;
-  padding: 3px;
-  margin: 0;
-  border-radius: 11px;
-  background: var(--line-2);
-  cursor: pointer;
-}
-.wa-switch input::after {
-  content: '';
-  display: block;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: var(--text);
-}
-.wa-switch input:checked { background: var(--green); }
-.wa-switch input:checked::after { transform: translateX(18px); background: var(--on-go); }
-.wa-block + .wa-block { margin-top: var(--s6); border-top: 1px solid var(--line); }
-.code { font-size: 20px; }
 
 /* ---------- Fond de page et cases au premier plan ---------- */
 /* Option « Points » : motif sur le fond seul, pas de 24 px (base 4/8 de l'espacement). Les cases ont un fond plein, donc le motif ne passe jamais sous leur texte. */
@@ -396,8 +349,6 @@ body[data-bg="dots"] .page{ --dot-r:1px; }
 .schedule-plan input, .panel .field input, .panel .field select, .panel .field textarea,
 .kv input, .kv select, .kv .faculty-options { background:var(--pane); }
 .kv label { background:var(--raise); }
-.chat-list { background:var(--pane); border:1px solid var(--line-2); border-radius:2px; padding:0 var(--s4); }
-.chat-list label:last-child { border-bottom:0; }
 
 /* ---------- Mouvement (fluide) ---------- */
 :root{ --move:180ms; --move-long:320ms; }
@@ -410,8 +361,6 @@ body[data-bg="dots"] .page{ --dot-r:1px; }
 .seg button{ position:relative; z-index:1; transition:color var(--move) var(--ease); }
 .seg[data-thumb] button[aria-pressed="true"]{ background:none; }
 
-/* Interrupteur WhatsApp */
-.wa-switch input, .wa-switch input::after{ transition:background-color var(--move) var(--ease), transform var(--move) var(--ease); }
 
 /* Changement de thème : l'écran se redessine de haut en bas, bande par bande (View Transitions). */
 ::view-transition-old(root), ::view-transition-new(root){ animation:none; mix-blend-mode:normal; }

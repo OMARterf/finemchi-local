@@ -1,13 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { EventEmitter } from 'node:events'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import puppeteer from 'puppeteer'
 import { createLocalRuntime } from '../runtime.js'
 
-const groupId = '12345@g.us'
 const shortUrl = 'https://forms.gle/localruntime'
 const firstUrl = 'https://docs.google.com/forms/d/e/local-runtime-one/viewform'
 const secondUrl = 'https://docs.google.com/forms/d/e/local-runtime-two/viewform'
@@ -23,24 +21,14 @@ async function waitFor(predicate) {
   assert.fail('État attendu non atteint')
 }
 
-test('WhatsApp simulé → Chrome réel → PDF et envoi manuel, avec reprise sans POST', async t => {
+test('formulaire relancé → Chrome réel → PDF et envoi manuel, avec reprise sans POST', async t => {
   const dataDir = await mkdtemp(join(tmpdir(), 'finemchi-integration-'))
   t.after(() => rm(dataDir, { recursive:true, force:true, maxRetries:10, retryDelay:100 }))
   const source = join(dataDir, 'Charte signée.pdf')
   const managed = join(dataDir, 'documents', 'charte', 'Charte signée.pdf')
   await writeFile(source, '%PDF-1.4')
-  const sessions = []
   const pages = []
   let posts = 0
-  const createSession = () => {
-    const session = new EventEmitter()
-    session.initialize = async () => { queueMicrotask(() => session.emit('ready')) }
-    session.destroy = async () => {}
-    session.getChats = async () => [{ id:{ _serialized:groupId }, name:'Groupe contrôlé' }]
-    session.getChatById = async id => ({ id:{ _serialized:id }, fetchMessages:async () => [] })
-    sessions.push(session)
-    return session
-  }
   const browserDriver = {
     launch: async () => {
       const browser = await puppeteer.launch({ channel:'chrome', headless:true, args:['--disable-background-networking'] })
@@ -76,26 +64,23 @@ test('WhatsApp simulé → Chrome réel → PDF et envoi manuel, avec reprise sa
       return browser
     }
   }
-  const options = { dataDir, createSession, browserDriver }
+  const options = { dataDir, browserDriver }
   const runtime = createLocalRuntime(options)
+  // Deux formulaires annulés à relancer : hors programmation, c'est l'entrée de la file.
+  const job = (url, key) => ({ id:url, key, aliases:[], url, status:'cancelled' })
+  await writeFile(join(dataDir, 'state.json'), JSON.stringify({ version:1, cancelled:[job(shortUrl, 'short:/localruntime'), job(secondUrl, 'form:local-runtime-two')] }))
   await runtime.start()
   await runtime.dispatch({ type:'profile.save', profile:{
     fields:[{ labels:['Nom'], value:'Essai' }]
   } })
   await runtime.dispatch({ type: 'documents.set', slot: 'charte', path: source })
   await runtime.dispatch({ type:'destinations.save', destinations:['Italie', 'France'] })
-  await runtime.dispatch({ type: 'whatsapp.setEnabled', enabled: true })
-  await runtime.dispatch({ type:'whatsapp.start' })
-  await waitFor(() => runtime.getState().whatsapp.status === 'ready')
-  await runtime.dispatch({ type:'chat.select', chatId:groupId })
-  await runtime.dispatch({ type:'monitor.start' })
-  const timestamp = Math.ceil(Date.now() / 1000)
-  sessions[0].emit('message_create', { from:groupId, id:{ _serialized:'one' }, timestamp, body:shortUrl })
+  await runtime.dispatch({ type:'form.relaunch', id:shortUrl })
   await waitFor(() => runtime.getState().questions.length === 2)
   const [slot, attachment] = runtime.getState().questions
   assert.equal(slot.label, 'Créneau')
   assert.equal(attachment.type, 'file')
-  sessions[0].emit('message_create', { from:groupId, id:{ _serialized:'two' }, timestamp, body:secondUrl })
+  await runtime.dispatch({ type:'form.relaunch', id:secondUrl })
   await waitFor(() => runtime.getState().queue.length === 1)
   assert.deepEqual(attachment.options, [{ value: managed, label: 'Charte' }])
   await assert.rejects(runtime.dispatch({ type: 'question.answer', id:attachment.id, answer: source }), { message: 'Choisis un PDF disponible.' })
