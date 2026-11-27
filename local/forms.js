@@ -2,8 +2,7 @@ import { basename } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { assertPdf, documentSlots, pdfCandidates } from './documents.js'
 import { matchExchangeField } from './exchange-fields.js'
-import { committees, faculties, programs } from './exchange-options.js'
-import { cleanLabel, findProfileField, formatAnswer, fullNameOrder, isExcludedLabel, normalizeLabel, pastDestination } from './label-match.js'
+import { cleanLabel, engagementOption, findProfileField, formatAnswer, fullNameOrder, isEngagementField, isExcludedLabel, normalizeLabel, pastDestination } from './label-match.js'
 import { matchRankedDestination, rankedDestinationIndex, sameChoice } from './ranked-destinations.js'
 
 export class LocalFormError extends Error {}
@@ -247,6 +246,7 @@ function matchSaved(question, profile, onAmbiguous) {
   const statusField = statusQuestion && field?.labels?.some(alias => statusLabel.test(cleanLabel(alias)))
   if (question.kind === 'text') return formatAnswer(question, values[0] ?? null)
   if (question.kind === 'date' || question.kind === 'time') return canon(question, values[0])
+  if (question.kind === 'choice' && values.length && isEngagementField(field) && question.options.length === 1 && engagementOption(question.options[0])) return question.options[0]
   if (question.checkbox) {
     const parts = values.flatMap(value => String(value).split(/\s*[;|]\s*/)).filter(Boolean)
     const matches = parts.map(part => question.options.filter(option => sameChoice(option, part)))
@@ -536,21 +536,15 @@ function aiContext(profile, availableDocuments) {
     ['annee d etudes', 'Année d’études'], ['annee d etude', 'Année d’études'], ['annee universitaire', 'Année d’études'], ['type de programme', 'Type de programme'],
     ['statut de membre', 'Statut de membre'], ['ville', 'Ville'], ['comite local', 'Comité local'], ['universite', 'Université'], ['faculte', 'Faculté']
   ])
+  // Toutes les valeurs de la fiche partent chez le fournisseur IA (accepté par le propriétaire) ; les noms de fichiers restent exclus.
   const fields = (profile.fields ?? []).flatMap((field, index) => {
-    const label = field.labels?.map(alias => vocabulary.get(cleanLabel(alias))).find(Boolean)
-    if (!label) return []
-    const result = { id:`f${index}`, label }
-    const value = field.value ?? ''
-    const known = label === 'Année d’études' ? /^[1-7][aAeE]$/.test(value) :
-      label === 'Type de programme' ? [...programs, 'SCORE', 'SCORE et SCOPE'].some(item => normalizeLabel(item) === normalizeLabel(value)) :
-      label === 'Statut de membre' ? /^(nouveau|ancien)(?: membre)?$/.test(normalizeLabel(value)) :
-      label === 'Ville' || label === 'Comité local' ? committees.some(item => [item.city, item.association, ...(item.aliases ?? [])].some(name => normalizeLabel(name) === normalizeLabel(value))) :
-      label === 'Université' || label === 'Faculté' ? faculties.some(item => normalizeLabel(item) === normalizeLabel(value)) : false
-    if (known) result.value = value
-    return [result]
+    const label = field.labels?.map(alias => vocabulary.get(cleanLabel(alias))).find(Boolean) ?? field.labels?.find(alias => typeof alias === 'string' && alias.trim())
+    const value = typeof field.value === 'string' ? field.value.trim() : ''
+    return label && value ? [{ id:`f${index}`, label, value }] : []
   })
+  const destinations = (profile.destinations ?? []).filter(item => typeof item === 'string' && item.trim())
   const documents = documentSlots.flatMap(({ id, label }) => availableDocuments[id] ? [{ id, label }] : [])
-  return { fields, documents }
+  return { fields, documents, destinations }
 }
 
 export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, documents = {}, signal, resume = false, opened = false, onOpened, onNextSection, ai } = {}) {
@@ -571,6 +565,8 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
   const answers = []
   const inventedLabels = []
   const empty = []
+  const given = new Map()
+  const context = aiContext(profile, documents)
   async function readPage(settle = false) {
     signal?.throwIfAborted()
     const state = settle ? await settledState(page) : await page.evaluate(inspect)
@@ -590,10 +586,15 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
     const seen = new Set()
     const attempted = new Set()
     let pending = []
+    const answersFrom = answers.length
+    const sectionList = () => [...sectionAnswers.values()].filter(Boolean)
     let writes = Promise.resolve()
     let writeError
     const recordAnswer = (question, value) => {
       sectionAnswers.set(question.token, value == null ? null : { label:question.label, value:question.kind === 'file' ? basename(value) : value })
+      // Les noms de fichiers ne partent jamais chez l'IA.
+      if (value == null || question.kind === 'file') given.delete(question.label)
+      else given.set(question.label, value)
     }
     const findQuestion = async question => {
       const current = await readPage()
@@ -634,6 +635,69 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
       writes = write.catch(error => { if (!(error instanceof LocalFormAnswerError)) writeError = error })
       return write
     }
+    const toProposal = async (question, decision) => {
+      let proposal = null
+      let sources = []
+      const text = typeof decision.text === 'string' ? decision.text.trim() : ''
+      const choiceIds = Array.isArray(decision.optionIds) && decision.optionIds.length && (question.checkbox || decision.optionIds.length === 1)
+      if (decision.action === 'field' && question.kind === 'text') {
+        const field = context.fields.find(field => field.id === decision.fieldId)
+        const saved = field && profile.fields[Number(field.id.slice(1))]
+        if (typeof saved?.value === 'string' && saved.value) { proposal = formatAnswer(question, saved.value); sources = [field.label] }
+      } else if ((decision.action === 'choice' || decision.action === 'propose') && question.kind === 'choice' && choiceIds) {
+        const values = decision.optionIds.map(id => { const match = /^o(\d+)$/.exec(id); return match && question.options[Number(match[1])] })
+        if (values.every(value => value && question.options.filter(option => option === value).length === 1) && new Set(values).size === values.length) proposal = question.checkbox ? values : values[0]
+      } else if ((decision.action === 'draft' && question.kind === 'text') || (decision.action === 'propose' && ['text', 'date', 'time'].includes(question.kind))) {
+        const value = question.kind === 'text' ? formatAnswer(question, text) : canon(question, text)
+        if (value && value.length <= 2000) proposal = value
+      } else if (decision.action === 'document' && question.kind === 'file') {
+        const document = context.documents.find(document => document.id === decision.categoryId)
+        if (document && documents[document.id]) proposal = await assertPdf(documents[document.id].file, pdfDirectory).catch(() => null)
+      }
+      if (Array.isArray(decision.sources)) sources = decision.sources.flatMap(id => context.fields.find(field => field.id === id)?.label ?? [])
+      return { proposal, sources }
+    }
+    const aiQuestion = (question, extra = {}) => ({ id:`q${question.index}`, label:question.label, kind:question.kind, required:question.required,
+      options:question.options.map((label, index) => ({ id:`o${index}`, label })), multiple:question.checkbox, ...extra })
+    const givenAnswers = () => [...given].map(([label, value]) => ({ label, value }))
+    // Google refuse « Suivant » avec un message sous la question : l'IA propose une valeur corrigée, l'utilisateur la valide.
+    const repairInvalid = async () => {
+      if (!ask || ai?.mode === 'off' || typeof ai?.suggest !== 'function') return false
+      const errors = await page.evaluate(() => [...document.querySelectorAll('form[action*="/formResponse"] [role=listitem]')].flatMap((item, index) => {
+        if (!item.getClientRects().length || item.closest('[hidden], [aria-hidden="true"]')) return []
+        const message = [...item.querySelectorAll('[role=alert], .RHiWt')].map(element => element.innerText.trim()).find(Boolean)
+        return message ? [{ index, message:message.slice(0, 300) }] : []
+      }))
+      if (!errors.length) return false
+      const current = await readPage(true)
+      const invalid = current.questions.flatMap(question => {
+        const error = errors.find(item => String(question.index).split('_')[0] === String(item.index))
+        return error && question.kind !== 'file' && question.kind !== 'unsupported' ? [{ question, error:error.message }] : []
+      })
+      if (!invalid.length) return false
+      const valueOf = question => question.selected.length ? (question.checkbox ? question.selected : question.selected[0]) : null
+      let result = new Map()
+      try {
+        result = await ai.suggest({ title:current.title, section:current.sectionTitle || section, fields:context.fields, documents:context.documents,
+          destinations:context.destinations, given:givenAnswers(),
+          questions:invalid.map(({ question, error }) => aiQuestion(question, { ...(valueOf(question) !== null ? { current:valueOf(question) } : {}), error })), signal })
+      } catch (error) { signal?.throwIfAborted() }
+      signal?.throwIfAborted()
+      const repairs = []
+      for (const { question, error } of invalid) {
+        const decision = result instanceof Map ? result.get(`q${question.index}`) : undefined
+        const { proposal, sources } = decision ? await toProposal(question, decision) : { proposal:null, sources:[] }
+        const suggestion = proposal ?? valueOf(question)
+        attempted.add(question.token)
+        repairs.push({ ...question, type:question.kind, title:current.title,
+          description:[question.description, 'Erreur Google : ' + error].filter(Boolean).join('\n'),
+          ...(suggestion !== null ? { suggestedAnswer:suggestion } : {}), ...(sources.length ? { suggestionSources:sources } : {}) })
+      }
+      await ask(repairs, applyAnswer, section)
+      answers.splice(answersFrom, Infinity, ...sectionList())
+      state = await readPage(true)
+      return true
+    }
     const emptyBefore = empty.length
     let blocked = false
     for (;;) {
@@ -649,7 +713,7 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
       await inspectPage(page, { ...state, questions:fresh }, resume)
       const unresolved = []
       const ambiguous = new Set()
-      const maySuggest = question => !ambiguous.has(question.token) && rankedDestinationIndex(question.label, question.options) === undefined
+      const maySuggest = question => !ambiguous.has(question.token)
       for (const question of fresh) {
         signal?.throwIfAborted()
         seen.add(question.token)
@@ -677,7 +741,6 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
         recordAnswer(question, answer)
       }
       let decisions = new Map()
-      const context = aiContext(profile, documents)
       const sectionId = state.sectionTitle || section
       const memoryKey = question => `${normalizeLabel(state.title) || id}:${normalizeLabel(sectionId) || section}:${normalizeLabel(question.label)}:${question.kind}`
       if (ai?.remembered) {
@@ -688,12 +751,12 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
           if (label && matches.length === 1) decisions.set(`q${question.index}`, { action:'field', fieldId:matches[0].id, remembered:true })
         }
       }
-      const toSuggest = unresolved.filter(question => !question.selected.length && maySuggest(question) && !decisions.has(`q${question.index}`))
+      const toSuggest = unresolved.filter(question => maySuggest(question) && !decisions.has(`q${question.index}`))
       if (ai?.mode !== 'off' && typeof ai?.suggest === 'function' && toSuggest.length) {
         try {
           const result = await ai.suggest({ title:state.title, section:sectionId, fields:context.fields, documents:context.documents,
-            questions:toSuggest.map(question => ({ id:`q${question.index}`, label:question.label, kind:question.kind, required:question.required,
-              options:question.options.map((label, index) => ({ id:`o${index}`, label })), multiple:question.checkbox })), signal })
+            destinations:context.destinations, given:givenAnswers(),
+            questions:toSuggest.map(question => aiQuestion(question, question.selected.length ? { current:question.checkbox ? question.selected : question.selected[0] } : {})), signal })
           if (result instanceof Map) for (const [key, decision] of result) if (!decisions.has(key)) decisions.set(key, decision)
         } catch (error) { signal?.throwIfAborted() }
         signal?.throwIfAborted()
@@ -707,25 +770,7 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
         const decision = decisions.get(`q${question.index}`)
         let proposal = null
         let sources = []
-        const choiceIds = Array.isArray(decision?.optionIds) && decision.optionIds.length && (question.checkbox || decision.optionIds.length === 1)
-        if (decision && (draft === null || decision.remembered) && maySuggest(question)) {
-          const text = typeof decision.text === 'string' ? decision.text.trim() : ''
-          if (decision.action === 'field' && question.kind === 'text') {
-            const field = context.fields.find(field => field.id === decision.fieldId)
-            const saved = field && profile.fields[Number(field.id.slice(1))]
-            if (typeof saved?.value === 'string' && saved.value) { proposal = formatAnswer(question, saved.value); sources = [field.label] }
-          } else if ((decision.action === 'choice' || decision.action === 'propose') && question.kind === 'choice' && choiceIds) {
-            const values = decision.optionIds.map(id => { const match = /^o(\d+)$/.exec(id); return match && question.options[Number(match[1])] })
-            if (values.every(value => value && question.options.filter(option => option === value).length === 1) && new Set(values).size === values.length) proposal = question.checkbox ? values : values[0]
-          } else if ((decision.action === 'draft' && question.kind === 'text') || (decision.action === 'propose' && ['text', 'date', 'time'].includes(question.kind))) {
-            const value = question.kind === 'text' ? formatAnswer(question, text) : canon(question, text)
-            if (value && value.length <= 2000) proposal = value
-          } else if (decision.action === 'document' && question.kind === 'file') {
-            const document = context.documents.find(document => document.id === decision.categoryId)
-            if (document && documents[document.id]) proposal = await assertPdf(documents[document.id].file, pdfDirectory).catch(() => null)
-          }
-          if (Array.isArray(decision.sources)) sources = decision.sources.flatMap(id => context.fields.find(field => field.id === id)?.label ?? [])
-        }
+        if (decision && maySuggest(question)) ({ proposal, sources } = await toProposal(question, decision))
         // Les motifs arabes sont écrits sans signes combinants : normalizeLabel retire le hamza (أ devient ا).
         const consent = /\b(consent|agree|accept|declare|declaration|certif|autorise|authorize|permission|engage|terms|conditions|confirm)\w*|(?:^| )(?:اوافق|موافق|اقر|اتعهد|اصرح|اشهد)/i.test(normalizeLabel(question.label))
         const grounded = Array.isArray(decision?.sources) && decision.sources.length && decision.sources.every(id => context.fields.some(field => field.id === id && field.value))
@@ -733,11 +778,13 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
         const groundedChoice = decision?.action === 'choice' && question.kind === 'choice' && sourceValues.length > 0 && [].concat(proposal ?? []).every(pick => sourceValues.some(value => normalizeLabel(pick).includes(value)))
         const invented = proposal !== null && ['propose', 'draft', 'choice'].includes(decision.action) && !groundedChoice
         const auto = ai?.mode === 'auto'
+        // Une question à rang (« 1er choix ») reste une suggestion : l'utilisateur valide toujours le pays.
+        const ranked = rankedDestinationIndex(question.label, question.options) !== undefined
         const apply = proposal !== null && !consent && question.kind !== 'file' &&
-          (auto || decision.remembered || (ai?.mode === 'assisted' && (decision.action === 'field' || groundedChoice)))
+          (auto || decision.remembered || (ai?.mode === 'assisted' && draft === null && !ranked && (decision.action === 'field' || groundedChoice)))
         const answer = apply ? proposal : null
-        const suggestion = draft ?? proposal
-        if (answer === null && !auto && (suggestion !== null || decision?.action === 'ask' || question.required || question.kind === 'file' || question.kind === 'choice' || rankedDestinationIndex(question.label, question.options) !== undefined)) {
+        const suggestion = proposal ?? draft
+        if (answer === null && !auto && (suggestion !== null || decision?.action === 'ask' || question.required || question.kind === 'file' || question.kind === 'choice' || ranked)) {
           const options = question.kind === 'file' ? pdfCandidates(question, documents).candidates : question.options
           pending.push({ ...question, type:question.kind, options, title:state.title,
             ...(suggestion !== null ? { suggestedAnswer:suggestion } : {}),
@@ -764,7 +811,7 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
       }
       state = await readPage(true)
     }
-    answers.push(...[...sectionAnswers.values()].filter(Boolean))
+    answers.splice(answersFrom, Infinity, ...sectionList())
     // Mode IA : les champs laissés vides volontairement rendent la section « invalide » pour Chrome.
     if (empty.length === emptyBefore && await page.evaluate(() => [...document.querySelectorAll('form[action*="/formResponse"] [aria-invalid=true], form[action*="/formResponse"] input:invalid, form[action*="/formResponse"] textarea:invalid')]
       .some(element => element.getClientRects().length && !element.closest('[hidden], [aria-hidden="true"]')))) {
@@ -775,31 +822,35 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
       ...(blocked && state.next ? { notice:'Question obligatoire sans réponse : complète-la dans Chrome, puis continue le formulaire.' } :
         state.unknownButton ? { notice:'Bouton non reconnu : continue le formulaire dans Chrome.' } : {}) }
     if (!state.next) throw new LocalFormError('Section suivante introuvable.')
-    const marker = await page.evaluate(() => {
-      const marker = Math.random().toString(36).slice(2)
-      for (const item of document.querySelectorAll('form[action*="/formResponse"] [role=listitem], form[action*="/formResponse"] button, form[action*="/formResponse"] [role=button]')) {
-        if (item.getClientRects().length && !item.closest('[hidden], [aria-hidden="true"]')) item.dataset.finemchiPage = marker
-      }
-      return marker
-    })
-    await page.evaluate(inspect)
-    await page.evaluate(() => {
-      const button = document.querySelector('form[action*="/formResponse"] [data-finemchi-role=next]')
-      if (button) {
-        button.addEventListener('click', event => event.preventDefault(), { once:true })
-        button.click()
-      }
-    })
-    await page.waitForFunction(previous => {
-      const form = document.querySelector('form[action*="/formResponse"]')
-      if (!form) return false
-      const first = [...form.querySelectorAll('[role=listitem], button, [role=button]')].find(item => item.getClientRects().length && !item.closest('[hidden], [aria-hidden="true"]'))
-      return first && first.dataset.finemchiPage !== previous
-    }, { timeout:10000 }, marker).catch(() => { throw new LocalFormError('La section suivante ne s’est pas ouverte. Vérifie les champs dans Chrome.') })
-    const after = await readPage(true)
-    if (after.signature && after.signature === state.signature && after.sectionTitle && after.sectionTitle === state.sectionTitle) {
-      throw new LocalFormError('La section suivante ne s’est pas ouverte. Vérifie les champs dans Chrome.')
+    const advance = async () => {
+      const marker = await page.evaluate(() => {
+        const marker = Math.random().toString(36).slice(2)
+        for (const item of document.querySelectorAll('form[action*="/formResponse"] [role=listitem], form[action*="/formResponse"] button, form[action*="/formResponse"] [role=button]')) {
+          if (item.getClientRects().length && !item.closest('[hidden], [aria-hidden="true"]')) item.dataset.finemchiPage = marker
+        }
+        return marker
+      })
+      await page.evaluate(inspect)
+      await page.evaluate(() => {
+        const button = document.querySelector('form[action*="/formResponse"] [data-finemchi-role=next]')
+        if (button) {
+          button.addEventListener('click', event => event.preventDefault(), { once:true })
+          button.click()
+        }
+      })
+      const opened = await page.waitForFunction(previous => {
+        const form = document.querySelector('form[action*="/formResponse"]')
+        if (!form) return false
+        const first = [...form.querySelectorAll('[role=listitem], button, [role=button]')].find(item => item.getClientRects().length && !item.closest('[hidden], [aria-hidden="true"]'))
+        return first && first.dataset.finemchiPage !== previous
+      }, { timeout:10000 }, marker).then(() => true, () => false)
+      if (!opened) return null
+      const after = await readPage(true)
+      return after.signature && after.signature === state.signature && after.sectionTitle && after.sectionTitle === state.sectionTitle ? null : after
     }
+    let after = await advance()
+    if (!after && await repairInvalid()) after = await advance()
+    if (!after) throw new LocalFormError('La section suivante ne s’est pas ouverte. Vérifie les champs dans Chrome.')
     state = after
     onNextSection?.()
   }

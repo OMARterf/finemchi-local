@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { cleanLabel, findProfileField, formatAnswer, fullNameOrder } from '../label-match.js'
+import { cleanLabel, engagementOption, findProfileField, formatAnswer, fullNameOrder } from '../label-match.js'
 
 const f = (...labels) => ({ labels, value: labels[0] })
 const q = label => ({ label })
@@ -96,4 +96,21 @@ test('ville de résidence : champ à part, distinct du comité local et d’un t
   for (const label of ['Ville de résidence', 'Quelle est votre ville de résidence ?', 'Lieu de résidence']) assert.equal(match(label), 'Salé', label)
   for (const label of ['Ville', 'Comité local (ville)']) assert.equal(match(label), 'Rabat', label)
   for (const label of ['Ville de résidence du contact d’urgence', 'Ville de naissance']) assert.equal(match(label), null, label)
+})
+
+test('date de naissance : aliases reconnus, lieu et ville de naissance jamais confondus', () => {
+  const birth = { labels: ['Date de naissance', 'Né(e) le', 'Date of birth', 'Birth date', 'DOB'], value: '2000-03-14' }
+  const city = { labels: ['Ville de résidence', 'Lieu de résidence'], value: 'Salé' }
+  const match = label => findProfileField({ label }, [birth, city])?.value ?? null
+  for (const label of ['Date de naissance', 'Date de naissance (JJ/MM/AAAA)', 'Né(e) le', 'Date of birth', 'Birth date', 'DOB']) assert.equal(match(label), '2000-03-14', label)
+  for (const label of ['Lieu de naissance', 'Ville de naissance', 'Date de naissance du contact d’urgence']) assert.equal(match(label), null, label)
+})
+
+test('engagement : une seule option « J’accepte… » suffit, une autre case ne l’est pas', () => {
+  const engagement = { labels: ['Engagement', 'Charte'], value: 'J’accepte les chartes et engagements des formulaires d’échange' }
+  for (const label of ['Engagement', 'Charte']) assert.equal(findProfileField({ label }, [engagement])?.value, engagement.value, label)
+  assert.equal(findProfileField({ label: 'Engagement sur l’honneur' }, [engagement]), null)
+  assert.equal(engagementOption('J’accepte la charte des échanges'), true)
+  assert.equal(engagementOption('Je m’engage à respecter les règles'), false)
+  assert.equal(engagementOption('Je refuse la charte'), false)
 })

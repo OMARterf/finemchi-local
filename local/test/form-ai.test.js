@@ -115,3 +115,20 @@ test('propose est accepté pour text et choice, refusé pour file ou option inco
   const result = await suggestFormAnswers({ ...input, questions }, { fetchImpl:async () => reply([propose({ id:'t', text:'Oui' }), propose({ id:'c', optionIds:['a'] }), propose({ id:'x', optionIds:['zzz'] }), propose({ id:'file', text:'x' })]) })
   assert.deepEqual([...result.keys()], ['t', 'c'])
 })
+
+test('délai par défaut de 20 s, destinations et réponses déjà données transmises à l’IA', async t => {
+  const delays = []
+  const realSetTimeout = globalThis.setTimeout
+  t.after(() => { globalThis.setTimeout = realSetTimeout })
+  globalThis.setTimeout = (fn, ms, ...args) => { delays.push(ms); return realSetTimeout(fn, ms, ...args) }
+  let body
+  await suggestFormAnswers({ ...input, destinations:['Maroc', 'Espagne'], given:[{ label:'Premier choix', value:'Maroc', extra:'x' }],
+    questions:[{ id:'q', label:'Téléphone', kind:'text', options:[], error:'Format attendu : 06XXXXXXXX', current:'+212612345678' }] },
+  { fetchImpl:async (url, options) => { body = JSON.parse(options.body); return reply([]) } })
+  assert.ok(delays.includes(20000))
+  const sent = JSON.parse(body.input)
+  assert.deepEqual(sent.destinations, ['Maroc', 'Espagne'])
+  assert.deepEqual(sent.given, [{ label:'Premier choix', value:'Maroc' }])
+  assert.equal(sent.questions[0].error, 'Format attendu : 06XXXXXXXX')
+  assert.equal(sent.questions[0].current, '+212612345678')
+})

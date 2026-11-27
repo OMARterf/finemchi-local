@@ -169,3 +169,19 @@ test('faculté : choix unique, campus UM6SS et texte libre demandent confirmatio
   await submitProfile(page)
   assert.equal((await savedState(page)).profile.fields.find(field => field.labels.includes('Faculté')).value, 'École libre')
 })
+
+test('fiche : date de naissance en champ date, engagement en choix unique, tous deux sauvés', async t => {
+  const page = await profilePage(t, [])
+  assert.equal(await page.$eval('#profile-13', input => input.type), 'date')
+  await page.$eval('#profile-13', input => {
+    input.value = '2000-03-14'
+    input.dispatchEvent(new Event('input', { bubbles:true }))
+  })
+  const engagement = 'J’accepte les chartes et engagements des formulaires d’échange'
+  assert.deepEqual(await optionValues(page, '#profile-14'), ['', engagement])
+  await page.select('#profile-14', engagement)
+  await submitProfile(page)
+  const saved = await savedState(page)
+  assert.equal(saved.profile.fields.find(field => field.labels.includes('Date de naissance')).value, '2000-03-14')
+  assert.equal(saved.profile.fields.find(field => field.labels.includes('Engagement')).value, engagement)
+})

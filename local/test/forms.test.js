@@ -464,8 +464,8 @@ test('IA locale : regroupe les questions, protège les données et ne soumet jam
     calls++
     assert.equal(payload.section, 'Vos informations')
     assert.equal(payload.questions.length, 2)
-    assert.equal(JSON.stringify(payload).includes('Secret personnel'), false)
-    assert.equal(JSON.stringify(payload).includes('Texte privé'), false)
+    // Toutes les valeurs de la fiche partent chez le fournisseur (décision du propriétaire).
+    assert.deepEqual(payload.fields, [{ id:'f0', label:'Nom', value:'Secret personnel' }, { id:'f1', label:'Réponse privée', value:'Texte privé' }])
     return new Map([[payload.questions[0].id, { action:'field', fieldId:'f0' }], [payload.questions[1].id, { action:'draft', text:'Ma proposition' }]])
   } }, ask:answerEach(question => { asked.push(question); return question.suggestedAnswer }) })
   assert.equal(calls, 1)
@@ -777,7 +777,7 @@ test('brouillon sans réponse de la fiche : suggère en Manuel et Assisté, effa
     assert.equal(await page.$eval('input', input => input.value), mode === 'auto' ? '' : 'Nouveau commentaire')
     assert.equal(await page.$eval('[role=listbox]', list => list.dataset.value), mode === 'auto' ? '' : 'Soir')
   }
-  assert.equal(suggestions, 0)
+  assert.equal(suggestions, 2)
   assert.equal(stats.posts, 0)
 })
 
@@ -856,6 +856,24 @@ test('date, heure et cases à cocher multiples reprennent les valeurs du profil'
   assert.equal(await page.$eval('input[type=date]', input => input.value), '2000-03-14')
   assert.deepEqual(await page.$$eval('input[aria-label]', inputs => inputs.map(input => input.value)), ['09', '30'])
   assert.deepEqual(await page.$$eval('[role=checkbox]', boxes => boxes.map(box => box.getAttribute('aria-checked'))), ['true', 'false', 'true'])
+  assert.equal(stats.posts, 0)
+})
+
+test('date de naissance et engagement viennent de la fiche sans être redemandés', async t => {
+  const { page, stats } = await localPage(t, [
+    item('Date de naissance', '<input type="date">'),
+    item('Engagement', toggle('J’accepte la charte des échanges')),
+    item('Lieu de naissance', '<input>'),
+    '<button type="submit">Envoyer</button>'].join(''))
+  const asked = []
+  const result = await prepareLocalForm(page, { url }, { fields:[
+    { labels:['Date de naissance', 'Né(e) le'], value:'2000-03-14' },
+    { labels:['Engagement', 'Charte'], value:'J’accepte les chartes et engagements des formulaires d’échange' }
+  ] }, { ask:questions => asked.push(...questions.map(question => question.label)) })
+  assert.equal(result.status, 'ready')
+  assert.deepEqual(asked, ['Lieu de naissance'])
+  assert.equal(await page.$eval('input[type=date]', input => input.value), '2000-03-14')
+  assert.deepEqual(await page.$$eval('[role=checkbox]', boxes => boxes.map(box => box.getAttribute('aria-checked'))), ['true'])
   assert.equal(stats.posts, 0)
 })
 
@@ -1124,4 +1142,59 @@ test('sélecteur Google : chaque PDF va dans le sélecteur affiché, jamais dans
     documents:{ charte:{ name:'Charte signée.pdf', file:charte }, honneur:{ name:'Engagement.pdf', file:honneur } } })
   assert.equal(result.status, 'ready')
   assert.deepEqual(await page.$$eval('.attached', list => list.map(element => element.textContent)), ['charte.pdf', 'honneur.pdf'])
+})
+
+test('mode Assisté : question à rang sans destination enregistrée reçoit une suggestion, jamais appliquée seule', async t => {
+  const { page, stats } = await localPage(t, `${item('Premier choix', radios(['France', 'Maroc', 'Italie']))}<button type="submit">Envoyer</button>`)
+  const asked = []
+  let payload
+  const result = await prepareLocalForm(page, { url }, { destinations:['Espagne'], fields:[{ labels:['Téléphone'], value:'+212612345678' }] }, { ai:{ mode:'assisted', suggest:async input => {
+    payload = input
+    return decisions(['Premier choix', { action:'propose', optionIds:['o1'], sources:[] }])(input)
+  } }, ask:answerEach(question => { asked.push(question); return question.suggestedAnswer }) })
+  assert.deepEqual(payload.destinations, ['Espagne'])
+  assert.deepEqual(payload.fields, [{ id:'f0', label:'Téléphone', value:'+212612345678' }])
+  assert.deepEqual(asked.map(question => [question.label, question.suggestedAnswer]), [['Premier choix', 'Maroc']])
+  assert.deepEqual(result.answers, [{ label:'Premier choix', value:'Maroc' }])
+  assert.equal(stats.posts, 0)
+})
+
+test('mode Assisté : un consentement reçoit une suggestion mais n’est jamais appliqué sans validation', async t => {
+  const label = 'Je certifie l’exactitude des informations'
+  const { page } = await localPage(t, `${item(label, toggle('Oui'))}<button type="submit">Envoyer</button>`)
+  const asked = []
+  await prepareLocalForm(page, { url }, { fields:[{ labels:['Engagement'], value:'Oui' }] }, { ai:{ mode:'assisted', suggest:decisions([label, { action:'choice', optionIds:['o0'], sources:['f0'] }]) },
+    ask:async (questions, apply) => {
+      assert.equal(await page.$eval('[role=checkbox]', element => element.getAttribute('aria-checked')), 'false')
+      for (const question of questions) { asked.push(question.suggestedAnswer); await apply(question, question.suggestedAnswer) }
+    } })
+  assert.deepEqual(asked, [['Oui']])
+  assert.equal(await page.$eval('[role=checkbox]', element => element.getAttribute('aria-checked')), 'true')
+})
+
+test('erreur de validation Google : l’IA propose le bon format, l’utilisateur valide, puis Suivant s’ouvre', async t => {
+  const { page } = await localPage(t, `
+    <section id="one">${item('Téléphone (format 06XXXXXXXX)', '<input id="tel" required oninput="this.removeAttribute(&quot;aria-invalid&quot;)"><p role="alert" id="err" hidden>Format attendu : 06XXXXXXXX</p>')}
+      <div role="button" jsname="OCpkoe" onclick="if (/^06[0-9]{8}$/.test(document.querySelector('#tel').value)) { document.querySelector('#one').hidden = true; document.querySelector('#two').hidden = false } else { document.querySelector('#err').hidden = false; document.querySelector('#tel').setAttribute('aria-invalid', 'true') }">Suivant</div></section>
+    <section id="two" hidden><h2>Fin</h2>${item('Remarque', '<input required>')}<div role="button" jsname="M2UYVd">Envoyer</div></section>`)
+  const asked = []
+  const calls = []
+  const result = await prepareLocalForm(page, { url }, { fields:[{ labels:['Remarque'], value:'RAS' }, { labels:['Téléphone'], value:'+212612345678' }] }, { ai:{ mode:'assisted', suggest:async input => {
+    calls.push(input)
+    return input.questions[0].error ? decisions(['Téléphone (format 06XXXXXXXX)', { action:'propose', text:'0612345678' }])(input) : new Map()
+  } }, ask:answerEach(question => { asked.push(question); return question.suggestedAnswer }) })
+  assert.equal(result.status, 'ready')
+  const repair = calls.find(call => call.questions[0].error)
+  assert.equal(repair.questions[0].error, 'Format attendu : 06XXXXXXXX')
+  assert.equal(repair.questions[0].current, '+212612345678')
+  assert.deepEqual(asked.map(question => question.suggestedAnswer), ['0612345678'])
+  assert.match(asked[0].description, /Format attendu : 06XXXXXXXX/)
+  assert.equal(await page.$eval('#tel', input => input.value), '0612345678')
+  assert.deepEqual(result.answers.slice(0, 1), [{ label:'Téléphone (format 06XXXXXXXX)', value:'0612345678' }])
+})
+
+test('erreur de validation Google sans IA : l’erreur d’origine est conservée', async t => {
+  const { page } = await localPage(t, `<section id="one">${item('Téléphone', '<input id="tel" required><p role="alert">Format attendu</p>')}
+    <div role="button" jsname="OCpkoe">Suivant</div></section>`)
+  await assert.rejects(prepareLocalForm(page, { url }, { fields:[{ labels:['Téléphone'], value:'+212612345678' }] }, { ai:{ mode:'off', suggest:() => assert.fail('Mode manuel') }, ask:() => assert.fail('Pas de question') }), /section suivante ne s’est pas ouverte/)
 })

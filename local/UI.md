@@ -222,7 +222,7 @@ Une colonne de rubriques mène à chaque panneau. Chacune affiche un compteur : 
 
 ### Ma fiche (Existant)
 
-« Tes réponses de base, reprises dans chaque formulaire. » Un seul formulaire avec 13 champs et le bouton **Enregistrer ma fiche**.
+« Tes réponses de base, reprises dans chaque formulaire. » Un seul formulaire avec 15 champs et le bouton **Enregistrer ma fiche**.
 
 | Champ | Contrôle |
 | --- | --- |
@@ -235,6 +235,8 @@ Une colonne de rubriques mène à chaque panneau. Chacune affiche un compteur : 
 | Adresse e-mail, Numéro étudiant | Champ texte |
 | *Facultatif* : Niveau d'anglais | Liste : A1 à C2 |
 | *Facultatif* : Numéro de CIN | Champ texte |
+| *Facultatif* : Date de naissance | Champ date |
+| *Facultatif* : Engagement | Liste à un choix : « J’accepte les chartes et engagements des formulaires d’échange » |
 
 - Faculté : il faut cliquer une suggestion ou **Garder « … » comme faculté**. Une fois la faculté confirmée, l'écran affiche « Faculté confirmée · … » et **Choisir une autre faculté**. Sans saisie : « Saisis le nom ou le sigle de ta faculté. ».
 - Une valeur enregistrée absente d'une liste reste visible sous la forme « Valeur enregistrée · … ».
@@ -393,7 +395,7 @@ Les écarts relevés le 25 novembre sur l'ancienne interface sont presque tous r
 | 5 | Mode Assisté | « L'IA propose. Tu valides » | Une réponse que l'IA tire de la fiche est appliquée sans carte | `forms.js` |
 | 6 | Mode Manuel | « Ta fiche répond » | Les correspondances mémorisées s'appliquent aussi en Manuel | `forms.js` |
 | 7 | Questions facultatives | Une carte pour chaque question sans réponse | En Manuel et en Assisté, une question facultative de type texte, date ou heure absente de la fiche est sautée sans carte | `forms.js` |
-| 8 | Retenir cette réponse | Réponse visible dans la fiche | La réponse est enregistrée mais n'apparaît pas dans Ma fiche, limitée à 13 champs | `renderer/app.js` |
+| 8 | Retenir cette réponse | Réponse visible dans la fiche | La réponse est enregistrée mais n'apparaît pas dans Ma fiche, limitée à 15 champs | `renderer/app.js` |
 | 9 | Journal | Historique des événements | Ne montre que le dernier message du moteur et le dernier statut IA | `renderer/app.js` |
 | 10 | Relancer | Message si déjà envoyé | Un formulaire déjà envoyé disparaît sans message | `runtime.js` |
 | 11 | Groupe WhatsApp | Seulement des groupes | La liste peut aussi montrer des contacts ; le filtre sur les groupes ne s'applique qu'au redémarrage | `runtime.js` |

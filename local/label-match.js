@@ -55,6 +55,11 @@ export function findProfileField(question, fields = []) {
   return matches.length === 1 ? matches[0] : null
 }
 
+// Engagement permanent : une seule case « J’accepte la charte… » est cochée, jamais une autre.
+const engagementAliases = ['engagement', 'engagements', 'charte']
+export const isEngagementField = field => (field?.labels ?? []).some(alias => engagementAliases.includes(cleanLabel(alias)))
+export const engagementOption = option => /\baccept/.test(normalizeLabel(option)) && /\b(?:charte|engagement)/.test(normalizeLabel(option))
+
 export function formatAnswer(question, value) {
   if (typeof value !== 'string') return value
   const hint = `${question.label ?? ''} ${question.description ?? ''}`

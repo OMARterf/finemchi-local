@@ -11,7 +11,9 @@ const fields = [
   ['Numéro étudiant', ['Numéro étudiant', 'Matricule']],
   ['Niveau d’anglais', ['Niveau d’anglais', 'Niveau d\'anglais', 'Niveau en anglais', 'English level']],
   ['Numéro de CIN', ['Numéro de CIN', 'N° CIN', 'CIN', 'Numéro de carte d’identité nationale']],
-  ['Ville de résidence', ['Ville de résidence', 'Lieu de résidence', 'Ville d’habitation', 'Ville actuelle', 'City of residence']]
+  ['Ville de résidence', ['Ville de résidence', 'Lieu de résidence', 'Ville d’habitation', 'Ville actuelle', 'City of residence']],
+  ['Date de naissance', ['Date de naissance', 'Né(e) le', 'Date of birth', 'Birth date', 'DOB']],
+  ['Engagement', ['Engagement', 'Charte']]
 ]
 const statusChoices = ['Nouveau membre', 'Ancien membre']
 const yearChoices = Array.from({ length: 7 }, (_, index) => [`${index + 1}A`, index === 6 ? '7e année et plus' : `${index + 1}${index === 0 ? 're' : 'e'} année`])
@@ -19,6 +21,9 @@ const committeeStep = 5
 const facultyStep = 6
 const programStep = 7
 const englishStep = 10
+const birthStep = 13
+const engagementStep = 14
+const engagementChoice = 'J’accepte les chartes et engagements des formulaires d’échange'
 
 const bridge = window.finemchi
 const $ = selector => document.querySelector(selector)
@@ -645,7 +650,8 @@ function profileView() {
     4: yearChoices,
     [committeeStep]: committees.map(item => [item.city, `${item.city} — ${item.association}`]),
     [programStep]: programs.map(value => [value, value]),
-    [englishStep]: englishLevels.map(value => [value, value])
+    [englishStep]: englishLevels.map(value => [value, value]),
+    [engagementStep]: [[engagementChoice, engagementChoice]]
   }
   const values = profileValues()
   const rows = fields.map(([label], index) => {
@@ -654,7 +660,7 @@ function profileView() {
     const value = values[index]
     return `<label for="${id}">${esc(label)}</label>
       ${choices[index] ? `<select ${attrs}>${optionsMarkup(choices[index], value)}</select>`
-        : `<input ${attrs} type="text" value="${esc(value)}" autocomplete="off"${index === facultyStep ? ' aria-describedby="faculty-options"' : ''}>`}
+        : `<input ${attrs} type="${index === birthStep ? 'date' : 'text'}" value="${esc(value)}" autocomplete="off"${index === facultyStep ? ' aria-describedby="faculty-options"' : ''}>`}
       ${index === facultyStep ? '<div id="faculty-options" class="faculty-options" aria-live="polite"></div>' : ''}`
   })
   return `<h1>Ma fiche</h1><p>Tes réponses de base, reprises dans chaque formulaire.</p>

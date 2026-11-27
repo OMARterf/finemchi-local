@@ -24,7 +24,7 @@ La description détaillée de chaque écran, de ses actions et de ses messages s
 
 ## Premier parcours
 
-1. Dans **Réglages → Ma fiche**, remplissez les 13 champs et cliquez sur **Enregistrer ma fiche**. Le niveau d’anglais, le numéro de CIN et la ville de résidence sont facultatifs.
+1. Dans **Réglages → Ma fiche**, remplissez les 15 champs et cliquez sur **Enregistrer ma fiche**. Le niveau d’anglais, le numéro de CIN, la ville de résidence, la date de naissance et l’engagement sont facultatifs.
 2. Dans **Réglages → Destinations**, saisissez jusqu’à trois pays, du 1er au 3e choix. Une ligne vide vaut « Aucun ».
 3. Dans **Réglages → Documents**, glissez un PDF sur chacune des cinq cases (scolarité ou carte étudiant, CIN, certificat d’anglais, engagement sur l’honneur, charte), ou cliquez sur une case pour le choisir. Chaque fichier fait au plus 20 Mo ; Finemchi en garde une copie sous son nom d’origine, et c’est ce nom que Google Forms affiche. Le dépôt se fait par glisser-déposer dans la fenêtre « Insert file » de Google.
 4. Sur l’**Accueil**, collez le lien du formulaire et son heure d’ouverture, puis cliquez sur **Programmer**. Finemchi ouvre le lien 20 secondes avant l’heure et le recharge jusqu’à l’ouverture : toutes les 3 secondes avant l’heure, puis chaque seconde. Il abandonne si le formulaire ne s’ouvre pas dans l’heure.
@@ -45,6 +45,8 @@ Un seul formulaire est suivi à la fois : programmer un nouveau lien remplace le
 | Niveau d’anglais | Facultatif, de A1 à C2. |
 | Numéro de CIN | Facultatif. |
 | Ville de résidence | Facultatif. Répond à « Ville de résidence » ou « Lieu de résidence » ; « Ville » seule reste le comité local. |
+| Date de naissance | Facultatif. Champ date. Répond à « Date de naissance », « Né(e) le », « Date of birth », « Birth date » ou « DOB » ; jamais à « Lieu de naissance ». |
+| Engagement | Facultatif. Une seule case « J’accepte les chartes et engagements des formulaires d’échange », cochée seulement si la question a une seule option « J’accepte… ». |
 
 Les questions de 1er à 3e choix reprennent les destinations dans cet ordre. Pour un choix vide, ou pour une question de 4e ou 5e choix, Finemchi coche l’option « Aucun » si le formulaire la propose. Un même pays ne peut pas apparaître deux fois.
 
