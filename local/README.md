@@ -26,7 +26,7 @@ La description détaillée de chaque écran, de ses actions et de ses messages s
 
 1. Dans **Réglages → Ma fiche**, remplissez les 12 champs et cliquez sur **Enregistrer ma fiche**. Le niveau d’anglais et le numéro de CIN sont facultatifs.
 2. Dans **Réglages → Destinations**, saisissez jusqu’à trois pays, du 1er au 3e choix. Une ligne vide vaut « Aucun ».
-3. Dans **Réglages → Documents**, glissez un PDF sur chacune des cinq cases (scolarité ou carte étudiant, CIN, certificat d’anglais, engagement sur l’honneur, charte), ou cliquez sur une case pour le choisir. Chaque fichier fait au plus 20 Mo ; Finemchi en garde une copie.
+3. Dans **Réglages → Documents**, glissez un PDF sur chacune des cinq cases (scolarité ou carte étudiant, CIN, certificat d’anglais, engagement sur l’honneur, charte), ou cliquez sur une case pour le choisir. Chaque fichier fait au plus 20 Mo ; Finemchi en garde une copie sous son nom d’origine, et c’est ce nom que Google Forms affiche. Le dépôt se fait par glisser-déposer dans la fenêtre « Insert file » de Google.
 4. Sur l’**Accueil**, collez le lien du formulaire et son heure d’ouverture, puis cliquez sur **Programmer**. Finemchi ouvre le lien 20 secondes avant l’heure et le recharge jusqu’à l’ouverture : toutes les 3 secondes avant l’heure, puis chaque seconde. Il abandonne si le formulaire ne s’ouvre pas dans l’heure.
 5. Dès l’ouverture, Finemchi remplit chaque page. Les questions qu’il ne sait pas remplir s’affichent ensemble sur l’Accueil ; répondez à chacune avec **OK**. Sur la dernière page, vérifiez les réponses dans Chrome, puis cliquez vous-même sur **Envoyer**.
 
