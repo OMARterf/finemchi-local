@@ -45,6 +45,13 @@
   const scenes = {
     first: () => ({ ...base(), profile: { fields: [] }, documents: Object.fromEntries(slots.map(([id]) => [id, null])), destinations: [], ai: { mode: 'off', provider: 'deepseek', keyPresent: false }, aiStatus: '' }),
     idle: () => base(),
+    // Fiche à moitié remplie : l'Accueil pose les infos manquantes en bulles dorées.
+    incomplete: () => {
+      const state = base()
+      state.profile.fields = state.profile.fields.filter(field => !['Prénom', 'Numéro de téléphone', 'Faculté'].includes(field.labels[0]))
+      state.destinations = []
+      return state
+    },
     waiting: () => ({ ...base(), schedule: { url: LINK, at: now() + 180000, status: 'waiting', reloads: 0 } }),
     reloading: () => ({ ...base(), schedule: { url: LINK, at: now() - 9000, status: 'reloading', reloads: 3 } }),
     filling: () => ({ ...base(), schedule: opened(), activeJob: job('preparing') }),

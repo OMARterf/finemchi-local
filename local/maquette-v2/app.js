@@ -10,7 +10,10 @@ const fields = [
   ['Adresse e-mail', ['Adresse e-mail', 'Email']],
   ['Numéro étudiant', ['Numéro étudiant', 'Matricule']],
   ['Niveau d’anglais', ['Niveau d’anglais', 'Niveau d\'anglais', 'Niveau en anglais', 'English level']],
-  ['Numéro de CIN', ['Numéro de CIN', 'N° CIN', 'CIN', 'Numéro de carte d’identité nationale']]
+  ['Numéro de CIN', ['Numéro de CIN', 'N° CIN', 'CIN', 'Numéro de carte d’identité nationale']],
+  ['Ville de résidence', ['Ville de résidence', 'Lieu de résidence', 'Ville d’habitation', 'Ville actuelle', 'City of residence']],
+  ['Date de naissance', ['Date de naissance', 'Né(e) le', 'Date of birth', 'Birth date', 'DOB']],
+  ['Engagement', ['Engagement', 'Charte']]
 ]
 const statusChoices = ['Nouveau membre', 'Ancien membre']
 const yearChoices = Array.from({ length: 7 }, (_, index) => [`${index + 1}A`, index === 6 ? '7e année et plus' : `${index + 1}${index === 0 ? 're' : 'e'} année`])
@@ -18,6 +21,9 @@ const committeeStep = 5
 const facultyStep = 6
 const programStep = 7
 const englishStep = 10
+const birthStep = 13
+const engagementStep = 14
+const engagementChoice = 'J’accepte les chartes et engagements des formulaires d’échange'
 
 const bridge = window.finemchi
 const $ = selector => document.querySelector(selector)
@@ -94,6 +100,14 @@ const exchangeOptions = () => state.exchangeOptions ?? { committees: [], faculti
 const documentSlots = () => state.documentSlots ?? []
 const readyDocuments = () => documentSlots().filter(({ id }) => state.documents?.[id]).length
 const searchKey = value => value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+const regionNames = new Intl.DisplayNames(['fr'], { type: 'region', fallback: 'none' })
+// Codes ISO réservés qui ne désignent pas un pays.
+const nonCountries = new Set(['EU', 'EZ', 'QO', 'UN', 'XA', 'XB', 'ZZ'])
+const countryNames = [...new Set(Array.from({ length: 676 }, (_, i) => String.fromCharCode(65 + Math.floor(i / 26), 65 + i % 26))
+  .filter(code => !nonCountries.has(code)).map(code => regionNames.of(code)).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'fr'))
+const countryByKey = new Map(countryNames.map(name => [searchKey(name), name]))
+// Saisies hors liste confirmées par l'utilisateur (contrat libre, détails de période...).
+const keptDestinations = new Set()
 
 function update(selector, html) {
   const element = $(selector)
@@ -195,9 +209,13 @@ function setJournal(open) {
 
 function aiStatusText(code) {
   if (!code) return ''
-  if (code === 'ok') return 'Dernier appel IA réussi'
+  if (code === 'ok') return 'Clé IA vérifiée'
   const http = /^http (\d+)$/.exec(code)
-  if (http) return ['401', '403'].includes(http[1]) ? 'Clé API refusée' : `Erreur du fournisseur (HTTP ${http[1]})`
+  if (http) {
+    if (http[1] === '402') return 'Crédit du fournisseur épuisé'
+    if (['400', '404'].includes(http[1])) return `Modèle ou requête refusé par le fournisseur (HTTP ${http[1]})`
+    return ['401', '403'].includes(http[1]) ? 'Clé API refusée' : `Erreur du fournisseur (HTTP ${http[1]})`
+  }
   return { timeout: 'Délai dépassé', invalid: 'Réponse illisible', network: 'Fournisseur injoignable', 'no-key': 'Aucune clé API' }[code] || ''
 }
 
@@ -324,7 +342,7 @@ function jobNotes(job) {
   return [
     ['error-text', ['paused', 'uncertain'].includes(job.status) ? job.error : ''],
     ['notice-text', job.notice],
-        ['note', job.empty?.length ? `Questions laissées vides · ${job.empty.join(', ')}` : '']
+    ['note', job.empty?.length ? `Questions laissées vides · ${job.empty.join(', ')}` : '']
   ].filter(([, value]) => value).map(([classes, value]) => `<p class="${classes}">${esc(value)}</p>`).join('') +
     (job.invented?.length ? `<div class="ai-check">${icon('warn')}<div><strong>${job.invented.length === 1 ? 'Réponse proposée' : 'Réponses proposées'} par l’IA à vérifier</strong>${job.invented.map(text => `<p>${esc(text)}</p>`).join('')}</div></div>` : '')
 }
@@ -511,6 +529,64 @@ function renderQuestions() {
   update('#answered', answeredRows())
 }
 
+// Bilan avant lancement : les infos obligatoires du compte encore vides, posées comme des questions.
+function checkupItems() {
+  if (active()) return []
+  const items = fields.slice(0, englishStep).flatMap(([label, labels], index) =>
+    savedField(profileFields(), labels)?.value?.trim() ? [] : [{ id: String(index), label, index }])
+  if (!(state.destinations ?? []).some(value => value.trim())) items.push({ id: 'destinations', label: 'Destinations' })
+  return items
+}
+
+function checkupCard({ id, label, index }) {
+  const labelId = `checkup-title-${id}`
+  const heading = `<p class="q" id="${labelId}">${esc(label)}</p><p class="help">Info du compte à compléter avant le lancement.</p>`
+  // La faculté demande une confirmation et les destinations un classement : on renvoie vers leur réglage.
+  if (index === undefined || index === facultyStep) return `<div class="qcard checkup" data-checkup="${id}">${heading}
+    <div class="qfoot"><button type="button" class="btn go" data-section="${index === undefined ? 'destinations' : 'profile'}">Compléter</button></div></div>`
+  const { committees, programs } = exchangeOptions()
+  const choices = {
+    3: statusChoices.map(value => [value, value]),
+    4: yearChoices,
+    [committeeStep]: committees.map(item => [item.city, `${item.city} — ${item.association}`]),
+    [programStep]: programs.map(value => [value, value])
+  }[index]
+  const attrs = `name="answer" aria-labelledby="${labelId}"`
+  const control = choices ? `<select ${attrs}>${optionsMarkup(choices, '')}</select>`
+    : `<input class="question-input" ${attrs} type="text" placeholder="Ta réponse" autocomplete="off">`
+  return `<form class="qcard checkup" data-checkup="${id}">${heading}<div class="answer">${control}</div>
+    <div class="qfoot"><button class="btn go" type="submit">OK</button></div></form>`
+}
+
+function renderCheckup() {
+  const list = $('#checkup')
+  const items = checkupItems()
+  const cards = new Map([...list.children].map(card => [card.dataset.checkup, card]))
+  // Les cartes déjà affichées restent en place pour ne pas effacer une saisie en cours.
+  for (const [id, card] of cards) if (!items.some(item => item.id === id)) card.remove()
+  for (const item of items) {
+    if (cards.has(item.id)) continue
+    const template = document.createElement('template')
+    template.innerHTML = checkupCard(item)
+    list.append(template.content.firstElementChild)
+  }
+}
+
+async function saveCheckup(form) {
+  const index = Number(form.dataset.checkup)
+  const value = String(new FormData(form).get('answer') ?? '').trim()
+  if (!value) return notice('Réponds avant de valider.', 'error')
+  const [label, labels] = fields[index]
+  const saved = profileFields().map(field => ({ ...field }))
+  const field = savedField(saved, labels)
+  if (field) {
+    delete field.ranked
+    field.value = value
+    field.labels = [...new Set([...field.labels, ...labels])]
+  } else saved.push({ labels, value })
+  await dispatch({ type: 'profile.save', profile: { ...state.profile, fields: saved } }, `${label} enregistré.`)
+}
+
 function openPdfDialog(question) {
   if (!question || question.status !== 'open' || $('#pdf-dialog').open) return
   pdfQuestionId = question.id
@@ -574,7 +650,8 @@ function profileView() {
     4: yearChoices,
     [committeeStep]: committees.map(item => [item.city, `${item.city} — ${item.association}`]),
     [programStep]: programs.map(value => [value, value]),
-    [englishStep]: englishLevels.map(value => [value, value])
+    [englishStep]: englishLevels.map(value => [value, value]),
+    [engagementStep]: [[engagementChoice, engagementChoice]]
   }
   const values = profileValues()
   const rows = fields.map(([label], index) => {
@@ -583,7 +660,7 @@ function profileView() {
     const value = values[index]
     return `<label for="${id}">${esc(label)}</label>
       ${choices[index] ? `<select ${attrs}>${optionsMarkup(choices[index], value)}</select>`
-        : `<input ${attrs} type="text" value="${esc(value)}" autocomplete="off"${index === facultyStep ? ' aria-describedby="faculty-options"' : ''}>`}
+        : `<input ${attrs} type="${index === birthStep ? 'date' : 'text'}" value="${esc(value)}" autocomplete="off"${index === facultyStep ? ' aria-describedby="faculty-options"' : ''}>`}
       ${index === facultyStep ? '<div id="faculty-options" class="faculty-options" aria-live="polite"></div>' : ''}`
   })
   return `<h1>Ma fiche</h1><p>Tes réponses de base, reprises dans chaque formulaire.</p>
@@ -647,11 +724,14 @@ async function saveProfile() {
 
 function destinationsView() {
   const values = destinationsDraft ?? state.destinations ?? []
+  for (const value of state.destinations ?? []) if (value.trim()) keptDestinations.add(searchKey(value))
   return `<h1>Destinations</h1><p>Trois choix, du 1er au 3e. Une ligne vide = Aucun.</p>
     <form id="destinations-form">
       <div class="kv">${['1er', '2e', '3e'].map((rank, index) => `<label for="dest-${index}">${rank} choix</label>
-        <input id="dest-${index}" name="destination" value="${esc(values[index])}" placeholder="Aucun" aria-describedby="dest-error">`).join('')}</div>
+        <input id="dest-${index}" name="destination" value="${esc(values[index])}" placeholder="Aucun" list="country-list" autocomplete="off" aria-describedby="dest-error">`).join('')}</div>
+      <datalist id="country-list">${countryNames.map(name => `<option value="${esc(name)}">`).join('')}</datalist>
       <p id="dest-error" class="error-text" aria-live="polite"></p>
+      <div id="dest-keep" class="faculty-suggestions"></div>
       <div class="actions"><button class="btn go" type="submit">Enregistrer le classement</button></div>
     </form>`
 }
@@ -660,10 +740,13 @@ function validateDestinations(form) {
   const inputs = [...form.elements.namedItem('destination')]
   const keys = inputs.map(input => input.value.trim() ? searchKey(input.value) : null)
   const duplicates = keys.filter((key, index) => key !== null && keys.indexOf(key) !== index)
-  inputs.forEach((input, index) => input.setAttribute('aria-invalid', String(duplicates.includes(keys[index]))))
-  $('#dest-error').textContent = duplicates.length ? 'Un pays apparaît deux fois.' : ''
-  form.querySelector('[type=submit]').disabled = Boolean(duplicates.length)
-  return !duplicates.length
+  const unknown = keys.filter(key => key !== null && !countryByKey.has(key) && !keptDestinations.has(key))
+  inputs.forEach((input, index) => input.setAttribute('aria-invalid', String(duplicates.includes(keys[index]) || unknown.includes(keys[index]))))
+  $('#dest-error').textContent = unknown.length ? 'Choisis un pays dans la liste ou confirme ta saisie.' : duplicates.length ? 'Un pays apparaît deux fois.' : ''
+  update('#dest-keep', inputs.map((input, index) => unknown.includes(keys[index])
+    ? `<button type="button" class="btn quiet" data-dest-keep="${index}">Garder « ${esc(input.value.trim())} » tel quel</button>` : '').join(''))
+  form.querySelector('[type=submit]').disabled = Boolean(duplicates.length || unknown.length)
+  return !duplicates.length && !unknown.length
 }
 
 function documentsView() {
@@ -721,13 +804,18 @@ function whatsappView() {
     <div class="wa-block">
       <h3>Chrome pour les formulaires</h3>
       <p id="browser-status" class="note"></p>
-      <form id="browser-form">
-        <div class="field"><label for="browser-url">Adresse de cette instance Chrome</label>
-          <input id="browser-url" value="http://127.0.0.1:9222" type="url" spellcheck="false" required>
-        </div>
-        <div class="actions"><button class="btn" type="submit">Utiliser ce Chrome</button>
-          ${button('browser.openGoogle', 'Ouvrir Google')}${button('browser.useDedicated', 'Utiliser Chrome dédié')}</div>
-      </form>
+      <p class="note">Finemchi ouvre son propre Chrome. Connecte-toi une fois à Google ici.</p>
+      <div class="actions">${button('browser.openGoogle', 'Ouvrir Google')}</div>
+      <details class="more">
+        <summary>Avancé : utiliser un autre Chrome</summary>
+        <form id="browser-form">
+          <div class="field"><label for="browser-url">Adresse de cette instance Chrome</label>
+            <input id="browser-url" value="http://127.0.0.1:9222" type="url" spellcheck="false" required>
+          </div>
+          <div class="actions"><button class="btn" type="submit">Utiliser ce Chrome</button>
+            ${button('browser.useDedicated', 'Utiliser Chrome dédié')}</div>
+        </form>
+      </details>
     </div>`
 }
 
@@ -833,6 +921,7 @@ function render() {
     countdownTimer = null
   }
   renderQuestions()
+  renderCheckup()
   renderPdfDialog()
   update('#form-actions', job && job.status !== 'ready' ? jobActions(job, true) : '')
   $('#monitor').hidden = !state.whatsappEnabled
@@ -930,6 +1019,7 @@ document.addEventListener('change', async ({ target }) => {
 document.addEventListener('submit', async event => {
   event.preventDefault()
   const form = event.target
+  if (form.dataset.checkup !== undefined) return saveCheckup(form)
   if (form.dataset.question !== undefined) {
     const question = questions.find(question => question.id === form.dataset.question)
     if (!question) return
@@ -968,7 +1058,7 @@ document.addEventListener('submit', async event => {
       break
     case 'destinations-form': {
       if (!validateDestinations(form)) break
-      const destinations = new FormData(form).getAll('destination').map(value => value.trim())
+      const destinations = new FormData(form).getAll('destination').map(value => countryByKey.get(searchKey(value)) ?? value.trim())
       await dispatch({ type: 'destinations.save', destinations }, 'Classement enregistré.')
       break
     }
@@ -1007,6 +1097,10 @@ document.addEventListener('click', async event => {
   if (target.dataset.section) return navigate('settings', target.dataset.section)
   if (mode && mode !== ai().mode) return dispatch({ type: 'ai.save', mode, provider: ai().provider, key: '' })
   if (facultyValue) return confirmFaculty(facultyValue)
+  if (target.dataset.destKeep) {
+    keptDestinations.add(searchKey($(`#dest-${target.dataset.destKeep}`).value))
+    return validateDestinations($('#destinations-form'))
+  }
   if (documentPick) return run(async () => {
     const path = await bridge.choosePdf()
     if (path) await dispatch({ type: 'documents.set', slot: documentPick, path })
