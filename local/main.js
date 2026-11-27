@@ -46,6 +46,7 @@ function createWindow() {
     minWidth: 840,
     minHeight: 600,
     title: 'Finemchi Local',
+    icon: path.join(here, 'build', 'icon.ico'),
     backgroundColor: '#f8f7f4',
     autoHideMenuBar: true,
     webPreferences: {

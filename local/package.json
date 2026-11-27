@@ -28,6 +28,7 @@
       "*.js",
       "*.cjs",
       "renderer/**/*",
+      "build/icon.ico",
       "package.json",
       "!test/**/*",
       "!dist/**/*",
@@ -35,6 +36,6 @@
     ],
     "asar": true,
     "asarUnpack": ["node_modules/whatsapp-web.js/**/*"],
-    "win": { "signAndEditExecutable": false, "target": [{ "target": "portable", "arch": ["x64"] }] }
+    "win": { "icon": "build/icon.ico", "signAndEditExecutable": true, "target": [{ "target": "portable", "arch": ["x64"] }] }
   }
 }
