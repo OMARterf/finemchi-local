@@ -138,6 +138,12 @@
   const RUN = strip('sprites/recharge.png?v=1', 8)
   // Prêt : se tient droit, s'accroupit, saute bras levés (4 = en l'air), atterrit, pouce levé (8).
   const JOY = strip('sprites/pret.png?v=1', 8)
+  // Remplissage : écrit sur le bloc-notes, 8 images en boucle.
+  const WRITE = strip('sprites/remplissage.png?v=1', 8)
+  // Questions : 0 debout, 1-2 lève la main, 3-7 main tout en haut qui fait signe.
+  const HAND = strip('sprites/questions.png?v=1', 8)
+  // Abandon : 0 triste, 1-2 ferme les yeux et baisse la tête, 3-6 une larme coule, 7 fin.
+  const CRY = strip('sprites/abandon.png?v=1', 8)
 
   // ---------- Boucle d'attente (~35 s) : de longues pauses debout entre la chaise et le cœur, pour rester discret ----------
   // Deux tours complets : ça accélère puis ça ralentit (220 ms → 70 ms → 220 ms par image).
@@ -160,13 +166,13 @@
 
   // loop = tourne tant que l'état dure ; sinon joue « plays » fois puis s'arrête sur la dernière image.
   const STATES = {
-    idle: { plays: 3, frames: [f(1300, me()), f(140, me(closed)), f(0, me())] },
+    idle: { plays: 3, frames: [f(1300, A[0]), f(140, A[1]), f(0, A[0])] },
     wait: { loop: true, frames: WAIT },
     reload: { loop: true, frames: RUN.map(img => f(110, img)) },
-    fill: { loop: true, frames: [0, 1, 2].map(n => f(150, me([...closed, ...clipboard(n * 2)]))) },
-    ask: { plays: 4, frames: [f(320, me(handUp), raw(QUESTION, 38, 1)), f(320, me(wave), raw(QUESTION, 38, 1))] },
+    fill: { loop: true, frames: WRITE.map(img => f(140, img)) },
+    ask: { plays: 1, frames: [f(300, HAND[0]), f(150, HAND[1]), f(150, HAND[2]), ...[0, 1, 2].flatMap(() => [3, 4, 5, 6, 7].map(i => f(180, HAND[i], raw(QUESTION, 38, 1)))), f(0, HAND[3], raw(QUESTION, 38, 1))] },
     ready: { plays: 1, frames: [f(300, JOY[0]), f(200, JOY[1]), f(120, JOY[2]), f(260, JOY[3]), f(160, JOY[4]), f(200, JOY[5]), f(250, JOY[6]), f(0, JOY[7])] },
-    sad: { plays: 3, frames: [f(500, me([...closed, ...frown]), raw(CROSS, 38, 2)), f(500, me([...closed, ...frown, ...tear]), raw(CROSS, 38, 2))] }
+    sad: { plays: 1, frames: [f(600, CRY[0]), f(300, CRY[1]), f(500, CRY[2], raw(CROSS, 38, 2)), ...[3, 4, 5, 6].map(i => f(350, CRY[i], raw(CROSS, 38, 2))), f(0, CRY[7], raw(CROSS, 38, 2))] }
   }
   // Les « z » montent pendant la sieste de début d'attente : ajoutés à la première image debout.
   WAIT[0].layers.push(raw(Z, 36, 6))
