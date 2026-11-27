@@ -410,7 +410,7 @@ function readiness() {
     ['documents', 'PDF', [ready === 5 ? 'ok' : 'warn', `${ready}/5 prêts`]]
   ]
   const allGood = items.every(([, , [status]]) => status === 'ok' || status === 'off')
-  return `<section class="frame readiness"><h2>${icon(allGood ? 'ok' : 'gear')}${allGood ? 'Tout est prêt' : 'Tout est prêt ?'}</h2>
+  return `<section class="frame readiness"><h2>${icon(allGood ? 'ok' : 'gear')}${allGood ? 'Tout est prêt' : 'Tout est prêt ?'}<span class="readiness-doctor" data-state="${allGood ? 'ready' : 'incomplete'}" aria-hidden="true"></span></h2>
     <div class="pills">${items.map(([id, label, [status, text]]) => `<button type="button" class="pill ${status}" data-section="${id}">
       <span class="dot" aria-hidden="true"></span><b>${esc(label)}</b><span>${esc(text)}</span></button>`).join('')}</div>
   </section>`

@@ -1,0 +1,32 @@
+.readiness-doctor {
+  flex: none;
+  width: 96px;
+  aspect-ratio: 4 / 3;
+  margin-block: -14px;
+  margin-inline-start: auto;
+  background: url('sprites/medecin-verification.png') right top / 600% 200% no-repeat;
+  image-rendering: pixelated;
+  pointer-events: none;
+}
+
+.readiness-doctor[data-state="ready"] {
+  background-position-y: bottom;
+}
+
+@media (max-width: 380px) {
+  .readiness-doctor {
+    width: 72px;
+    margin-block: -8px;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .readiness-doctor {
+    animation: readiness-doctor 1s steps(5, end);
+  }
+}
+
+@keyframes readiness-doctor {
+  from { background-position-x: left; }
+  to { background-position-x: right; }
+}

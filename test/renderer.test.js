@@ -129,7 +129,9 @@ test('accueil : affiche quatre boutons carrés pour vérifier les réglages avan
   await page.goto(pageUrl)
   await page.waitForSelector('#home-side > .readiness:first-child', { visible: true })
   const heading = () => page.$eval('.readiness h2', el => el.textContent)
+  const doctorState = () => page.$eval('.readiness-doctor', el => el.dataset.state)
   assert.equal(await heading(), 'Tout est prêt ?')
+  assert.equal(await doctorState(), 'incomplete')
   assert.deepEqual(await page.$$eval('.readiness .pill', pills => pills.map(pill => [
     pill.dataset.section, pill.className, pill.querySelector('b').textContent, pill.lastElementChild.textContent
   ])), [
@@ -162,6 +164,7 @@ test('accueil : affiche quatre boutons carrés pour vérifier les réglages avan
     Object.fromEntries(documentSlots.map(({ id }) => [id, { name: `${id}.pdf` }])))
   assert.equal(await aiStatus(), 'pill ok')
   assert.equal(await heading(), 'Tout est prêt')
+  assert.equal(await doctorState(), 'ready')
   await page.evaluate(() => window.publish({ ai: { mode: 'off', provider: 'cerebras' }, aiStatus: 'no-key' }))
   assert.equal(await aiStatus(), 'pill off')
   assert.equal(await heading(), 'Tout est prêt')
@@ -172,6 +175,9 @@ test('accueil : affiche quatre boutons carrés pour vérifier les réglages avan
   assert.equal(await heading(), 'Tout est prêt')
   await page.evaluate(() => window.publish({ regions: [] }))
   assert.deepEqual(await destinationsStatus(), ['pill warn', '0 pays · 0 région'])
+  assert.equal(await doctorState(), 'incomplete')
+  await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }])
+  assert.equal(await page.$eval('.readiness-doctor', el => getComputedStyle(el).animationName), 'none')
 })
 
 test('destinations : classe cinq régions, bloque les doublons et enregistre dans l’ordre des rangs', async t => {
