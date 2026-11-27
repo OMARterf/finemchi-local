@@ -252,6 +252,21 @@ test('grille Google : chaque ligne de classement reçoit sa destination', async 
   assert.deepEqual(await page.$$eval('[role=radiogroup]', rows => rows.map(row => row.querySelector('[aria-checked=true]')?.dataset.value)), ['Portugal', 'Espagne', 'Aucun'])
 })
 
+test('grille Google : un choix déjà pris sur une autre ligne est signalé clairement', async t => {
+  const browser = await puppeteer.launch({ channel:'chrome', headless:true, args:['--disable-background-networking'] })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  await page.setRequestInterception(true)
+  // Grille limitée à une réponse par colonne : Google ignore le clic si la colonne est prise ailleurs.
+  const row = rank => `<div role="radiogroup" aria-label="${rank}">${['Espagne', 'Portugal'].map(country =>
+    `<div role="radio" data-value="${country}" aria-checked="false" onclick="if ([...this.closest('[role=listitem]').querySelectorAll('[aria-checked=true]')].some(x => x.dataset.value === this.dataset.value)) return; this.parentNode.querySelectorAll('[role=radio]').forEach(x=>x.setAttribute('aria-checked',x===this))">○</div>`).join('')}</div>`
+  const body = `<html><meta charset="utf-8"><h1>Test</h1><form action="./formResponse">
+    ${item('Classez vos destinations', row('1er choix') + row('2e choix'))}<button type="submit">Envoyer</button></form></html>`
+  page.on('request', request => request.url() === url && request.method() === 'GET'
+    ? request.respond({ contentType:'text/html; charset=utf-8', body }) : request.abort())
+  await assert.rejects(prepareLocalForm(page, { url }, { destinations:['Espagne', 'Espagne'] }), /« Espagne » est déjà choisi sur une autre ligne/)
+})
+
 test('Chrome suit tous les rangs et deux sections homonymes, puis attend Envoyer sans POST', async t => {
   const browser = await puppeteer.launch({ channel:'chrome', headless:true, args:['--disable-background-networking'] })
   t.after(() => browser.close())

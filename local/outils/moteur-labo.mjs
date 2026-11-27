@@ -2,7 +2,8 @@
 // Les questions sans réponse reçoivent la suggestion, sinon la 1re option ou « test ». N'envoie jamais le formulaire.
 // L'app doit être fermée (même profil Chrome). Usage : node outils/moteur-labo.mjs <lien> [--tours 3]
 import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import chrome from '../chrome-launch.js'
 import { prepareLocalForm } from '../forms.js'
 
@@ -59,9 +60,10 @@ for (let round = 1; round <= rounds; round++) {
   const started = Date.now()
   try {
     const result = await prepareLocalForm(page, { url }, profile, {
+      documents: args.includes('--sans-pdf') ? {} : saved.documents, pdfDirectory: join(dataDir, 'documents'),
       ask: async (questions, apply) => {
         for (const q of questions) {
-          const answer = q.suggestedAnswer ?? (q.kind === 'choice' ? (q.checkbox ? [q.options[0]] : q.options[0]) : q.kind === 'file' ? null : 'test')
+          const answer = q.suggestedAnswer ?? (q.kind === 'choice' ? (q.checkbox ? [q.options[0]] : q.options[0]) : q.kind === 'file' ? (args.includes('--sans-pdf') ? null : q.options[0]?.value ?? null) : q.kind === 'date' ? '2000-01-01' : 'test')
           console.log(`  question posée : « ${q.label} » → ${JSON.stringify(answer)}`)
           await apply(q, answer).catch(error => console.log('    refus : ' + error.message))
         }
@@ -70,7 +72,21 @@ for (let round = 1; round <= rounds; round++) {
     console.log(`Tour ${round} : ${result.status} en ${Date.now() - started} ms`)
   } catch (error) {
     console.log(`Tour ${round} : ERREUR « ${error.message} » après ${Date.now() - started} ms`)
+    // --trace : capture et état des fenêtres « Google Picker » (dépôt de fichiers) au moment de l'erreur.
+    if (args.includes('--trace')) {
+      await page.screenshot({ path: `erreur-tour-${round}.png` })
+      for (const frame of page.frames().filter(frame => /picker/.test(frame.url()))) {
+        console.log('  picker :', JSON.stringify(await frame.evaluate(() => ({
+          text: document.body.innerText.replace(/\s+/g, ' ').slice(0, 300),
+          inputs: [...document.querySelectorAll('input[type=file]')].map(input => input.files.length),
+          buttons: [...document.querySelectorAll('button, [role=button], [role=tab]')].filter(b => b.getClientRects().length)
+            .map(b => (b.innerText || b.getAttribute('aria-label') || '').trim() + (b.getAttribute('aria-disabled') === 'true' ? ' (inactif)' : '')).filter(Boolean).slice(0, 15)
+        })).catch(error => 'illisible : ' + error.message)))
+      }
+    }
   }
   console.log('  listes : ' + (await lists()).join(' ; '))
 }
+// --essai : module lancé sur la dernière page avant de fermer Chrome (essais à la main).
+if (args.includes('--essai')) await (await import(pathToFileURL(resolve(args[args.indexOf('--essai') + 1])).href)).default(page, dataDir)
 await browser.close()

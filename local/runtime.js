@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, rm } from 'node:fs/promises'
+import { mkdir, readdir, rename, rm } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import chromeDriver from './chrome-launch.js'
 import { createRuntimeStore } from './runtime-store.js'
@@ -105,7 +105,9 @@ export function createLocalRuntime({
   if (!dataDir) throw Error('Dossier de données locales requis.')
   const store = createRuntimeStore(dataDir)
   const documentsDir = join(dataDir, 'documents')
-  const documentFile = slot => join(documentsDir, slot + '.pdf')
+  // Chaque case garde son PDF sous le nom d'origine : c'est ce nom que Google affiche après le dépôt.
+  const documentFile = (slot, name) => join(documentsDir, slot, basename(name))
+  const legacyDocument = slot => join(documentsDir, slot + '.pdf')
   let documentWrites = Promise.resolve()
   let state = initial()
   let session, browser, browserOpening, page, currentRun, questionBatch, preparing = false, pendingResume = false, stopped = false, closed = false, reconnectTimer, reconnectAttempt = 0
@@ -795,13 +797,17 @@ export function createLocalRuntime({
       case 'documents.remove': {
         const { slot, path } = action
         if (!documentSlots.some(({ id }) => id === slot)) throw Error('Case de document inconnue.')
-        const file = documentFile(slot)
         const write = documentWrites.then(async () => {
+          const folder = join(documentsDir, slot)
           if (action.type === 'documents.set') {
+            const file = documentFile(slot, typeof path === 'string' ? path : '')
             await savePdf(path, file)
+            for (const entry of await readdir(folder)) if (join(folder, entry) !== file) await rm(join(folder, entry), { force: true }).catch(() => {})
+            await rm(legacyDocument(slot), { force: true }).catch(() => {})
             state.documents[slot] = { name: basename(path), file }
           } else {
-            await rm(file, { force: true }).catch(error => { throw Error('Impossible de retirer ce PDF. Réessaie.', { cause: error }) })
+            await Promise.all([rm(folder, { recursive: true, force: true }), rm(legacyDocument(slot), { force: true })])
+              .catch(error => { throw Error('Impossible de retirer ce PDF. Réessaie.', { cause: error }) })
             state.documents[slot] = null
           }
           await save()
@@ -1005,8 +1011,13 @@ export function createLocalRuntime({
     state.documents = initial().documents
     for (const { id } of documentSlots) {
       const name = saved?.documents?.[id]?.name
-      const file = documentFile(id)
-      if (typeof name === 'string' && name && await assertPdf(file, documentsDir).catch(() => null)) {
+      if (typeof name !== 'string' || !name) continue
+      const file = documentFile(id, name)
+      // Ancien rangement (documents/anglais.pdf) : la copie reprend son nom d'origine.
+      if (!await assertPdf(file, documentsDir).catch(() => null) && await assertPdf(legacyDocument(id), documentsDir).catch(() => null)) {
+        await mkdir(join(documentsDir, id), { recursive: true }).then(() => rename(legacyDocument(id), file)).catch(() => {})
+      }
+      if (await assertPdf(file, documentsDir).catch(() => null)) {
         state.documents[id] = { name, file }
       }
     }

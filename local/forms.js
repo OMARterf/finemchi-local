@@ -441,7 +441,37 @@ async function uploadPdf(page, item, path) {
     }
   }
   if (!input) throw new LocalFormError('Le sélecteur Google ne propose pas de dépôt de fichier local.')
-  await input.uploadFile(path)
+  // Le sélecteur Google ignore un fichier posé sur son champ ou choisi par la boîte de dialogue :
+  // on le glisse-dépose sur sa zone « Browse or drag a file », comme à la souris.
+  // Le dépôt se fait au-dessus du bouton (le nuage), une fois la fenêtre prête ; 3 essais tant que Google n'affiche pas le fichier.
+  const zone = async () => pickerFrame.evaluate(() => {
+    const browse = [...document.querySelectorAll('button, [role=button]')].find(element => /^(browse|parcourir)$/i.test(element.innerText.trim()) && element.getClientRects().length)
+    const box = browse?.getBoundingClientRect()
+    return box && { x:box.x + box.width / 2, y:box.y - 60 }
+  }).catch(() => null)
+  if (pickerFrame && await zone()) {
+    const session = await page.createCDPSession()
+    try {
+      for (let attempt = 0; attempt < 3 && !await item.evaluate((root, name) => root.innerText.includes(name), basename(path)); attempt++) {
+        await delay(1500)
+        const point = await zone()
+        if (!point) break
+        const frame = await pickerFrame.frameElement()
+        const offset = await frame.evaluate(element => { const box = element.getBoundingClientRect(); return { x:box.x, y:box.y } })
+        await frame.dispose()
+        const data = { items:[], files:[path], dragOperationsMask:1 }
+        for (const type of ['dragEnter', 'dragOver', 'drop']) {
+          await session.send('Input.dispatchDragEvent', { type, x:offset.x + point.x, y:offset.y + point.y, data })
+          await delay(300)
+        }
+        await item.evaluate((root, name) => new Promise(resolve => {
+          const end = Date.now() + 4000
+          const check = () => root.innerText.includes(name) || Date.now() > end ? resolve() : setTimeout(check, 200)
+          check()
+        }), basename(path))
+      }
+    } finally { await session.detach().catch(() => {}) }
+  } else await input.uploadFile(path)
   const filename = basename(path)
   if (pickerFrame) {
     const deadline = Date.now() + 4000
@@ -487,6 +517,12 @@ async function verify(page, question, answer) {
     question.kind === 'date' || question.kind === 'time' ? [canon(question, answer)] : [].concat(answer)
   const selected = question.kind === 'file' ? [...new Set(after.selected)] : after.selected
   if (selected.length !== expected.length || expected.some(value => !selected.includes(value))) {
+    // Grille limitée à une réponse par colonne : Google refuse un choix déjà coché sur une autre ligne.
+    if (question.kind === 'choice' && await item.evaluate((root, values) => root.matches('[role=radiogroup], [role=group]') &&
+      [...root.closest('[role=listitem]').querySelectorAll('[role=radiogroup], [role=group]')].some(row => row !== root &&
+        [...row.querySelectorAll('[aria-checked=true]')].some(choice => values.includes(choice.dataset.value))), expected)) {
+      throw new LocalFormAnswerError(`« ${expected.join(', ')} » est déjà choisi sur une autre ligne : cette grille n’accepte qu’une réponse par colonne (${question.label}).`)
+    }
     throw new LocalFormAnswerError('Google Forms n’a pas retenu la réponse : ' + question.label)
   }
   if ((answer != null || !question.required) && await item.$('[aria-invalid=true], input:invalid, textarea:invalid')) {
