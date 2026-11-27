@@ -1,13 +1,13 @@
 @font-face {
   font-family: 'Geist';
-  src: url('../renderer-v2/fonts/Geist.woff2') format('woff2');
+  src: url('../renderer/fonts/Geist.woff2') format('woff2');
   font-weight: 400 700;
   font-display: swap;
 }
 
 @font-face {
   font-family: 'Martian Mono';
-  src: url('../renderer-v2/fonts/MartianMono.woff2') format('woff2');
+  src: url('../renderer/fonts/MartianMono.woff2') format('woff2');
   font-weight: 300 800;
   font-stretch: 75% 112.5%;
   font-display: swap;
@@ -15,14 +15,14 @@
 
 @font-face {
   font-family: 'Pixelify Sans';
-  src: url('../renderer-v2/fonts/PixelifySans.woff2') format('woff2');
+  src: url('../renderer/fonts/PixelifySans.woff2') format('woff2');
   font-weight: 400 700;
   font-display: swap;
 }
 
 @font-face {
   font-family: 'Press Start 2P';
-  src: url('../renderer-v2/fonts/PressStart2P.woff2') format('woff2');
+  src: url('../renderer/fonts/PressStart2P.woff2') format('woff2');
   font-weight: 400;
   font-display: swap;
 }
@@ -659,3 +659,16 @@ h1{ font:700 clamp(30px,3.4vw,44px)/1.15 var(--pixel); letter-spacing:0; }
 [data-theme="gray"]{ --gold:#e3bd5a; }
 [data-theme="light"]{ --gold:#a8790f; }
 .qcard.checkup{ border-color:var(--gold); box-shadow:inset 4px 0 0 var(--gold); }
+
+/* Bilan « Tout est prêt ? » : une pastille par réglage. */
+.dot.bad { background: var(--red); }
+.readiness .pills { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s2); }
+.pill { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--s2); align-items: center; padding: var(--s2) var(--s3); background: var(--pane); border: 1px solid var(--line-2); border-radius: 999px; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.pill .dot { grid-row: span 2; }
+.pill b { font-size: 13px; font-weight: 600; }
+.pill > span:last-child { grid-column: 2; color: var(--meta); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pill.ok { border-color: var(--green); }
+.pill.warn { border-color: var(--amber); }
+.pill.bad { border-color: var(--red); }
+.pill:hover { background: var(--raise); }
+.ai-state { margin-bottom: var(--s4); }

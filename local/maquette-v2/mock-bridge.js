@@ -120,11 +120,8 @@
         break
       }
       case 'documents.remove': state.documents[action.slot] = null; break
-      case 'whatsapp.setEnabled': wa = action.enabled; save(); state.whatsappEnabled = wa; state.monitoring = wa && state.monitoring; markBar(); break
-      case 'chat.select': state.selectedChatIds = [action.chatId]; break
-      case 'monitor.start': state.monitoring = true; break
-      case 'monitor.stop': state.monitoring = false; break
-      case 'whatsapp.pair': state.whatsapp = { ...state.whatsapp, status: 'pairing', pairingCode: 'K7QD-2XMP' }; break
+      // Maquette : la clé est « vérifiée » si elle existe. L'app réelle n'a pas encore cette action.
+      case 'ai.test': state.aiStatus = state.ai.keyPresent ? 'ok' : 'no-key'; break
     }
     return structuredClone(state)
   }
@@ -141,7 +138,6 @@
 
   function markBar () {
     document.querySelectorAll('.mq [data-scene]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.scene === scene)))
-    document.querySelector('.mq [data-wa]')?.setAttribute('aria-pressed', String(wa))
   }
   document.addEventListener('DOMContentLoaded', () => {
     markBar()
@@ -151,12 +147,6 @@
       if (!button) return
       event.stopPropagation()
       if (button.dataset.scene) return setScene(button.dataset.scene)
-      wa = !wa
-      save()
-      state.whatsappEnabled = wa
-      state.monitoring = wa
-      publish()
-      markBar()
     })
   })
 })()

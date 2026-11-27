@@ -42,16 +42,6 @@ const modes = {
   assisted: ['Assisté', 'L’IA propose. Tu valides ou corriges avec OK.'],
   auto: ['IA', 'L’IA remplit. Tu vérifies et tu envoies dans Chrome.']
 }
-const whatsappStatuses = {
-  idle: 'Non connecté',
-  connecting: 'Connexion en cours',
-  pairing: 'Code prêt, à saisir dans WhatsApp',
-  needsPhone: 'Liaison à refaire',
-  syncing: 'Synchronisation des discussions',
-  ready: 'Connecté',
-  disconnected: 'Déconnecté',
-  error: 'Erreur de connexion'
-}
 const jobStatuses = {
   queued: 'En attente',
   preparing: 'En préparation',
@@ -67,9 +57,10 @@ const sections = {
   profile: 'Ma fiche',
   destinations: 'Destinations',
   documents: 'Documents',
-  ai: 'Assistant IA',
-  whatsapp: 'WhatsApp'
+  ai: 'DeepSeek',
+  chrome: 'Chrome'
 }
+const providers = { deepseek: 'DeepSeek', cerebras: 'Cerebras' }
 
 let state
 let theme = 'dark'
@@ -89,10 +80,6 @@ let countdownTimer
 
 const rendered = new WeakMap()
 const active = () => state.activeJob
-const selected = () => state.selectedChatIds ?? []
-const chats = () => state.whatsapp?.chats ?? []
-const whatsapp = () => whatsappStatuses[state.whatsapp?.status] ?? whatsappStatuses.idle
-const connected = () => state.whatsapp?.status === 'ready'
 const ai = () => state.ai ?? { mode: 'off', provider: 'deepseek' }
 const profileFields = () => state.profile?.fields ?? []
 const savedField = (current, labels) => current.find(field => field.labels?.some(label => labels.includes(label)))
@@ -378,18 +365,31 @@ function currentForm(schedule) {
     ${job.status === 'ready' ? `<div class="all-done"><p>${job.notice || job.empty?.length ? 'Vérifie les réponses, puis continue dans Chrome.' : 'Il ne reste qu’à cliquer sur <strong>Envoyer</strong> dans Chrome.'}</p><div class="actions job-actions">${jobActions(job, true)}</div></div>` : ''}`
 }
 
-function monitor() {
-  const running = Boolean(state.monitoring)
-  const [id] = selected()
-  const name = chats().find(chat => chat.id === id)?.name || id
-  const label = running ? 'Arrêter l’écoute' : 'Démarrer l’écoute'
-  return `<h2>Surveillance WhatsApp</h2>
-    <p class="lede">${name ? esc(name) : 'Aucun groupe sélectionné.'}</p>
-    <div class="actions">
-      <button class="btn go" data-action="${running ? 'monitor.stop' : 'monitor.start'}"${!running && !(connected() && id) ? ' disabled' : ''}>${label}</button>
-      <span class="line"><span class="dot${running ? '' : ' off'}"></span>${running ? 'En écoute' : 'À l’arrêt'}</span>
-    </div>
-    <p><button class="linkish" data-section="whatsapp">Choisir le groupe</button></p>`
+// État de l'IA en une ligne : [statut de la pastille, texte].
+function aiCheck() {
+  if (ai().mode === 'off') return ['off', 'Pas utilisé en Manuel']
+  if (!ai().keyPresent) return ['bad', 'Aucune clé']
+  if (state.aiStatus === 'ok') return ['ok', 'Clé vérifiée']
+  return state.aiStatus ? ['bad', aiStatusText(state.aiStatus)] : ['warn', 'Pas encore testée']
+}
+
+// Bilan avant lancement : une pastille par réglage, cliquable vers son réglage.
+function readiness() {
+  const required = fields.slice(0, englishStep)
+  const filled = required.filter(([, labels]) => savedField(profileFields(), labels)?.value?.trim()).length
+  const countries = (state.destinations ?? []).filter(value => value.trim()).length
+  const ready = readyDocuments()
+  const items = [
+    ['profile', 'Fiche', filled === required.length ? ['ok', 'Remplie'] : ['warn', `${filled}/${required.length} champs`]],
+    ['destinations', 'Pays', countries ? ['ok', `${countries} choisi${countries === 1 ? '' : 's'}`] : ['warn', 'Aucun choisi']],
+    ['ai', providers[ai().provider] ?? 'IA', aiCheck()],
+    ['documents', 'PDF', ready === 5 ? ['ok', '5/5 prêts'] : ['warn', `${ready}/5 prêts`]]
+  ]
+  const allGood = items.every(([, , [status]]) => status === 'ok' || status === 'off')
+  return `<section class="frame readiness"><h2>${icon(allGood ? 'ok' : 'gear')}${allGood ? 'Tout est prêt' : 'Tout est prêt ?'}</h2>
+    <div class="pills">${items.map(([id, label, [status, text]]) => `<button class="pill ${status}" data-section="${id}">
+      <span class="dot${status === 'ok' ? '' : status === 'off' ? ' off' : status === 'warn' ? ' warn' : ' bad'}" aria-hidden="true"></span><b>${esc(label)}</b><span>${esc(text)}</span></button>`).join('')}</div>
+  </section>`
 }
 
 function jobLists() {
@@ -423,7 +423,7 @@ function homeSide() {
         <summary>${answers.length} champ${answers.length === 1 ? ' rempli' : 's remplis'} depuis ta fiche</summary>
         ${answers.length ? `<div class="filled">${answers.map(({ label, value }) => `<div><span>${esc(label)}</span><span title="${esc(showValue(value))}">${esc(showValue(value))}</span></div>`).join('')}</div>` : ''}
       </details>`
-  return `<section class="frame"><h2>${icon('cal')}Formulaire programmé</h2>
+  return `${job ? '' : readiness()}<section class="frame"><h2>${icon('cal')}Formulaire programmé</h2>
     ${schedule ? link(schedule.url, '-scheduled') : '<div class="empty">Aucun formulaire programmé.</div>'}
     ${scheduledJob ? filled : ''}</section>
     ${job && !scheduledJob ? `<section class="frame"><h2>${icon('link')}Lien reçu</h2>${link(job.url)}${filled}</section>` : ''}
@@ -437,7 +437,6 @@ function homeSide() {
         <span class="cells" aria-hidden="true">${Array.from({ length: 5 }, (_, index) => `<i${index < ready ? ' class="on"' : ''}></i>`).join('')}</span>
         <button class="linkish ${ready < 5 ? 'warn' : 'ok'}" data-section="documents">${ready < 5 ? 'à compléter' : 'ok'}</button>
       </div></div>
-      ${state.whatsappEnabled ? `<div><div class="k">WhatsApp</div><div class="line"><span class="dot${connected() ? '' : ' off'}"></span>${whatsapp()}</div></div>` : ''}
       <button class="linkish" data-view="settings">Tous les réglages</button>
     </section>`
 }
@@ -768,41 +767,24 @@ function documentsView() {
 }
 
 function aiView() {
-  return `<h1>Assistant IA</h1>
-    <p>En mode Assisté ou IA, les questions restantes et les données utiles de ta fiche sont envoyées au fournisseur. Tu changes de mode depuis l’Accueil.</p>
+  return `<h1>DeepSeek</h1>
+    <p>DeepSeek propose ou remplit les réponses que ta fiche ne couvre pas, en mode Assisté ou IA. Les questions restantes et les données utiles de ta fiche lui sont envoyées. Tu changes de mode depuis l’Accueil.</p>
+    <div class="ai-state" id="ai-state"></div>
     <form id="ai-form">
       <div class="kv">
         <label for="ai-provider">Fournisseur</label>
-        <select id="ai-provider"><option value="deepseek">DeepSeek · Flash</option><option value="cerebras">Cerebras · GPT-OSS 120B</option></select>
+        <select id="ai-provider"><option value="deepseek">DeepSeek · Flash (recommandé)</option><option value="cerebras">Cerebras · GPT-OSS 120B</option></select>
         <label for="ai-key">Clé API</label><input id="ai-key" type="password" autocomplete="off" placeholder="Laisse vide pour garder la clé enregistrée">
       </div>
       <div id="ai-feedback"></div>
       <p class="note">Les variables DEEPSEEK_API_KEY et CEREBRAS_API_KEY sont prioritaires. Tes réglages s’appliquent au prochain formulaire.</p>
-      <div class="actions"><button class="btn go" type="submit">Enregistrer</button>${button('ai.clearKey', 'Effacer la clé du fournisseur choisi', 'quiet danger')}</div>
+      <div class="actions"><button class="btn go" type="submit">Enregistrer</button>${button('ai.test', 'Tester la clé')}${button('ai.clearKey', 'Effacer la clé du fournisseur choisi', 'quiet danger')}</div>
     </form>`
 }
 
-function whatsappView() {
-  return `<h1>WhatsApp</h1>
-    <label class="wa-switch"><input id="wa-enabled" type="checkbox" role="switch" aria-controls="wa-settings">Surveiller un groupe WhatsApp</label>
-    <div id="wa-settings" hidden>
-    <div class="wa-block">
-      <h3>Connecter WhatsApp</h3>
-      <p class="line" id="whatsapp-status"></p>
-      <form id="pair-form">
-        <div class="field"><label for="phone">Numéro de téléphone</label><input id="phone" type="tel" placeholder="+212 6…" autocomplete="tel" required></div>
-        <div class="actions"><button class="btn go" type="submit">Obtenir un code</button>${button('whatsapp.start', 'Utiliser une session existante')}</div>
-      </form>
-      <div id="pair-code"></div>
-    </div>
-    <div class="wa-block">
-      <h3>Groupe à écouter</h3>
-      <div id="whatsapp-chats"></div>
-      <div class="actions">${button('whatsapp.refreshChats', 'Actualiser')}</div>
-    </div>
-    </div>
-    <div class="wa-block">
-      <h3>Chrome pour les formulaires</h3>
+function chromeView() {
+  return `<h1>Chrome</h1>
+    <div>
       <p id="browser-status" class="note"></p>
       <p class="note">Finemchi ouvre son propre Chrome. Connecte-toi une fois à Google ici.</p>
       <div class="actions">${button('browser.openGoogle', 'Ouvrir Google')}</div>
@@ -819,21 +801,6 @@ function whatsappView() {
     </div>`
 }
 
-function renderWhatsapp() {
-  const code = state.whatsapp?.pairingCode
-  const browser = state.browser ?? {}
-  $('#browser-status').textContent = `${browserModes[browser.mode] ?? browserModes.dedicated} · ${browserStatuses[browser.status] ?? browserStatuses.idle}`
-  $('#wa-enabled').checked = Boolean(state.whatsappEnabled)
-  $('#wa-settings').hidden = !state.whatsappEnabled
-  if (!state.whatsappEnabled) return
-  $('#pair-form').hidden = connected()
-  update('#whatsapp-status', `<span class="dot${connected() ? '' : ' off'}"></span>${whatsapp()}`)
-  update('#pair-code', code ? `<div class="actions"><strong class="mono code">${esc(code)}</strong>${button('copy-code', `${icon('copy')}Copier`)}</div>
-    <p class="note">Sur ton téléphone, ouvre WhatsApp, puis Appareils connectés → Connecter un appareil → Connecter plutôt avec un numéro de téléphone. Saisis le code et laisse la fenêtre Chrome de WhatsApp ouverte.</p>` : '')
-  update('#whatsapp-chats', chats().length ? `<div class="chat-list">${chats().map(({ id, name, title }) => `<label>
-    <input type="radio" name="wa-group" data-chat-id="${esc(id)}"${selected().includes(id) ? ' checked' : ''}><span>${esc(name || title || id)}<small>${esc(id)}</small></span></label>`).join('')}</div>`
-    : `<p class="empty">${connected() ? 'Aucun groupe trouvé. Patiente quelques instants, puis actualise.' : 'Connecte WhatsApp pour afficher tes groupes.'}</p>`)
-}
 
 function renderSettings() {
   const ready = readyDocuments()
@@ -841,11 +808,11 @@ function renderSettings() {
     profile: `${fields.filter(([, labels]) => savedField(profileFields(), labels)?.value.trim()).length}/${fields.length}`,
     destinations: `${(state.destinations ?? []).filter(value => value.trim()).length}`,
     documents: `${ready}/5`,
-    ai: ai().keyPresent ? 'Clé active' : 'Sans clé',
-    whatsapp: connected() ? 'Connecté' : ''
+    ai: aiCheck()[1],
+    chrome: browserStatuses[state.browser?.status] ?? ''
   }
   update('#sections', Object.entries(sections).map(([id, label]) => `<button class="sec" data-section="${id}"${id === section ? ' aria-current="page"' : ''}>
-    <span>${label}</span>${counts[id] ? `<small class="mono${id === 'ai' && !ai().keyPresent ? ' off' : ''}${id === 'documents' && ready < 5 ? ' warn' : ''}">${counts[id]}</small>` : ''}
+    <span>${label}</span>${counts[id] ? `<small class="mono${id === 'ai' && aiCheck()[0] !== 'ok' ? ' off' : ''}${id === 'documents' && ready < 5 ? ' warn' : ''}">${counts[id]}</small>` : ''}
   </button>`).join(''))
 
   const panel = $('#settings-panel')
@@ -875,15 +842,17 @@ function renderSettings() {
         update('#settings-panel', aiView())
         $('#ai-provider').value = ai().provider
       }
-      const status = aiStatusText(state.aiStatus)
-      update('#ai-feedback', `<p class="note">${ai().keyPresent ? 'Une clé est disponible pour le fournisseur enregistré.' : 'Aucune clé disponible pour le fournisseur enregistré.'}</p>
-        ${status ? `<p class="note">${esc(status)}</p>` : ''}`)
+      const [status, text] = aiCheck()
+      update('#ai-state', `<p class="line"><span class="dot${status === 'ok' ? '' : status === 'bad' ? ' bad' : status === 'warn' ? ' warn' : ' off'}" aria-hidden="true"></span>${esc(providers[ai().provider] ?? 'IA')} · ${esc(text)}</p>`)
+      update('#ai-feedback', `<p class="note">${ai().keyPresent ? 'Une clé est disponible pour le fournisseur enregistré.' : 'Aucune clé disponible pour le fournisseur enregistré.'}</p>`)
       break
     }
-    case 'whatsapp':
-      if (changed) update('#settings-panel', whatsappView())
-      renderWhatsapp()
+    case 'chrome': {
+      if (changed) update('#settings-panel', chromeView())
+      const browser = state.browser ?? {}
+      $('#browser-status').textContent = `${browserModes[browser.mode] ?? browserModes.dedicated} · ${browserStatuses[browser.status] ?? browserStatuses.idle}`
       break
+    }
   }
 }
 
@@ -924,8 +893,6 @@ function render() {
   renderCheckup()
   renderPdfDialog()
   update('#form-actions', job && job.status !== 'ready' ? jobActions(job, true) : '')
-  $('#monitor').hidden = !state.whatsappEnabled
-  update('#monitor', state.whatsappEnabled ? monitor() : '')
   update('#job-lists', jobLists())
   update('#home-side', homeSide())
   window.pixel?.student()
@@ -1000,22 +967,6 @@ document.addEventListener('drop', event => {
   })
 })
 
-document.addEventListener('change', async ({ target }) => {
-  if (target.id === 'wa-enabled') {
-    target.disabled = true
-    await dispatch({ type: 'whatsapp.setEnabled', enabled: target.checked })
-    target.checked = state.whatsappEnabled
-    target.disabled = false
-    return
-  }
-  const chatId = target.dataset.chatId
-  if (!chatId) return
-  target.disabled = true
-  await dispatch({ type: 'chat.select', chatId })
-  document.querySelectorAll('[data-chat-id]').forEach(input => { input.checked = selected().includes(input.dataset.chatId) })
-  target.disabled = false
-})
-
 document.addEventListener('submit', async event => {
   event.preventDefault()
   const form = event.target
@@ -1062,9 +1013,6 @@ document.addEventListener('submit', async event => {
       await dispatch({ type: 'destinations.save', destinations }, 'Classement enregistré.')
       break
     }
-    case 'pair-form':
-      await dispatch({ type: 'whatsapp.pair', phone: $('#phone').value.trim() })
-      break
     case 'browser-form':
       await dispatch({ type: 'browser.connectExisting', url: $('#browser-url').value.trim() })
       break
@@ -1123,9 +1071,6 @@ document.addEventListener('click', async event => {
       break
     case 'close-pdf':
       $('#pdf-dialog').close()
-      break
-    case 'copy-code':
-      await run(() => bridge.copyText(state.whatsapp.pairingCode), 'Code copié.')
       break
     case 'open-link':
       await run(() => bridge.openUrl(active().url))
