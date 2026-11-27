@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { readFile, rm } from 'node:fs/promises'
+import { readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import puppeteer from 'puppeteer'
@@ -15,15 +15,39 @@ function chromePath() {
   throw Error('Google Chrome est introuvable. Installe-le puis réessaie.')
 }
 
+// Repart d'une fenêtre vierge : sans onglets à rouvrir ni « Restaurer les pages ? » après un arrêt brutal.
+export async function forgetLastSession(userDataDir) {
+  const profile = join(userDataDir, 'Default')
+  await rm(join(profile, 'Sessions'), { recursive: true, force: true })
+  const preferencesFile = join(profile, 'Preferences')
+  let preferences
+  try {
+    preferences = JSON.parse(await readFile(preferencesFile, 'utf8'))
+  } catch {
+    return
+  }
+  preferences.profile = { ...preferences.profile, exit_type: 'Normal', exited_cleanly: true }
+  await writeFile(preferencesFile, JSON.stringify(preferences))
+}
+
+async function closeTabs(browser) {
+  const pages = await browser.pages()
+  // Un onglet vide garde la fenêtre ouverte le temps de fermer les autres.
+  await browser.newPage()
+  await Promise.all(pages.map(page => page.close().catch(() => {})))
+}
+
 async function launch({ userDataDir, defaultViewport }, spawnChrome = spawn) {
   const executable = chromePath()
   const portFile = join(userDataDir, 'DevToolsActivePort')
   await rm(portFile, { force: true })
+  await forgetLastSession(userDataDir)
   const child = spawnChrome(executable, [
     '--remote-debugging-port=0',
     `--user-data-dir=${userDataDir}`,
     '--no-first-run',
     '--no-default-browser-check',
+    '--hide-crash-restore-bubble',
     // Chromium active navigator.webdriver dès que le port de débogage vaut 0.
     '--disable-blink-features=AutomationControlled',
     // Sans elles, Chrome met en veille l'onglet d'une fenêtre recouverte : Google Forms ne réagit plus aux clics.
@@ -64,6 +88,7 @@ async function launch({ userDataDir, defaultViewport }, spawnChrome = spawn) {
         browser.close = async () => {
           child.ref()
           try {
+            await Promise.race([closeTabs(browser).catch(() => {}), delay(3000, undefined, { ref: false })])
             await Promise.race([close().then(() => exit), delay(3000, undefined, { ref: false })])
           } finally {
             await stop()

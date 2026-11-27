@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import puppeteer from 'puppeteer'
-import chromeDriver from '../chrome-launch.js'
+import chromeDriver, { forgetLastSession } from '../chrome-launch.js'
 
 async function temporaryProfile(t) {
   const dir = await mkdtemp(join(tmpdir(), 'finemchi-chrome-'))
@@ -41,4 +41,16 @@ test('Le pilote affiche le message prévu si Chrome quitte avant d’écrire le 
   await assert.rejects(chromeDriver.launch({ userDataDir }, spawnChrome), {
     message: 'Chrome n’a pas pu démarrer : ferme la fenêtre Chrome de Finemchi déjà ouverte, puis réessaie.'
   })
+})
+
+test('Le lancement oublie les onglets et l’arrêt brutal de la session précédente', async t => {
+  const userDataDir = await temporaryProfile(t)
+  const profile = join(userDataDir, 'Default')
+  await mkdir(join(profile, 'Sessions'), { recursive: true })
+  await writeFile(join(profile, 'Sessions', 'Tabs_1'), 'x')
+  await writeFile(join(profile, 'Preferences'), JSON.stringify({ profile: { exit_type: 'Crashed', exited_cleanly: false, name: 'Finemchi' } }))
+  await forgetLastSession(userDataDir)
+  await assert.rejects(stat(join(profile, 'Sessions')), { code: 'ENOENT' })
+  assert.deepEqual(JSON.parse(await readFile(join(profile, 'Preferences'), 'utf8')).profile, { exit_type: 'Normal', exited_cleanly: true, name: 'Finemchi' })
+  await forgetLastSession(await temporaryProfile(t))
 })
