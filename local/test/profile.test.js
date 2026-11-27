@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import puppeteer from 'puppeteer'
 import { committees, englishLevels, faculties, programs } from '../exchange-options.js'
 
-const pageUrl = new URL('../renderer/index.html', import.meta.url).href
+const pageUrl = new URL(process.env.FINEMCHI_UI === 'v2' ? '../renderer-v2/index.html' : '../renderer/index.html', import.meta.url).href
 
 async function profilePage(t, fields, destinations = []) {
   const browser = await puppeteer.launch({ channel: 'chrome', headless: true, args: ['--disable-background-networking'] })

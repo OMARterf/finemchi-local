@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import puppeteer from 'puppeteer'
 import { documentSlots } from '../documents.js'
 
+const pageUrl = new URL(process.env.FINEMCHI_UI === 'v2' ? '../renderer-v2/index.html' : '../renderer/index.html', import.meta.url).href
+
 test('accueil : programme un lien, actualise le compte à rebours et permet de reprogrammer après l’abandon', async t => {
   const browser = await puppeteer.launch({ channel: 'chrome', headless: true, args: ['--disable-background-networking'] })
   t.after(() => browser.close())
@@ -43,7 +45,7 @@ test('accueil : programme un lien, actualise le compte à rebours et permet de r
       }
     }
   })
-  await page.goto(new URL('../renderer/index.html', import.meta.url).href)
+  await page.goto(pageUrl)
   await page.waitForSelector('#schedule-form', { visible: true })
   assert.equal(await page.$eval('#current-form h1', el => el.textContent), 'Programmer un formulaire')
   assert.equal(await page.$eval('#schedule-time', el => el.type), 'time')
@@ -81,7 +83,7 @@ test('accueil : programme un lien, actualise le compte à rebours et permet de r
     activeJob: { id: 'programme', url: link, status: 'ready' }
   }), url)
   assert.match(await page.$eval('.schedule-info', el => el.textContent), /Ouvert à\s+20:30:04/)
-  assert.match(await page.$eval('.steps [aria-current=step]', el => el.textContent), /Prêt, clique sur Envoyer dans Chrome/)
+  assert.match(await page.$eval('.steps [aria-current=step]', el => el.textContent), /Prêt/)
   await page.click('[data-action=open-link-scheduled]')
   assert.deepEqual(await page.evaluate(() => window.actions.at(-1)), { type: 'browser.show' })
 
@@ -154,7 +156,7 @@ test('accueil : affiche le lot, permet de modifier une réponse et ouvre un PDF 
       }
     }
   })
-  await page.goto(new URL('../renderer/index.html', import.meta.url).href)
+  await page.goto(pageUrl)
   const name = '[data-question=name]'
   const code = '[data-question=code]'
   const town = '[data-question=town]'
@@ -270,12 +272,12 @@ test('documents : affiche les cinq cases et actualise les compteurs après ajout
       }
     }
   }, documentSlots)
-  await page.goto(new URL('../renderer/index.html', import.meta.url).href)
+  await page.goto(pageUrl)
   await page.click('[data-view=home]')
   assert.equal(await page.$eval('#documents-status > span:nth-child(2)', el => el.textContent), '3/5 PDF prêts')
-  assert.equal(await page.$eval('#documents-status small.warn', el => el.textContent), 'à compléter')
+  assert.equal(await page.$eval('#documents-status small.warn, #documents-status button.warn', el => el.textContent), 'à compléter')
   await page.click('[data-view=settings].tab')
-  await page.click('[data-section=documents]')
+  await page.click('.sec[data-section=documents]')
   const settingsCount = () => page.$eval('[data-section=documents] small', el => el.textContent)
   assert.equal(await settingsCount(), '3/5')
   assert.deepEqual(await page.$$eval('.document-label', labels => labels.map(el => el.textContent)), [

@@ -1,0 +1,1088 @@
+const fields = [
+  ['Nom', ['Nom', 'Nom de famille', 'Last name']],
+  ['Prénom', ['Prénom', 'First name']],
+  ['Téléphone', ['Numéro de téléphone', 'Téléphone', 'N° de téléphone']],
+  ['Statut', ['Vous êtes', 'Statut de membre', 'Type de membre']],
+  ['Année d’études', ['Année universitaire', 'Année d’études', 'Année d’étude']],
+  ['Comité local', ['Comité local', 'Comité local (ville)', 'Ville', 'Association']],
+  ['Faculté', ['Faculté', 'Université', 'Université d’origine']],
+  ['Programme', ['Type de programme', 'Type de programme(s) auquel(s) vous souhaitez participer', 'Programme']],
+  ['Adresse e-mail', ['Adresse e-mail', 'Email']],
+  ['Numéro étudiant', ['Numéro étudiant', 'Matricule']],
+  ['Niveau d’anglais', ['Niveau d’anglais', 'Niveau d\'anglais', 'Niveau en anglais', 'English level']],
+  ['Numéro de CIN', ['Numéro de CIN', 'N° CIN', 'CIN', 'Numéro de carte d’identité nationale']],
+  ['Ville de résidence', ['Ville de résidence', 'Lieu de résidence', 'Ville d’habitation', 'Ville actuelle', 'City of residence']]
+]
+const statusChoices = ['Nouveau membre', 'Ancien membre']
+const yearChoices = Array.from({ length: 7 }, (_, index) => [`${index + 1}A`, index === 6 ? '7e année et plus' : `${index + 1}${index === 0 ? 're' : 'e'} année`])
+const committeeStep = 5
+const facultyStep = 6
+const programStep = 7
+const englishStep = 10
+
+const bridge = window.finemchi
+const $ = selector => document.querySelector(selector)
+const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char])
+const icon = name => `<svg class="ico" aria-hidden="true"><use href="#i-${name}"></use></svg>`
+const optionsFor = question => (question.options ?? []).map(option => typeof option === 'string'
+  ? [option, option]
+  : [option.value || option.label, option.label || option.value])
+const basename = path => String(path).split(/[\\/]/).pop()
+const showValue = value => Array.isArray(value) ? value.join(', ') : value
+const questionTitle = question => question.prompt || question.label || question.title || 'Ta réponse'
+const checkboxQuestion = question => question.checkbox === true || question.type === 'checkbox'
+
+const modes = {
+  off: ['Manuel', 'Ta fiche répond. S’il manque une réponse, tu la saisis.'],
+  assisted: ['Assisté', 'L’IA propose. Tu valides ou corriges avec OK.'],
+  auto: ['IA', 'L’IA remplit. Tu vérifies et tu envoies dans Chrome.']
+}
+const whatsappStatuses = {
+  idle: 'Non connecté',
+  connecting: 'Connexion en cours',
+  pairing: 'Code prêt, à saisir dans WhatsApp',
+  needsPhone: 'Liaison à refaire',
+  syncing: 'Synchronisation des discussions',
+  ready: 'Connecté',
+  disconnected: 'Déconnecté',
+  error: 'Erreur de connexion'
+}
+const jobStatuses = {
+  queued: 'En attente',
+  preparing: 'En préparation',
+  question: 'Réponse nécessaire',
+  ready: 'Prêt à envoyer dans Chrome',
+  paused: 'En pause',
+  uncertain: 'Envoi à vérifier',
+  cancelled: 'Annulé'
+}
+const browserStatuses = { idle: 'Non ouvert', ready: 'Ouvert', disconnected: 'Fermé' }
+const browserModes = { dedicated: 'Chrome dédié', existing: 'Chrome existant' }
+const sections = {
+  profile: 'Ma fiche',
+  destinations: 'Destinations',
+  documents: 'Documents',
+  ai: 'Assistant IA',
+  whatsapp: 'WhatsApp'
+}
+
+let state
+let theme = 'dark'
+let view = 'home'
+let section = 'profile'
+let journalOpen = false
+let stateVersion = 0
+let activeJobId
+let questions = []
+let pdfQuestionId
+let facultyConfirmed = true
+const profileDraft = new Map()
+let destinationsDraft
+let scheduleDraft = { url: '', time: '' }
+let scheduleError = ''
+let countdownTimer
+
+const rendered = new WeakMap()
+const active = () => state.activeJob
+const selected = () => state.selectedChatIds ?? []
+const chats = () => state.whatsapp?.chats ?? []
+const whatsapp = () => whatsappStatuses[state.whatsapp?.status] ?? whatsappStatuses.idle
+const connected = () => state.whatsapp?.status === 'ready'
+const ai = () => state.ai ?? { mode: 'off', provider: 'deepseek' }
+const profileFields = () => state.profile?.fields ?? []
+const savedField = (current, labels) => current.find(field => field.labels?.some(label => labels.includes(label)))
+const exchangeOptions = () => state.exchangeOptions ?? { committees: [], faculties: [], programs: [], englishLevels: [] }
+const documentSlots = () => state.documentSlots ?? []
+const readyDocuments = () => documentSlots().filter(({ id }) => state.documents?.[id]).length
+const searchKey = value => value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+
+function update(selector, html) {
+  const element = $(selector)
+  if (rendered.get(element) !== html) {
+    const openDetails = [...element.querySelectorAll('details[id][open]')].map(details => details.id)
+    element.innerHTML = html
+    for (const id of openDetails) {
+      const details = document.getElementById(id)
+      if (details) details.open = true
+    }
+    rendered.set(element, html)
+  }
+}
+
+function notice(message, kind = '') {
+  const box = $('#notice')
+  box.textContent = message
+  box.className = `notice ${kind}`
+  box.hidden = false
+  clearTimeout(notice.timer)
+  notice.timer = setTimeout(() => { box.hidden = true }, 6500)
+}
+
+async function run(work, success) {
+  try {
+    await work()
+    if (success) notice(success)
+    return true
+  } catch (error) {
+    notice(error.message || 'Une erreur est survenue.', 'error')
+    return false
+  }
+}
+
+async function sendAction(action) {
+  const version = stateVersion
+  const next = await bridge.dispatch(action)
+  if (version === stateVersion && next) receiveState(next)
+}
+
+function dispatch(action, success) {
+  return run(() => sendAction(action), success)
+}
+
+const button = (type, label, classes = '', id) => `<button type="button" class="btn${classes ? ` ${classes}` : ''}" data-action="${type}"${id === undefined ? '' : ` data-job-id="${esc(id)}"`}>${label}</button>`
+
+function setTheme(next) {
+  theme = ['dark', 'gray', 'light'].includes(next) ? next : 'dark'
+  document.body.dataset.theme = theme
+  document.querySelectorAll('[data-theme-set]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.themeSet === theme)))
+  syncSegs()
+}
+
+// Curseur des sélecteurs : --i = option choisie. Un sélecteur recréé par render() repart de son ancienne place pour glisser.
+const segIndex = new Map()
+function syncSegs() {
+  document.querySelectorAll('.seg').forEach(seg => {
+    const buttons = [...seg.querySelectorAll('button')]
+    const index = buttons.findIndex(button => button.getAttribute('aria-pressed') === 'true')
+    const key = seg.getAttribute('aria-label')
+    const before = segIndex.get(key)
+    segIndex.set(key, index)
+    if (index < 0) return delete seg.dataset.thumb
+    seg.style.setProperty('--n', buttons.length)
+    if (!('thumb' in seg.dataset) && before >= 0 && before !== index) {
+      seg.style.setProperty('--i', before)
+      seg.dataset.thumb = ''
+      getComputedStyle(seg, '::before').transform // fige la position de départ avant de bouger
+    }
+    seg.dataset.thumb = ''
+    seg.style.setProperty('--i', index)
+  })
+}
+
+function switchTheme(next) {
+  const still = matchMedia('(prefers-reduced-motion: reduce)').matches
+  if (next === theme || still || !document.startViewTransition) return setTheme(next)
+  document.startViewTransition(() => setTheme(next))
+}
+
+function setBackground(next) {
+  const background = next === 'plain' ? 'plain' : 'dots'
+  document.body.dataset.bg = background
+  document.querySelectorAll('[data-bg-set]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.bgSet === background)))
+  syncSegs()
+}
+
+function setJournal(open) {
+  journalOpen = open
+  const journal = $('#journal')
+  journal.classList.toggle('open', open)
+  journal.inert = !open
+  journal.setAttribute('aria-hidden', String(!open))
+  const toggle = $('[aria-controls="journal"]')
+  toggle.setAttribute('aria-expanded', String(open))
+  if (open) $('#journal button').focus()
+  else toggle.focus()
+}
+
+function aiStatusText(code) {
+  if (!code) return ''
+  if (code === 'ok') return 'Clé IA vérifiée'
+  const http = /^http (\d+)$/.exec(code)
+  if (http) {
+    if (http[1] === '402') return 'Crédit du fournisseur épuisé'
+    if (['400', '404'].includes(http[1])) return `Modèle ou requête refusé par le fournisseur (HTTP ${http[1]})`
+    return ['401', '403'].includes(http[1]) ? 'Clé API refusée' : `Erreur du fournisseur (HTTP ${http[1]})`
+  }
+  return { timeout: 'Délai dépassé', invalid: 'Réponse illisible', network: 'Fournisseur injoignable', 'no-key': 'Aucune clé API' }[code] || ''
+}
+
+function steps(status) {
+  const current = { preparing: 1, question: 2, ready: 3, paused: 1, uncertain: 3 }[status] ?? 0
+  const labels = ['Lien reçu', 'Remplissage', 'Questions', 'Prêt']
+  return formSteps(labels, current, ['question', 'paused', 'uncertain'].includes(status) ? 'now attention' : 'now')
+}
+
+function formSteps(labels, current, currentClass = 'now') {
+  return `<ol class="steps" aria-label="Étapes du formulaire">${labels.map((label, index) => {
+    const classes = index < current ? 'done' : index === current ? currentClass : ''
+    return `<li class="${classes}"${index === current ? ' aria-current="step"' : ''}>${index < current ? `<span class="tick">${icon('ok')}</span>` : ''}<span class="step-label">${index + 1} ${esc(label)}</span></li>`
+  }).join('')}</ol>`
+}
+
+const plannedTime = new Intl.DateTimeFormat('fr-FR', { hour: '2-digit', minute: '2-digit' })
+const openedTime = new Intl.DateTimeFormat('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+
+function scheduleTimestamp(time) {
+  if (!time) return null
+  const [hours, minutes] = time.split(':').map(Number)
+  const now = Date.now()
+  const at = new Date(now)
+  at.setHours(hours, minutes, 0, 0)
+  if (at.getTime() < now - 3600000) {
+    at.setDate(at.getDate() + 1)
+    at.setHours(hours, minutes, 0, 0)
+  }
+  return at.getTime()
+}
+
+function scheduleSteps(schedule, status) {
+  const abandoned = schedule.status === 'abandoned'
+  const current = abandoned ? 1 : schedule.status === 'open' ? (status === 'ready' || status === 'uncertain' ? 3 : 2) : Number(schedule.reloads > 0)
+  const labels = ['Ouverture', abandoned ? 'Abandon après 1 h' : 'Rechargement', 'Remplissage', 'Prêt']
+  return formSteps(labels, current, abandoned ? 'stopped' : 'now')
+}
+
+function scheduleInfo(schedule) {
+  return `<div class="schedule-info">
+    <span>Ouverture prévue <b class="mono">${esc(plannedTime.format(schedule.at))}</b></span>
+    <span>Rechargements <b class="mono">${esc(schedule.reloads)}</b></span>
+    ${schedule.openedAt != null ? `<span>Ouvert à <b class="mono">${esc(openedTime.format(schedule.openedAt))}</b></span>` : ''}
+  </div>`
+}
+
+function scheduleCard(schedule) {
+  if (!schedule) return `<h1>Programmer un formulaire</h1>
+    <p class="lede">Colle le lien et l’heure d’ouverture. Finemchi recharge le lien jusqu’à ce que le formulaire s’ouvre, puis le remplit.</p>
+    <form id="schedule-form" class="schedule-plan" novalidate>
+      <div class="field">
+        <label for="schedule-url">Lien du formulaire</label>
+        <input id="schedule-url" name="url" type="url" value="${esc(scheduleDraft.url)}" placeholder="https://forms.gle/…" spellcheck="false" aria-describedby="schedule-error"${scheduleError ? ' aria-invalid="true"' : ''}>
+        <p id="schedule-error" class="error-text" role="alert"${scheduleError ? '' : ' hidden'}>${esc(scheduleError)}</p>
+      </div>
+      <div class="field">
+        <label for="schedule-time">Heure d’ouverture</label>
+        <input id="schedule-time" name="time" type="time" value="${esc(scheduleDraft.time)}" class="mono">
+      </div>
+      <div class="schedule-submit"><button type="submit" class="btn go">Programmer</button><p class="note">Si le formulaire ne s’ouvre pas dans l’heure, Finemchi abandonne.</p></div>
+    </form>`
+  if (schedule.status === 'open') return scheduleInfo(schedule) + currentForm(schedule)
+  const abandoned = schedule.status === 'abandoned'
+  return `${scheduleInfo(schedule)}
+    <h1 id="schedule-heading">${abandoned ? 'Formulaire abandonné' : 'En attente de l’ouverture'}</h1>
+    ${scheduleSteps(schedule)}
+    <div class="schedule-wait${abandoned ? ' stopped' : ''}">
+      ${abandoned ? '<p>Aucune ouverture en 1 h.</p>' : `<div id="schedule-countdown">
+        <div class="note">Ouverture dans</div>
+        <div class="schedule-count mono" id="schedule-count"></div>
+      </div><span id="schedule-state" class="schedule-state mono"></span>`}
+      ${schedule.error ? `<p class="error-text">${esc(schedule.error)}</p>` : ''}
+      <div class="actions">${abandoned ? button('schedule.reprogram', 'Reprogrammer', 'go') : button('schedule.reloadNow', 'Recharger maintenant') + button('schedule.cancel', 'Annuler', 'quiet danger')}</div>
+    </div>`
+}
+
+// État affiché par le personnage pixel (pixel.js).
+function mascotState() {
+  const schedule = state.schedule
+  const job = active()
+  if (schedule?.status === 'abandoned') return 'sad'
+  if (job) return { preparing: 'fill', question: 'ask', paused: 'ask', uncertain: 'ask', ready: 'ready' }[job.status] ?? 'idle'
+  if (schedule?.status === 'open') return 'fill'
+  if (schedule) return schedule.status === 'reloading' || schedule.at <= Date.now() ? 'reload' : 'wait'
+  return 'idle'
+}
+
+// Pose le personnage sur la ligne de l'étape en cours (centre de l'étape, pieds sur la ligne).
+function placeMascot() {
+  const stage = $('.mascot-stage')
+  const step = view === 'home' && $('#current-form .steps [aria-current]')
+  if (!stage) return
+  if (!step) return delete stage.dataset.on
+  stage.dataset.on = ''
+  const frame = $('.work')
+  const work = frame.getBoundingClientRect()
+  const box = step.getBoundingClientRect()
+  // left/top se comptent depuis l'intérieur de la bordure du cadre (clientLeft/clientTop).
+  stage.style.left = `${box.left - work.left - frame.clientLeft + box.width / 2}px`
+  stage.style.top = `${box.top - work.top - frame.clientTop}px`
+}
+addEventListener('resize', () => placeMascot())
+
+function updateCountdown() {
+  if (state) window.pixel?.mascot(mascotState())
+  const count = $('#schedule-count')
+  if (!count) return
+  const { at, reloads, status } = state.schedule
+  const seconds = Math.max(0, Math.ceil((at - Date.now()) / 1000))
+  const before = seconds > 0
+  const parts = [Math.floor(seconds / 60) % 60, seconds % 60]
+  if (seconds >= 3600) parts.unshift(Math.floor(seconds / 3600))
+  count.textContent = parts.map(part => String(part).padStart(2, '0')).join(':')
+  $('#schedule-countdown').hidden = !before
+  $('#schedule-heading').textContent = before ? 'En attente de l’ouverture' : 'Le formulaire n’est pas encore ouvert'
+  const badge = $('#schedule-state')
+  const reloading = !before || status === 'reloading'
+  badge.textContent = reloading ? `Rechargement n° ${reloads}` : 'En attente'
+  badge.classList.toggle('reloading', reloading)
+}
+
+function jobNotes(job) {
+  return [
+    ['error-text', ['paused', 'uncertain'].includes(job.status) ? job.error : ''],
+    ['notice-text', job.notice],
+    ['note', job.empty?.length ? `Questions laissées vides · ${job.empty.join(', ')}` : '']
+  ].filter(([, value]) => value).map(([classes, value]) => `<p class="${classes}">${esc(value)}</p>`).join('') +
+    (job.invented?.length ? `<div class="ai-check">${icon('warn')}<div><strong>${job.invented.length === 1 ? 'Réponse proposée' : 'Réponses proposées'} par l’IA à vérifier</strong>${job.invented.map(text => `<p>${esc(text)}</p>`).join('')}</div></div>` : '')
+}
+
+function jobActions(job, isActive) {
+  return [
+    isActive && button('browser.show', `${icon('open')}Afficher dans Chrome`, job.status === 'ready' ? 'go' : ''),
+    job.status === 'paused' && button('form.resume', 'Reprendre', 'go', job.id),
+    job.status === 'uncertain' && button('form.confirmManual', 'J’ai vérifié l’envoi', 'go', job.id),
+    job.status === 'uncertain' && button('form.retry', 'Préparer à nouveau', '', job.id),
+    button('form.cancel', 'Annuler', 'quiet danger', job.id)
+  ].filter(Boolean).join('')
+}
+
+function currentForm(schedule) {
+  const job = active()
+  if (!job) return schedule ? `<h1>Remplissage en cours</h1>${scheduleSteps(schedule, 'preparing')}<div class="progress" role="progressbar" aria-label="Remplissage en cours"><i></i><i></i><i></i><i></i></div>` : ''
+  const count = questions.filter(question => question.status === 'open').length
+  const heading = {
+    queued: jobStatuses.queued,
+    preparing: 'Remplissage en cours',
+    ready: job.notice || job.empty?.length ? 'Prêt dans Chrome' : 'Tout est rempli',
+    question: 'Application des réponses',
+    paused: 'Formulaire en pause',
+    uncertain: jobStatuses.uncertain
+  }[job.status] ?? 'Formulaire en cours'
+  const title = count ? `<span class="n">${count}</span> ${count === 1 ? 'question' : 'questions'} à répondre` : heading
+  return `<h1>${title}</h1>
+    <p class="job-title">${esc(job.title || questions[0]?.title || job.url)}</p>
+    ${schedule ? scheduleSteps(schedule, job.status) : steps(job.status)}
+    ${job.status === 'preparing' ? '<div class="progress" role="progressbar" aria-label="Remplissage en cours"><i></i><i></i><i></i><i></i></div>' : ''}
+    ${jobNotes(job)}
+    ${job.status === 'ready' ? `<div class="all-done"><p>${job.notice || job.empty?.length ? 'Vérifie les réponses, puis continue dans Chrome.' : 'Il ne reste qu’à cliquer sur <strong>Envoyer</strong> dans Chrome.'}</p><div class="actions job-actions">${jobActions(job, true)}</div></div>` : ''}`
+}
+
+function monitor() {
+  const running = Boolean(state.monitoring)
+  const [id] = selected()
+  const name = chats().find(chat => chat.id === id)?.name || id
+  const label = running ? 'Arrêter l’écoute' : 'Démarrer l’écoute'
+  return `<h2>Surveillance WhatsApp</h2>
+    <p class="lede">${name ? esc(name) : 'Aucun groupe sélectionné.'}</p>
+    <div class="actions">
+      <button class="btn go" data-action="${running ? 'monitor.stop' : 'monitor.start'}"${!running && !(connected() && id) ? ' disabled' : ''}>${label}</button>
+      <span class="line"><span class="dot${running ? '' : ' off'}"></span>${running ? 'En écoute' : 'À l’arrêt'}</span>
+    </div>
+    <p><button class="linkish" data-section="whatsapp">Choisir le groupe</button></p>`
+}
+
+function jobLists() {
+  const parked = state.parked ?? []
+  const queued = state.queue ?? []
+  const cancelled = state.cancelled ?? []
+  const count = parked.length + queued.length
+  const title = job => esc(job.title || job.url || 'Formulaire')
+  const status = job => `<span class="job-status">${esc(jobStatuses[job.status] ?? jobStatuses.queued)}</span>`
+  return `${count ? `<details class="more job-list" id="waiting-jobs">
+      <summary>${count} formulaire${count === 1 ? '' : 's'} en attente</summary>
+      <ul>${parked.map(job => `<li>${title(job)} · ${status(job)}${jobNotes(job)}<div class="actions">${jobActions(job, false)}</div></li>`).join('')}
+        ${queued.map(job => `<li>${title(job)} · ${status(job)}</li>`).join('')}</ul>
+    </details>` : ''}
+    ${cancelled.length ? `<details class="more job-list" id="cancelled-jobs">
+      <summary>${cancelled.length} formulaire${cancelled.length === 1 ? ' annulé' : 's annulés'} · <span class="show-details">Afficher</span><span class="hide-details">Masquer</span></summary>
+      <ul>${cancelled.map(job => `<li>${title(job)}<div class="actions">${button('form.relaunch', 'Relancer', '', job.id)}</div></li>`).join('')}</ul>
+    </details>` : ''}`.trim()
+}
+
+function homeSide() {
+  const job = active()
+  const schedule = state.schedule
+  const answers = job?.answers ?? []
+  const mode = modes[ai().mode] ?? modes.off
+  const ready = readyDocuments()
+  const scheduledJob = schedule?.status === 'open' && schedule.url === job?.url
+  const link = (url, suffix = '') => `<div class="linkbox">${icon('link')}<span class="u mono" title="${esc(url)}">${esc(url.replace(/^https?:\/\//, ''))}</span></div>
+    <div class="link-actions">${button('open-link' + suffix, `${icon('open')}Ouvrir`)}${button('copy-link' + suffix, `${icon('copy')}Copier`)}</div>`
+  const filled = `<details class="more" id="filled-answers">
+        <summary>${answers.length} champ${answers.length === 1 ? ' rempli' : 's remplis'} depuis ta fiche</summary>
+        ${answers.length ? `<div class="filled">${answers.map(({ label, value }) => `<div><span>${esc(label)}</span><span title="${esc(showValue(value))}">${esc(showValue(value))}</span></div>`).join('')}</div>` : ''}
+      </details>`
+  return `<section class="frame"><h2>${icon('cal')}Formulaire programmé</h2>
+    ${schedule ? link(schedule.url, '-scheduled') : '<div class="empty">Aucun formulaire programmé.</div>'}
+    ${scheduledJob ? filled : ''}</section>
+    ${job && !scheduledJob ? `<section class="frame"><h2>${icon('link')}Lien reçu</h2>${link(job.url)}${filled}</section>` : ''}
+    <section class="kvs frame"><h2>${icon('gear')}Réglages actifs</h2>
+      <div><div class="k">Mode</div><div class="perch"><div class="student" data-student aria-hidden="true"></div></div><div class="seg wide" role="group" aria-label="Mode">
+        ${Object.entries(modes).map(([value, [label]]) => `<button data-mode="${value}" aria-pressed="${value === ai().mode}">${label}</button>`).join('')}
+      </div><p class="mode-help">${mode[1]}</p>
+      ${ai().mode !== 'off' && ai().keyPresent === false ? '<p class="note notice-text">Sans clé API, Finemchi utilise le mode Manuel.</p>' : ''}</div>
+      <div class="docs"><div class="k">${icon('file')}Documents</div><div class="line" id="documents-status">
+        <span class="dot${ready < 5 ? ' warn' : ''}" aria-hidden="true"></span><span><span class="mono">${ready}/5</span> PDF prêts</span>
+        <span class="cells" aria-hidden="true">${Array.from({ length: 5 }, (_, index) => `<i${index < ready ? ' class="on"' : ''}></i>`).join('')}</span>
+        <button class="linkish ${ready < 5 ? 'warn' : 'ok'}" data-section="documents">${ready < 5 ? 'à compléter' : 'ok'}</button>
+      </div></div>
+      ${state.whatsappEnabled ? `<div><div class="k">WhatsApp</div><div class="line"><span class="dot${connected() ? '' : ' off'}"></span>${whatsapp()}</div></div>` : ''}
+      <button class="linkish" data-view="settings">Tous les réglages</button>
+    </section>`
+}
+
+const aiIcon = `<span class="ai" role="img" aria-label="Proposé par l’IA" title="Proposé par l’IA">${icon('ai')}</span>`
+const suggestionFor = question => question.suggestedAnswer
+const suggestedValues = question => {
+  const value = question.answer ?? suggestionFor(question) ?? ''
+  return Array.isArray(value) ? value : [value]
+}
+
+function questionOptions(question, name, isPdf = false) {
+  const values = suggestedValues(question)
+  const checkbox = checkboxQuestion(question)
+  const options = optionsFor(question)
+  const preferred = values.find(value => options.some(([option]) => option === value))
+  return options.map(([value, label], index) => {
+    const selected = checkbox ? values.includes(value) : value === preferred || (isPdf && preferred === undefined && index === 0)
+    return `<label class="opt"><input type="${checkbox ? 'checkbox' : 'radio'}" name="${name}" value="${esc(value)}"${selected ? ' checked' : ''}${!checkbox && question.required && !isPdf ? ' required' : ''}>
+      <span${isPdf ? ' class="pdf-name"' : ''}>${esc(isPdf && label === value ? basename(value) : label)}</span>
+      ${selected && question.answer == null && suggestionFor(question) != null ? aiIcon : ''}</label>`
+  }).join('')
+}
+
+function questionCard(question) {
+  const title = questionTitle(question)
+  const id = esc(question.id)
+  const labelId = `question-title-${id}`
+  const helpId = `question-help-${id}`
+  const description = question.description ? `<p class="help" id="${helpId}">${esc(question.description)}</p>` : ''
+  const heading = `<h2 class="q" id="${labelId}">${esc(title)}</h2>${description}`
+  const error = '<p class="error-text question-error" role="alert" hidden></p>'
+  if (question.type === 'file') return `<div class="qcard file-q" data-question="${id}">${icon('file')}<div>${heading}${error}</div>
+    <div class="qfoot">${button('choose-question-pdf', 'Choisir un PDF', 'go', question.id)}</div></div>`
+  const optionGroup = checkboxQuestion(question) || question.type === 'choice' || question.options?.length
+  const type = ['date', 'time'].includes(question.type) ? question.type : 'text'
+  const hasSuggestion = suggestionFor(question) != null
+  const labelled = `aria-labelledby="${labelId}"${description ? ` aria-describedby="${helpId}"` : ''}`
+  const control = optionGroup
+    ? `<div class="opts" role="${checkboxQuestion(question) ? 'group' : 'radiogroup'}" ${labelled}>${questionOptions(question, 'answer')}</div>`
+    : `<input class="question-input" type="${type}" name="answer" ${labelled} value="${esc(showValue(suggestedValues(question)))}" placeholder="Ta réponse" autocomplete="off"${question.required ? ' required' : ''}>${hasSuggestion && question.answer == null ? aiIcon : ''}`
+  return `<form class="qcard" data-question="${id}">
+    ${heading}
+    ${question.suggestedQuestion ? `<p class="help">${esc(question.suggestedQuestion)}</p>` : ''}
+    <div class="answer">${control}</div>
+    ${error}
+    ${hasSuggestion && question.suggestionInvented ? '<p class="help">Proposition de l’IA à vérifier.</p>' : ''}
+    ${hasSuggestion && question.suggestionSources?.length ? `<p class="help">Champs utilisés · ${esc(question.suggestionSources.join(', '))}</p>` : ''}
+    <div class="qfoot">
+      ${!checkboxQuestion(question) || question.rememberSuggestion ? `<div class="question-flags">
+        ${!checkboxQuestion(question) ? '<label><input type="checkbox" name="saveAnswer"> Retenir cette réponse pour les prochains formulaires</label>' : ''}
+        ${question.rememberSuggestion ? '<label><input type="checkbox" name="remember"> Mémoriser cette correspondance si tu gardes la réponse proposée</label>' : ''}
+      </div>` : ''}
+      <button class="btn go" type="submit">OK</button>
+    </div>
+  </form>`
+}
+
+function answeredRows() {
+  return questions.filter(question => question.status === 'done').map(question => {
+    const { answer } = question
+    const title = questionTitle(question)
+    const value = question.type === 'file' && answer ? basename(answer) : showValue(answer)
+    const edit = active()?.status === 'question' ? button('question.edit', 'Modifier', 'quiet', question.id) : ''
+    return `<div class="done-row"><span class="ok">${icon('ok')}</span><span title="${esc(title)}">${esc(title)}</span><b title="${esc(value || 'Laissé vide')}">${esc(value || 'Laissé vide')}</b>${edit}</div>`
+  }).join('')
+}
+
+function renderQuestions() {
+  const list = $('#questions')
+  const pending = questions.filter(question => question.status !== 'done')
+  const cards = new Map([...list.children].map(card => [card.dataset.question, card]))
+  for (const [id, card] of cards) if (!pending.some(question => question.id === id)) card.remove()
+  let next = list.firstElementChild
+  for (const question of pending) {
+    let card = cards.get(question.id)
+    if (!card) {
+      const template = document.createElement('template')
+      template.innerHTML = questionCard(question)
+      card = template.content.firstElementChild
+    }
+    if (card !== next) list.insertBefore(card, next)
+    next = card.nextElementSibling
+    const error = card.querySelector('.question-error')
+    error.textContent = question.error || ''
+    error.hidden = !question.error
+    card.querySelector('button').disabled = question.status === 'applying'
+  }
+  update('#answered', answeredRows())
+}
+
+function openPdfDialog(question) {
+  if (!question || question.status !== 'open' || $('#pdf-dialog').open) return
+  pdfQuestionId = question.id
+  update('#pdf-question', `<small>Question du formulaire</small>${esc(questionTitle(question))}
+    ${question.description ? `<small>${esc(question.description)}</small>` : ''}`)
+  $('#pdf-opts').innerHTML = questionOptions(question, 'pdf', true) || '<p class="empty">Aucun PDF disponible dans tes documents.</p>'
+  $('#pdf-dialog').showModal()
+  renderPdfDialog()
+}
+
+function renderPdfDialog() {
+  if (!$('#pdf-dialog').open) return
+  const question = questions.find(question => question.id === pdfQuestionId)
+  if (!question || question.status === 'done' || view !== 'home') return $('#pdf-dialog').close()
+  $('#pdf-error').textContent = question.error || ''
+  $('#pdf-error').hidden = !question.error
+  $('#pdf-ok').disabled = question.status === 'applying' || !question.options?.length
+  $('[data-action=skip-pdf]').disabled = question.status === 'applying'
+}
+
+async function answerQuestion(id, answer, saveAnswer = false, remember = false) {
+  const question = questions.find(question => question.id === id)
+  if (question?.status !== 'open') return
+  try {
+    await sendAction({ type: 'question.answer', id, answer, saveAnswer, remember })
+  } catch (error) {
+    if (question.type === 'file' && $('#pdf-dialog').open && pdfQuestionId === id) {
+      $('#pdf-error').textContent = error.message
+      $('#pdf-error').hidden = false
+    } else {
+      notice(error.message || 'Une erreur est survenue.', 'error')
+    }
+  }
+}
+
+function optionsMarkup(options, current, placeholder = 'Choisir…') {
+  const choices = current && !options.some(([value]) => value === current)
+    ? [[current, `Valeur enregistrée · ${current}`], ...options]
+    : options
+  return `<option value="">${placeholder}</option>${choices.map(([value, label]) =>
+    `<option value="${esc(value)}"${value === current ? ' selected' : ''}>${esc(label)}</option>`).join('')}`
+}
+
+function profileValues() {
+  return fields.map(([, labels], index) => {
+    if (profileDraft.has(index)) return profileDraft.get(index)
+    const saved = savedField(profileFields(), labels)?.value ?? ''
+    if (index === programStep && !exchangeOptions().programs.includes(saved)) return ''
+    if (index === englishStep && !exchangeOptions().englishLevels.includes(saved)) return ''
+    if (index !== committeeStep) return saved
+    const committee = exchangeOptions().committees.find(item =>
+      [item.city, item.association, ...(item.aliases ?? [])].some(name => name.toLocaleLowerCase('fr') === saved.toLocaleLowerCase('fr')))
+    return committee?.city ?? saved
+  })
+}
+
+function profileView() {
+  const { committees, programs, englishLevels } = exchangeOptions()
+  const choices = {
+    3: statusChoices.map(value => [value, value]),
+    4: yearChoices,
+    [committeeStep]: committees.map(item => [item.city, `${item.city} — ${item.association}`]),
+    [programStep]: programs.map(value => [value, value]),
+    [englishStep]: englishLevels.map(value => [value, value])
+  }
+  const values = profileValues()
+  const rows = fields.map(([label], index) => {
+    const id = `profile-${index}`
+    const attrs = `id="${id}" data-profile-field="${index}"`
+    const value = values[index]
+    return `<label for="${id}">${esc(label)}</label>
+      ${choices[index] ? `<select ${attrs}>${optionsMarkup(choices[index], value)}</select>`
+        : `<input ${attrs} type="text" value="${esc(value)}" autocomplete="off"${index === facultyStep ? ' aria-describedby="faculty-options"' : ''}>`}
+      ${index === facultyStep ? '<div id="faculty-options" class="faculty-options" aria-live="polite"></div>' : ''}`
+  })
+  return `<h1>Ma fiche</h1><p>Tes réponses de base, reprises dans chaque formulaire.</p>
+    <form id="profile-form">
+      <div class="kv">${rows.slice(0, englishStep).join('')}</div>
+      <h3>Facultatif</h3><div class="kv">${rows.slice(englishStep).join('')}</div>
+      <div class="actions"><button class="btn go" type="submit">Enregistrer ma fiche</button></div>
+    </form>`
+}
+
+function renderFacultyOptions() {
+  const input = $(`#profile-${facultyStep}`)
+  const value = input.value.trim()
+  if (facultyConfirmed && value) {
+    update('#faculty-options', `<p class="note">Faculté confirmée · <strong>${esc(value)}</strong></p>${button('faculty-change', 'Choisir une autre faculté', 'quiet')}`)
+    return
+  }
+  if (!value) {
+    update('#faculty-options', '<p class="note">Saisis le nom ou le sigle de ta faculté.</p>')
+    return
+  }
+  const query = searchKey(value)
+  const matches = exchangeOptions().faculties.filter(name => searchKey(name).includes(query))
+  const exact = matches.some(name => searchKey(name) === query)
+  update('#faculty-options', `<div class="faculty-suggestions">${matches.map(name => `<button type="button" class="btn" data-faculty-value="${esc(name)}">${esc(name)}</button>`).join('')}</div>
+    ${value && !exact ? button('faculty-confirm-custom', `Garder « ${esc(value)} » comme faculté`) : ''}`)
+}
+
+function confirmFaculty(value) {
+  profileDraft.set(facultyStep, value)
+  $(`#profile-${facultyStep}`).value = value
+  facultyConfirmed = Boolean(value)
+  renderFacultyOptions()
+}
+
+async function saveProfile() {
+  const draft = profileValues()
+  const faculty = $(`#profile-${facultyStep}`)
+  if (draft[facultyStep].trim() && !facultyConfirmed) {
+    notice('Choisis une suggestion ou confirme explicitement ta faculté.', 'error')
+    faculty.focus()
+    return
+  }
+  const saved = profileFields().map(field => ({ ...field }))
+  fields.forEach(([, labels], index) => {
+    const value = draft[index].trim()
+    const field = savedField(saved, labels)
+    if (field) {
+      if (field.value !== value) delete field.ranked
+      field.value = value
+      field.labels = [...new Set([...field.labels, ...labels])]
+    } else saved.push({ labels, value })
+  })
+  const profile = { ...state.profile, fields: saved }
+  if (await dispatch({ type: 'profile.save', profile }, 'Fiche enregistrée.')) {
+    for (const [index, value] of profileDraft) {
+      if (value === draft[index]) profileDraft.delete(index)
+    }
+  }
+}
+
+function destinationsView() {
+  const values = destinationsDraft ?? state.destinations ?? []
+  return `<h1>Destinations</h1><p>Trois choix, du 1er au 3e. Une ligne vide = Aucun.</p>
+    <form id="destinations-form">
+      <div class="kv">${['1er', '2e', '3e'].map((rank, index) => `<label for="dest-${index}">${rank} choix</label>
+        <input id="dest-${index}" name="destination" value="${esc(values[index])}" placeholder="Aucun" aria-describedby="dest-error">`).join('')}</div>
+      <p id="dest-error" class="error-text" aria-live="polite"></p>
+      <div class="actions"><button class="btn go" type="submit">Enregistrer le classement</button></div>
+    </form>`
+}
+
+function validateDestinations(form) {
+  const inputs = [...form.elements.namedItem('destination')]
+  const keys = inputs.map(input => input.value.trim() ? searchKey(input.value) : null)
+  const duplicates = keys.filter((key, index) => key !== null && keys.indexOf(key) !== index)
+  inputs.forEach((input, index) => input.setAttribute('aria-invalid', String(duplicates.includes(keys[index]))))
+  $('#dest-error').textContent = duplicates.length ? 'Un pays apparaît deux fois.' : ''
+  form.querySelector('[type=submit]').disabled = Boolean(duplicates.length)
+  return !duplicates.length
+}
+
+function documentsView() {
+  return `<h1>Documents</h1><p>Glisse un PDF sur sa case ou clique pour le choisir. Chaque fichier peut faire jusqu’à 20 Mo.</p>
+    <div class="documents">${documentSlots().map(({ id, label }) => {
+      const document = state.documents?.[id]
+      if (document) return `<div class="document-row">
+        <span class="document-label">${esc(label)}</span>
+        <span class="document-file"><span class="ok">${icon('ok')}</span><span class="mono" title="${esc(document.name)}">${esc(document.name)}</span></span>
+        <span class="document-actions">
+          <button class="btn quiet" type="button" data-document-pick="${esc(id)}" aria-label="Remplacer ${esc(label)}">Remplacer</button>
+          <button class="btn quiet danger" type="button" data-document-remove="${esc(id)}" aria-label="Retirer ${esc(label)}">Retirer</button>
+        </span>
+      </div>`
+      return `<button class="document-row document-empty" type="button" data-document-pick="${esc(id)}" data-document-drop="${esc(id)}" aria-label="Ajouter ${esc(label)}">
+        <span class="document-label">${esc(label)}</span><span class="document-file">${icon('file')}<span>Glisse le PDF ici ou clique</span></span>
+      </button>`
+    }).join('')}</div>`
+}
+
+function aiView() {
+  return `<h1>Assistant IA</h1>
+    <p>En mode Assisté ou IA, les questions restantes et les données utiles de ta fiche sont envoyées au fournisseur. Tu changes de mode depuis l’Accueil.</p>
+    <form id="ai-form">
+      <div class="kv">
+        <label for="ai-provider">Fournisseur</label>
+        <select id="ai-provider"><option value="deepseek">DeepSeek · Flash</option><option value="cerebras">Cerebras · GPT-OSS 120B</option></select>
+        <label for="ai-key">Clé API</label><input id="ai-key" type="password" autocomplete="off" placeholder="Laisse vide pour garder la clé enregistrée">
+      </div>
+      <div id="ai-feedback"></div>
+      <p class="note">Les variables DEEPSEEK_API_KEY et CEREBRAS_API_KEY sont prioritaires. Tes réglages s’appliquent au prochain formulaire.</p>
+      <div class="actions"><button class="btn go" type="submit">Enregistrer</button>${button('ai.clearKey', 'Effacer la clé du fournisseur choisi', 'quiet danger')}</div>
+    </form>`
+}
+
+function whatsappView() {
+  return `<h1>WhatsApp</h1>
+    <label class="wa-switch"><input id="wa-enabled" type="checkbox" role="switch" aria-controls="wa-settings">Surveiller un groupe WhatsApp</label>
+    <div id="wa-settings" hidden>
+    <div class="wa-block">
+      <h3>Connecter WhatsApp</h3>
+      <p class="line" id="whatsapp-status"></p>
+      <form id="pair-form">
+        <div class="field"><label for="phone">Numéro de téléphone</label><input id="phone" type="tel" placeholder="+212 6…" autocomplete="tel" required></div>
+        <div class="actions"><button class="btn go" type="submit">Obtenir un code</button>${button('whatsapp.start', 'Utiliser une session existante')}</div>
+      </form>
+      <div id="pair-code"></div>
+    </div>
+    <div class="wa-block">
+      <h3>Groupe à écouter</h3>
+      <div id="whatsapp-chats"></div>
+      <div class="actions">${button('whatsapp.refreshChats', 'Actualiser')}</div>
+    </div>
+    </div>
+    <div class="wa-block">
+      <h3>Chrome pour les formulaires</h3>
+      <p id="browser-status" class="note"></p>
+      <p class="note">Finemchi ouvre son propre Chrome. Connecte-toi une fois à Google ici.</p>
+      <div class="actions">${button('browser.openGoogle', 'Ouvrir Google')}</div>
+      <details class="more">
+        <summary>Avancé : utiliser un autre Chrome</summary>
+        <form id="browser-form">
+          <div class="field"><label for="browser-url">Adresse de cette instance Chrome</label>
+            <input id="browser-url" value="http://127.0.0.1:9222" type="url" spellcheck="false" required>
+          </div>
+          <div class="actions"><button class="btn" type="submit">Utiliser ce Chrome</button>
+            ${button('browser.useDedicated', 'Utiliser Chrome dédié')}</div>
+        </form>
+      </details>
+    </div>`
+}
+
+function renderWhatsapp() {
+  const code = state.whatsapp?.pairingCode
+  const browser = state.browser ?? {}
+  $('#browser-status').textContent = `${browserModes[browser.mode] ?? browserModes.dedicated} · ${browserStatuses[browser.status] ?? browserStatuses.idle}`
+  $('#wa-enabled').checked = Boolean(state.whatsappEnabled)
+  $('#wa-settings').hidden = !state.whatsappEnabled
+  if (!state.whatsappEnabled) return
+  $('#pair-form').hidden = connected()
+  update('#whatsapp-status', `<span class="dot${connected() ? '' : ' off'}"></span>${whatsapp()}`)
+  update('#pair-code', code ? `<div class="actions"><strong class="mono code">${esc(code)}</strong>${button('copy-code', `${icon('copy')}Copier`)}</div>
+    <p class="note">Sur ton téléphone, ouvre WhatsApp, puis Appareils connectés → Connecter un appareil → Connecter plutôt avec un numéro de téléphone. Saisis le code et laisse la fenêtre Chrome de WhatsApp ouverte.</p>` : '')
+  update('#whatsapp-chats', chats().length ? `<div class="chat-list">${chats().map(({ id, name, title }) => `<label>
+    <input type="radio" name="wa-group" data-chat-id="${esc(id)}"${selected().includes(id) ? ' checked' : ''}><span>${esc(name || title || id)}<small>${esc(id)}</small></span></label>`).join('')}</div>`
+    : `<p class="empty">${connected() ? 'Aucun groupe trouvé. Patiente quelques instants, puis actualise.' : 'Connecte WhatsApp pour afficher tes groupes.'}</p>`)
+}
+
+function renderSettings() {
+  const ready = readyDocuments()
+  const counts = {
+    profile: `${fields.filter(([, labels]) => savedField(profileFields(), labels)?.value.trim()).length}/${fields.length}`,
+    destinations: `${(state.destinations ?? []).filter(value => value.trim()).length}`,
+    documents: `${ready}/5`,
+    ai: ai().keyPresent ? 'Clé active' : 'Sans clé',
+    whatsapp: connected() ? 'Connecté' : ''
+  }
+  update('#sections', Object.entries(sections).map(([id, label]) => `<button class="sec" data-section="${id}"${id === section ? ' aria-current="page"' : ''}>
+    <span>${label}</span>${counts[id] ? `<small class="mono${id === 'ai' && !ai().keyPresent ? ' off' : ''}${id === 'documents' && ready < 5 ? ' warn' : ''}">${counts[id]}</small>` : ''}
+  </button>`).join(''))
+
+  const panel = $('#settings-panel')
+  const changed = panel.dataset.section !== section
+  if (changed) panel.dataset.section = section
+  switch (section) {
+    case 'profile': {
+      const signature = JSON.stringify([profileFields(), exchangeOptions()])
+      if (changed || panel.dataset.profileSignature !== signature) {
+        panel.dataset.profileSignature = signature
+        update('#settings-panel', profileView())
+        renderFacultyOptions()
+      }
+      break
+    }
+    case 'destinations':
+      if (changed) {
+        update('#settings-panel', destinationsView())
+        validateDestinations($('#destinations-form'))
+      }
+      break
+    case 'documents':
+      update('#settings-panel', documentsView())
+      break
+    case 'ai': {
+      if (changed) {
+        update('#settings-panel', aiView())
+        $('#ai-provider').value = ai().provider
+      }
+      const status = aiStatusText(state.aiStatus)
+      update('#ai-feedback', `<p class="note">${ai().keyPresent ? 'Une clé est disponible pour le fournisseur enregistré.' : 'Aucune clé disponible pour le fournisseur enregistré.'}</p>
+        ${status ? `<p class="note">${esc(status)}</p>` : ''}`)
+      break
+    }
+    case 'whatsapp':
+      if (changed) update('#settings-panel', whatsappView())
+      renderWhatsapp()
+      break
+  }
+}
+
+function navigate(nextView, nextSection = section) {
+  if (view !== nextView || section !== nextSection) $('#main').scrollTop = 0
+  view = nextView
+  section = nextSection
+  render()
+  if (view === 'home') openPdfDialog(questions.find(question => question.type === 'file' && question.status === 'open'))
+}
+
+function render() {
+  if (!state) return
+  $('#home-view').hidden = view !== 'home'
+  $('#settings-view').hidden = view !== 'settings'
+  document.querySelectorAll('.tab').forEach(tab => {
+    if (tab.dataset.view === view) tab.setAttribute('aria-current', 'page')
+    else tab.removeAttribute('aria-current')
+  })
+  if (view === 'settings') renderSettings()
+  const job = active()
+  const schedule = state.schedule
+  const otherForm = job && schedule?.status !== 'open' ? `<div class="other-form">${currentForm()}</div>` : ''
+  const scheduleAction = $('#current-form').contains(document.activeElement) ? document.activeElement?.dataset.action : null
+  // Un formulaire en cours (et ses questions) passe avant la carte de programmation.
+  update('#current-form', otherForm + scheduleCard(schedule))
+  if (scheduleAction === 'schedule.reloadNow' || scheduleAction === 'schedule.cancel') {
+    $(`#current-form [data-action="${scheduleAction}"]`)?.focus({ preventScroll: true })
+  }
+  updateCountdown()
+  if (view === 'home' && ['waiting', 'reloading'].includes(schedule?.status)) {
+    countdownTimer ??= setInterval(updateCountdown, 1000)
+  } else {
+    clearInterval(countdownTimer)
+    countdownTimer = null
+  }
+  renderQuestions()
+  renderPdfDialog()
+  update('#form-actions', job && job.status !== 'ready' ? jobActions(job, true) : '')
+  $('#monitor').hidden = !state.whatsappEnabled
+  update('#monitor', state.whatsappEnabled ? monitor() : '')
+  update('#job-lists', jobLists())
+  update('#home-side', homeSide())
+  window.pixel?.student()
+  syncSegs()
+  placeMascot()
+  const messages = [state.notice, aiStatusText(state.aiStatus)].filter(Boolean)
+  update('#log', messages.length ? messages.map(message => `<div class="ll"><span class="msg">${esc(message)}</span></div>`).join('')
+    : '<div class="ll"><span class="msg">Aucun événement à afficher.</span></div>')
+}
+
+function receiveState(next) {
+  stateVersion++
+  if (next.notice && state?.notice !== next.notice) notice(next.notice, 'engine')
+  if (!state && !next.profile?.fields?.some(field => field.value.trim()) && !next.activeJob && !next.schedule) view = 'settings'
+  state = next
+
+  const differentJob = active()?.id !== activeJobId
+  if (differentJob) {
+    activeJobId = active()?.id
+    if ($('#filled-answers')) $('#filled-answers').open = false
+  }
+  const before = questions
+  questions = state.questions ?? []
+  const previousPdf = $('#pdf-dialog').open && pdfQuestionId
+  render()
+  if (view === 'home' && !$('#pdf-dialog').open) {
+    openPdfDialog(questions.find(question => question.type === 'file' && question.status === 'open' &&
+      (previousPdf || !before.some(previous => previous.id === question.id && previous.status !== 'done'))))
+  }
+}
+
+document.addEventListener('input', ({ target }) => {
+  if (target.form?.id === 'schedule-form') scheduleDraft[target.name] = target.value
+  const { profileField } = target.dataset
+  if (profileField !== undefined) {
+    const index = Number(profileField)
+    profileDraft.set(index, target.value)
+    if (index === facultyStep) {
+      facultyConfirmed = false
+      renderFacultyOptions()
+    }
+  }
+  if (target.name === 'destination') {
+    destinationsDraft = new FormData(target.form).getAll('destination')
+    validateDestinations(target.form)
+  }
+})
+
+document.addEventListener('dragover', event => {
+  if (!event.dataTransfer.types.includes('Files')) return
+  event.preventDefault()
+  const target = event.target.closest('[data-document-drop]')
+  event.dataTransfer.dropEffect = target ? 'copy' : 'none'
+  target?.classList.add('over')
+})
+
+document.addEventListener('dragleave', event => {
+  const target = event.target.closest('[data-document-drop]')
+  if (target && !target.contains(event.relatedTarget)) target.classList.remove('over')
+})
+
+document.addEventListener('drop', event => {
+  if (!event.dataTransfer.types.includes('Files')) return
+  event.preventDefault()
+  const target = event.target.closest('[data-document-drop]')
+  if (!target) return
+  target.classList.remove('over')
+  const file = event.dataTransfer.files[0]
+  void run(async () => {
+    const path = file ? bridge.pathForFile(file) : ''
+    await dispatch({ type: 'documents.set', slot: target.dataset.documentDrop, path })
+  })
+})
+
+document.addEventListener('change', async ({ target }) => {
+  if (target.id === 'wa-enabled') {
+    target.disabled = true
+    await dispatch({ type: 'whatsapp.setEnabled', enabled: target.checked })
+    target.checked = state.whatsappEnabled
+    target.disabled = false
+    return
+  }
+  const chatId = target.dataset.chatId
+  if (!chatId) return
+  target.disabled = true
+  await dispatch({ type: 'chat.select', chatId })
+  document.querySelectorAll('[data-chat-id]').forEach(input => { input.checked = selected().includes(input.dataset.chatId) })
+  target.disabled = false
+})
+
+document.addEventListener('submit', async event => {
+  event.preventDefault()
+  const form = event.target
+  if (form.dataset.question !== undefined) {
+    const question = questions.find(question => question.id === form.dataset.question)
+    if (!question) return
+    const data = new FormData(form)
+    const values = data.getAll('answer')
+    const answer = checkboxQuestion(question) ? values : values[0] ?? ''
+    await answerQuestion(question.id, answer, data.has('saveAnswer'), data.has('remember'))
+    return
+  }
+  switch (form.id) {
+    case 'schedule-form': {
+      const data = new FormData(form)
+      scheduleDraft = { url: data.get('url'), time: data.get('time') }
+      const submit = form.querySelector('button[type=submit]')
+      submit.disabled = true
+      try {
+        await sendAction({ type: 'schedule.set', url: scheduleDraft.url.trim(), at: scheduleTimestamp(scheduleDraft.time) })
+        scheduleError = ''
+        scheduleDraft = { url: '', time: '' }
+      } catch (error) {
+        scheduleError = error.message.replace(/^Error invoking remote method 'dispatch': Error: /, '')
+        render()
+        $('#schedule-url')?.focus()
+      } finally {
+        submit.disabled = false
+      }
+      break
+    }
+    case 'pdf-form': {
+      const path = new FormData(form).get('pdf')
+      if (path) await answerQuestion(pdfQuestionId, path)
+      break
+    }
+    case 'profile-form':
+      await saveProfile()
+      break
+    case 'destinations-form': {
+      if (!validateDestinations(form)) break
+      const destinations = new FormData(form).getAll('destination').map(value => value.trim())
+      await dispatch({ type: 'destinations.save', destinations }, 'Classement enregistré.')
+      break
+    }
+    case 'pair-form':
+      await dispatch({ type: 'whatsapp.pair', phone: $('#phone').value.trim() })
+      break
+    case 'browser-form':
+      await dispatch({ type: 'browser.connectExisting', url: $('#browser-url').value.trim() })
+      break
+    case 'ai-form': {
+      const key = $('#ai-key').value
+      $('#ai-key').value = ''
+      await dispatch({ type: 'ai.save', mode: ai().mode, provider: $('#ai-provider').value, key }, 'Paramètres IA enregistrés.')
+      break
+    }
+  }
+})
+
+document.addEventListener('click', async event => {
+  const target = event.target.closest('button')
+  if (!target) return
+  const { action, mode, themeSet, bgSet, jobId, facultyValue, documentPick, documentRemove } = target.dataset
+  if (themeSet) {
+    switchTheme(themeSet)
+    try { localStorage.setItem('theme', themeSet) } catch {}
+    return
+  }
+  if (bgSet) {
+    setBackground(bgSet)
+    try { localStorage.setItem('background', bgSet) } catch {}
+    return
+  }
+  if (action === 'journal') return setJournal(!journalOpen)
+  if (!state) return
+  if (target.dataset.view) return navigate(target.dataset.view)
+  if (target.dataset.section) return navigate('settings', target.dataset.section)
+  if (mode && mode !== ai().mode) return dispatch({ type: 'ai.save', mode, provider: ai().provider, key: '' })
+  if (facultyValue) return confirmFaculty(facultyValue)
+  if (documentPick) return run(async () => {
+    const path = await bridge.choosePdf()
+    if (path) await dispatch({ type: 'documents.set', slot: documentPick, path })
+  })
+  if (documentRemove) return dispatch({ type: 'documents.remove', slot: documentRemove })
+  switch (action) {
+    case 'faculty-change':
+      facultyConfirmed = false
+      $(`#profile-${facultyStep}`).focus()
+      renderFacultyOptions()
+      break
+    case 'faculty-confirm-custom':
+      confirmFaculty($(`#profile-${facultyStep}`).value.trim())
+      break
+    case 'choose-question-pdf':
+      openPdfDialog(questions.find(question => question.id === jobId))
+      break
+    case 'skip-pdf':
+      await answerQuestion(pdfQuestionId, null)
+      break
+    case 'close-pdf':
+      $('#pdf-dialog').close()
+      break
+    case 'copy-code':
+      await run(() => bridge.copyText(state.whatsapp.pairingCode), 'Code copié.')
+      break
+    case 'open-link':
+      await run(() => bridge.openUrl(active().url))
+      break
+    case 'copy-link':
+      await run(() => bridge.copyText(active().url), 'Lien copié.')
+      break
+    case 'open-link-scheduled':
+      if (state.schedule.status === 'open' && active()?.url === state.schedule.url) await dispatch({ type: 'browser.show' })
+      else await run(() => bridge.openUrl(state.schedule.url))
+      break
+    case 'copy-link-scheduled':
+      await run(() => bridge.copyText(state.schedule.url), 'Lien copié.')
+      break
+    case 'schedule.reprogram':
+      scheduleDraft = { url: state.schedule.url, time: '' }
+      scheduleError = ''
+      if (await dispatch({ type: 'schedule.cancel' })) $('#schedule-time')?.focus()
+      break
+    case 'ai.clearKey':
+      await dispatch({ type: action, provider: $('#ai-provider').value }, 'Clé enregistrée effacée. Une variable d’environnement reste prioritaire.')
+      break
+    default:
+      if (!action) return
+      target.disabled = true
+      await dispatch(jobId === undefined ? { type: action } : { type: action, id: jobId })
+      target.disabled = false
+  }
+})
+
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && journalOpen && !$('#pdf-dialog').open) setJournal(false)
+})
+
+try { setTheme(localStorage.getItem('theme')) } catch {}
+// Petit portrait fixe à côté du logo (1re image de l'état « à programmer »).
+const avatar = $('.avatar')
+if (avatar && window.pixel) avatar.innerHTML = window.pixel.sheet('idle')[0]
+try { setBackground(localStorage.getItem('background')) } catch { setBackground() }
+bridge.onState(receiveState)
+void run(async () => {
+  const next = await bridge.getState()
+  if (!state) receiveState(next)
+})
