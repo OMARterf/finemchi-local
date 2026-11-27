@@ -29,8 +29,16 @@ function validate(decisions, fields, documents, questions) {
   const counts = new Map()
   for (const item of decisions) counts.set(item?.id, (counts.get(item?.id) ?? 0) + 1)
   const result = new Map()
-  for (const item of decisions) {
+  for (let item of decisions) {
     const q = questionMap.get(item?.id)
+    // DeepSeek oublie souvent sources ou choisit « field » pour une date : on garde l'idée, l'utilisateur valide de toute façon.
+    if (q && Array.isArray(item.sources) && !item.sources.length) {
+      if (item.action === 'field' && fieldIds.has(item.fieldId)) item = { ...item, sources:[item.fieldId] }
+      if (item.action === 'choice') item = { ...item, action:'propose' }
+    }
+    if (q && item.action === 'field' && ['date', 'time'].includes(q.kind) && fieldIds.has(item.fieldId)) {
+      item = { ...item, action:'propose', fieldId:null, sources:[], text:fields.find(field => field.id === item.fieldId).value ?? null }
+    }
     if (!q || counts.get(item.id) !== 1 || Object.keys(item).sort().join(',') !== 'action,categoryId,fieldId,id,optionIds,question,sources,text') continue
     if (!Array.isArray(item.optionIds) || !Array.isArray(item.sources) || item.sources.some(id => !fieldIds.has(id)) || new Set(item.sources).size !== item.sources.length || new Set(item.optionIds).size !== item.optionIds.length) continue
     const empty = (value) => value === null

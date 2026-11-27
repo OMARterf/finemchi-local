@@ -132,3 +132,12 @@ test('délai par défaut de 20 s, destinations et réponses déjà données tran
   assert.equal(sent.questions[0].error, 'Format attendu : 06XXXXXXXX')
   assert.equal(sent.questions[0].current, '+212612345678')
 })
+
+test('garde une réponse DeepSeek sans sources : field complété, choice et date deviennent des propositions', async () => {
+  const questions = [{ id:'t', label:'Identifiant (CIN)', kind:'text', options:[] }, { id:'c', label:'Premier choix', kind:'choice', options:[{ id:'a', label:'Espagne' }] }, { id:'d', label:'Date de naissance', kind:'date', options:[] }]
+  const result = await suggestFormAnswers({ ...input, questions }, { fetchImpl:async () => reply([
+    decision({ id:'t', sources:[] }), decision({ id:'c', action:'choice', fieldId:null, optionIds:['a'], sources:[] }), decision({ id:'d' })]) })
+  assert.deepEqual(result.get('t').sources, ['f'])
+  assert.equal(result.get('c').action, 'propose')
+  assert.deepEqual([result.get('d').action, result.get('d').text], ['propose', 'Alice'])
+})
