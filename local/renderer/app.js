@@ -459,6 +459,64 @@ function renderQuestions() {
   update('#answered', answeredRows())
 }
 
+// Bilan avant lancement : les infos obligatoires du compte encore vides, posées comme des questions.
+function checkupItems() {
+  if (active()) return []
+  const items = fields.slice(0, englishStep).flatMap(([label, labels], index) =>
+    savedField(profileFields(), labels)?.value?.trim() ? [] : [{ id: String(index), label, index }])
+  if (!(state.destinations ?? []).some(value => value.trim())) items.push({ id: 'destinations', label: 'Destinations' })
+  return items
+}
+
+function checkupCard({ id, label, index }) {
+  const labelId = `checkup-title-${id}`
+  const heading = `<p class="q" id="${labelId}">${esc(label)}</p><p class="help">Info du compte à compléter avant le lancement.</p>`
+  // La faculté demande une confirmation et les destinations un classement : on renvoie vers leur réglage.
+  if (index === undefined || index === facultyStep) return `<div class="qcard checkup" data-checkup="${id}">${heading}
+    <div class="qfoot"><button type="button" class="btn go" data-section="${index === undefined ? 'destinations' : 'profile'}">Compléter</button></div></div>`
+  const { committees, programs } = exchangeOptions()
+  const choices = {
+    3: statusChoices.map(value => [value, value]),
+    4: yearChoices,
+    [committeeStep]: committees.map(item => [item.city, `${item.city} — ${item.association}`]),
+    [programStep]: programs.map(value => [value, value])
+  }[index]
+  const attrs = `name="answer" aria-labelledby="${labelId}"`
+  const control = choices ? `<select ${attrs}>${optionsMarkup(choices, '')}</select>`
+    : `<input class="question-input" ${attrs} type="text" placeholder="Ta réponse" autocomplete="off">`
+  return `<form class="qcard checkup" data-checkup="${id}">${heading}<div class="answer">${control}</div>
+    <div class="qfoot"><button class="btn go" type="submit">OK</button></div></form>`
+}
+
+function renderCheckup() {
+  const list = $('#checkup')
+  const items = checkupItems()
+  const cards = new Map([...list.children].map(card => [card.dataset.checkup, card]))
+  // Les cartes déjà affichées restent en place pour ne pas effacer une saisie en cours.
+  for (const [id, card] of cards) if (!items.some(item => item.id === id)) card.remove()
+  for (const item of items) {
+    if (cards.has(item.id)) continue
+    const template = document.createElement('template')
+    template.innerHTML = checkupCard(item)
+    list.append(template.content.firstElementChild)
+  }
+}
+
+async function saveCheckup(form) {
+  const index = Number(form.dataset.checkup)
+  const value = String(new FormData(form).get('answer') ?? '').trim()
+  if (!value) return notice('Réponds avant de valider.', 'error')
+  const [label, labels] = fields[index]
+  const saved = profileFields().map(field => ({ ...field }))
+  const field = savedField(saved, labels)
+  if (field) {
+    delete field.ranked
+    field.value = value
+    field.labels = [...new Set([...field.labels, ...labels])]
+  } else saved.push({ labels, value })
+  await dispatch({ type: 'profile.save', profile: { ...state.profile, fields: saved } }, `${label} enregistré.`)
+}
+
 function openPdfDialog(question) {
   if (!question || question.status !== 'open' || $('#pdf-dialog').open) return
   pdfQuestionId = question.id
@@ -792,6 +850,7 @@ function render() {
     countdownTimer = null
   }
   renderQuestions()
+  renderCheckup()
   renderPdfDialog()
   update('#form-actions', job && job.status !== 'ready' ? jobActions(job, true) : '')
   $('#monitor').hidden = !state.whatsappEnabled
@@ -886,6 +945,7 @@ document.addEventListener('change', async ({ target }) => {
 document.addEventListener('submit', async event => {
   event.preventDefault()
   const form = event.target
+  if (form.dataset.checkup !== undefined) return saveCheckup(form)
   if (form.dataset.question !== undefined) {
     const question = questions.find(question => question.id === form.dataset.question)
     if (!question) return

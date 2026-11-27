@@ -653,3 +653,9 @@ h1{ font:700 clamp(30px,3.4vw,44px)/1.15 var(--pixel); letter-spacing:0; }
 .student{ position:absolute; right:12%; bottom:-10px; width:112px; height:94px; pointer-events:none; z-index:2; }
 .student svg{ display:block; width:100%; height:100%; image-rendering:pixelated; }
 @media (max-width: 660px){ .student{ display:none; } }
+
+/* Bilan de fiche avant lancement : même bulle que les questions, bordée d'or. */
+:root,[data-theme="dark"]{ --gold:#d6a93f; }
+[data-theme="gray"]{ --gold:#e3bd5a; }
+[data-theme="light"]{ --gold:#a8790f; }
+.qcard.checkup{ border-color:var(--gold); box-shadow:inset 4px 0 0 var(--gold); }

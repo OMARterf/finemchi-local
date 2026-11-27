@@ -320,3 +320,44 @@ test('documents : affiche les cinq cases et actualise les compteurs après ajout
   assert.deepEqual(await page.evaluate(() => window.actions.at(-1)), { type: 'documents.remove', slot: 'charte' })
   assert.deepEqual(errors, [])
 })
+
+test('accueil : bulles dorées pour les infos du compte manquantes, avant le lancement seulement', async t => {
+  const browser = await puppeteer.launch({ channel: 'chrome', headless: true, args: ['--disable-background-networking'] })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  const errors = []
+  page.on('pageerror', error => errors.push(error.message))
+  await page.evaluateOnNewDocument(() => {
+    let onState
+    const filled = ['Nom', 'Téléphone', 'Vous êtes', 'Année d’études', 'Comité local', 'Faculté', 'Type de programme', 'Email', 'Matricule']
+    const state = { profile: { fields: filled.map(label => ({ labels: [label], value: 'x' })).concat({ labels: ['Prénom'], value: ' ' }) }, destinations: [], schedule: null }
+    window.actions = []
+    window.publish = changes => onState(structuredClone(Object.assign(state, changes)))
+    window.finemchi = {
+      getState: async () => structuredClone(state),
+      onState: callback => { onState = callback },
+      dispatch: async action => {
+        window.actions.push(action)
+        if (action.type === 'profile.save') state.profile = action.profile
+        return structuredClone(state)
+      }
+    }
+  })
+  await page.goto(pageUrl)
+  await page.waitForSelector('#checkup .qcard.checkup')
+  const cards = () => page.$$eval('#checkup [data-checkup]', cards => cards.map(card => card.dataset.checkup))
+  assert.deepEqual(await cards(), ['1', 'destinations'])
+  assert.equal(await page.$eval('[data-checkup="destinations"] [data-section]', button => button.dataset.section), 'destinations')
+
+  await page.type('[data-checkup="1"] input', '  Salma ')
+  await page.click('[data-checkup="1"] button[type=submit]')
+  await page.waitForFunction(() => !document.querySelector('[data-checkup="1"]'))
+  const saved = await page.evaluate(() => window.actions.at(-1))
+  assert.equal(saved.type, 'profile.save')
+  assert.equal(saved.profile.fields.find(field => field.labels.includes('Prénom')).value, 'Salma')
+  assert.equal(saved.profile.fields.length, 10)
+
+  await page.evaluate(() => window.publish({ activeJob: { id: 'j1', status: 'preparing', url: 'https://forms.gle/x' } }))
+  assert.deepEqual(await cards(), [])
+  assert.deepEqual(errors, [])
+})

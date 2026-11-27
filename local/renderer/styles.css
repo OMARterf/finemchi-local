@@ -391,3 +391,9 @@ dialog .actions{justify-content:flex-end}
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* Bilan de fiche avant lancement : même bulle que les questions, bordée d'or. */
+:root,[data-theme="dark"]{ --gold:#d6a93f; }
+[data-theme="gray"]{ --gold:#e3bd5a; }
+[data-theme="light"]{ --gold:#a8790f; }
+.qcard.checkup{ border-color:var(--gold); box-shadow:inset 4px 0 0 var(--gold); }
