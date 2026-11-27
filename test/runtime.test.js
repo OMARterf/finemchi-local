@@ -860,3 +860,32 @@ test('branchement sur un Chrome absent : message clair au lieu de l’erreur bru
   )
   await runtime.stop()
 })
+
+test('Clean All efface la fiche, les PDF, les clés, l’anti-doublon et la session Chrome', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'finemchi-reset-'))
+  t.after(() => rm(dataDir, { recursive: true, force: true }))
+  await mkdir(join(dataDir, 'chrome', 'Default'), { recursive: true })
+  await writeFile(join(dataDir, 'chrome', 'Default', 'Cookies'), 'session')
+  await mkdir(join(dataDir, 'documents', 'cin'), { recursive: true })
+  await writeFile(join(dataDir, 'documents', 'cin', 'cin.pdf'), '%PDF-1.4')
+  await writeFile(join(dataDir, 'state.json'), JSON.stringify({
+    version: 1, profile: { fields: [{ labels: ['Nom'], value: 'Alice' }] }, destinations: ['Italie'], doneKeys: ['form:ENVOYE'],
+    cancelled: [jobFor(formUrl)], aiRemembered: { cle: 'Nom' }, ai: { mode: 'assisted', provider: 'deepseek' }
+  }))
+  const keys = { deepseek: 'a', cerebras: 'b' }
+  const secrets = { get: async provider => keys[provider] || '', set: async () => {}, clear: async provider => { delete keys[provider] } }
+  const deps = mockDependencies(async () => ({ title: 'Essai', answers: [] }))
+  const runtime = createLocalRuntime({ dataDir, ...deps, secrets })
+  t.after(() => runtime.stop())
+  await runtime.start()
+  await relaunch(runtime)
+  await waitFor(() => runtime.getState().activeJob?.status === 'ready')
+  const state = await runtime.dispatch({ type: 'app.reset' })
+  assert.deepEqual([state.profile, state.destinations, state.cancelled, state.activeJob, state.aiRemembered], [{ fields: [] }, [], [], null, {}])
+  assert.equal(state.ai.keyPresent, false)
+  assert.deepEqual(keys, {})
+  assert.ok(deps.pages.every(tab => tab.closed))
+  await assert.rejects(readFile(join(dataDir, 'chrome', 'Default', 'Cookies')), { code: 'ENOENT' })
+  await assert.rejects(readFile(join(dataDir, 'documents', 'cin', 'cin.pdf')), { code: 'ENOENT' })
+  assert.deepEqual(JSON.parse(await readFile(join(dataDir, 'state.json'), 'utf8')).doneKeys, [])
+})

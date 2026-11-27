@@ -81,5 +81,25 @@
       </div>
     </form>
   </dialog>
+
+  <dialog id="reset-dialog" aria-labelledby="reset-title" aria-describedby="reset-text">
+    <h2 id="reset-title">Tout effacer ?</h2>
+    <div id="reset-text">
+      <p>Finemchi repart comme au premier lancement. Seront effacés :</p>
+      <ul>
+        <li>ta fiche, tes pays et tes régions ;</li>
+        <li>tes cinq PDF ;</li>
+        <li>les clés IA enregistrées et les réponses retenues ;</li>
+        <li>le formulaire programmé, les formulaires en cours et annulés ;</li>
+        <li>la liste des formulaires déjà envoyés, qui empêche les doublons ;</li>
+        <li>la connexion Google du Chrome de Finemchi.</li>
+      </ul>
+      <p class="error-text">C’est définitif.</p>
+    </div>
+    <div class="actions">
+      <button class="btn quiet" type="button" data-action="reset-cancel">Annuler</button>
+      <button class="btn danger" type="button" data-action="reset-confirm">Tout effacer</button>
+    </div>
+  </dialog>
 </body>
 </html>

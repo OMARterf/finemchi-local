@@ -845,7 +845,7 @@ function renderSettings() {
   }
   update('#sections', Object.entries(sections).map(([id, label]) => `<button class="sec" data-section="${id}"${id === section ? ' aria-current="page"' : ''}>
     <span>${label}</span>${counts[id] ? `<small class="mono${id === 'ai' && !ai().keyPresent ? ' off' : ''}${id === 'documents' && ready < 5 ? ' warn' : ''}">${counts[id]}</small>` : ''}
-  </button>`).join(''))
+  </button>`).join('') + '<button class="sec clean-all" type="button" data-action="reset-open"><span>Clean All</span></button>')
 
   const panel = $('#settings-panel')
   const changed = panel.dataset.section !== section
@@ -1125,6 +1125,27 @@ document.addEventListener('click', async event => {
       break
     case 'close-pdf':
       $('#pdf-dialog').close()
+      break
+    case 'reset-open':
+      $('#reset-dialog').showModal()
+      break
+    case 'reset-cancel':
+      $('#reset-dialog').close()
+      break
+    case 'reset-confirm':
+      target.disabled = true
+      if (await dispatch({ type: 'app.reset' }, 'Tout est effacé : Finemchi repart de zéro.')) {
+        // Les brouillons de l'écran gardaient l'ancienne fiche : on les oublie aussi.
+        profileDraft.clear()
+        keptDestinations.clear()
+        destinationsDraft = regionsDraft = undefined
+        scheduleDraft = { url: '', time: '' }
+        scheduleError = ''
+        delete $('#settings-panel').dataset.section
+        $('#reset-dialog').close()
+        navigate('settings', 'profile')
+      }
+      target.disabled = false
       break
     case 'open-link':
       await run(() => bridge.openUrl(active().url))

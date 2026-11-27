@@ -763,6 +763,29 @@ export function createLocalRuntime({
         }
         state.browser = { mode: 'dedicated', status: 'idle' }
         break
+      case 'app.reset': {
+        // Comme un premier lancement : fiche, PDF, clés, historique anti-doublon et session Google du Chrome dédié.
+        const tabs = [takeSchedulePage(), detachActive(), ...pages.values()]
+        pages.clear()
+        await Promise.all(tabs.map(tab => tab?.close().catch(() => {})))
+        aiRequest?.abort()
+        aiCheck?.abort()
+        aiRevision++
+        aiStatusRevision++
+        if (browser) {
+          const old = browser
+          browser = null
+          state.browser.mode === 'dedicated' ? await old.close().catch(() => {}) : old.disconnect()
+        }
+        await documentWrites
+        const wipe = folder => rm(join(dataDir, folder), { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+        await wipe('chrome').catch(error => { throw Error('Impossible d’effacer la session Chrome. Ferme la fenêtre Chrome de Finemchi, puis réessaie.', { cause: error }) })
+        await wipe('documents')
+        await Promise.all(['deepseek', 'cerebras'].map(provider => secrets.clear(provider)))
+        state = initial()
+        aiKeyPresent = Boolean(await readKey(state.ai.provider))
+        break
+      }
       default:
         throw Error('Action inconnue : ' + action.type)
     }
