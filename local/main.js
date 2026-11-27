@@ -70,7 +70,8 @@ else app.on('second-instance', () => {
 
 app.whenReady().then(async () => {
   if (!primaryInstance) return
-  app.setAppUserModelId('ma.finemchi.local')
+  // Electron crée au 1er toast un raccourci du menu Démarrer à cet ID : en dev, il prendrait l'icône d'Electron pour l'exe aussi.
+  app.setAppUserModelId(app.isPackaged ? 'ma.finemchi.local' : 'ma.finemchi.local.dev')
   runtime = createLocalRuntime({ dataDir: dataDir(), onState: publish, secrets, onNotify: ({ title, body }) => { if (Notification.isSupported()) new Notification({ title, body }).show() } })
   ipcMain.handle('get-state', () => runtime.getState())
   ipcMain.handle('dispatch', async (_event, action) => {
