@@ -4,7 +4,7 @@
 
 Finemchi Local est une application de bureau Windows (Electron). On lui donne le lien d'un Google Form et son heure d'ouverture. Elle recharge le lien jusqu'à ce que le formulaire s'ouvre, puis le remplit depuis la fiche de l'utilisateur. Elle s'arrête toujours avant « Envoyer », que l'utilisateur clique lui-même dans Chrome. La surveillance d'un groupe WhatsApp reste disponible en option, mais elle est désactivée par défaut.
 
-Ce document décrit chaque écran du dossier `local/` : son rôle, son contenu, ses actions et ses messages. Chaque point est marqué **Existant** (déjà dans le code) ou **Besoin** (attendu mais absent ou incomplet). Le design est fixé dans `maquette/DIRECTION.md`.
+Ce document décrit chaque écran du dossier `local/` : son rôle, son contenu, ses actions et ses messages. Chaque point est marqué **Existant** (déjà dans le code) ou **Besoin** (attendu mais absent ou incomplet). Depuis le 27 novembre 2026, `renderer/` est l’interface pixel V2 (l’ancienne V1 reste au tag git `ui-v1`). Son design est fixé dans `maquette-v2/DIRECTION.md`.
 
 ## Vue d'ensemble
 

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import puppeteer from 'puppeteer'
 import { documentSlots } from '../documents.js'
 
-const pageUrl = new URL(process.env.FINEMCHI_UI === 'v2' ? '../renderer-v2/index.html' : '../renderer/index.html', import.meta.url).href
+const pageUrl = new URL('../renderer/index.html', import.meta.url).href
 
 test('accueil : programme un lien, actualise le compte à rebours et permet de reprogrammer après l’abandon', async t => {
   const browser = await puppeteer.launch({ channel: 'chrome', headless: true, args: ['--disable-background-networking'] })

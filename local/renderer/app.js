@@ -72,6 +72,7 @@ const sections = {
 }
 
 let state
+let theme = 'dark'
 let view = 'home'
 let section = 'profile'
 let journalOpen = false
@@ -157,6 +158,41 @@ function setTheme(next) {
   theme = ['dark', 'gray', 'light'].includes(next) ? next : 'dark'
   document.body.dataset.theme = theme
   document.querySelectorAll('[data-theme-set]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.themeSet === theme)))
+  syncSegs()
+}
+
+// Curseur des sélecteurs : --i = option choisie. Un sélecteur recréé par render() repart de son ancienne place pour glisser.
+const segIndex = new Map()
+function syncSegs() {
+  document.querySelectorAll('.seg').forEach(seg => {
+    const buttons = [...seg.querySelectorAll('button')]
+    const index = buttons.findIndex(button => button.getAttribute('aria-pressed') === 'true')
+    const key = seg.getAttribute('aria-label')
+    const before = segIndex.get(key)
+    segIndex.set(key, index)
+    if (index < 0) return delete seg.dataset.thumb
+    seg.style.setProperty('--n', buttons.length)
+    if (!('thumb' in seg.dataset) && before >= 0 && before !== index) {
+      seg.style.setProperty('--i', before)
+      seg.dataset.thumb = ''
+      getComputedStyle(seg, '::before').transform // fige la position de départ avant de bouger
+    }
+    seg.dataset.thumb = ''
+    seg.style.setProperty('--i', index)
+  })
+}
+
+function switchTheme(next) {
+  const still = matchMedia('(prefers-reduced-motion: reduce)').matches
+  if (next === theme || still || !document.startViewTransition) return setTheme(next)
+  document.startViewTransition(() => setTheme(next))
+}
+
+function setBackground(next) {
+  const background = next === 'plain' ? 'plain' : 'dots'
+  document.body.dataset.bg = background
+  document.querySelectorAll('[data-bg-set]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.bgSet === background)))
+  syncSegs()
 }
 
 function setJournal(open) {
@@ -185,14 +221,14 @@ function aiStatusText(code) {
 
 function steps(status) {
   const current = { preparing: 1, question: 2, ready: 3, paused: 1, uncertain: 3 }[status] ?? 0
-  const labels = ['Lien reçu', 'Remplissage', 'Questions', 'Envoi dans Chrome']
+  const labels = ['Lien reçu', 'Remplissage', 'Questions', 'Prêt']
   return formSteps(labels, current, ['question', 'paused', 'uncertain'].includes(status) ? 'now attention' : 'now')
 }
 
 function formSteps(labels, current, currentClass = 'now') {
   return `<ol class="steps" aria-label="Étapes du formulaire">${labels.map((label, index) => {
     const classes = index < current ? 'done' : index === current ? currentClass : ''
-    return `<li class="${classes}"${index === current ? ' aria-current="step"' : ''}><b>${index + 1}/${labels.length}</b>${esc(label)}</li>`
+    return `<li class="${classes}"${index === current ? ' aria-current="step"' : ''}>${index < current ? `<span class="tick">${icon('ok')}</span>` : ''}<span class="step-label">${index + 1} ${esc(label)}</span></li>`
   }).join('')}</ol>`
 }
 
@@ -215,7 +251,7 @@ function scheduleTimestamp(time) {
 function scheduleSteps(schedule, status) {
   const abandoned = schedule.status === 'abandoned'
   const current = abandoned ? 1 : schedule.status === 'open' ? (status === 'ready' || status === 'uncertain' ? 3 : 2) : Number(schedule.reloads > 0)
-  const labels = ['Ouverture du lien', abandoned ? 'Abandon après 1 h' : `Rechargement n° ${schedule.reloads}`, 'Formulaire ouvert, remplissage', 'Prêt, clique sur Envoyer dans Chrome']
+  const labels = ['Ouverture', abandoned ? 'Abandon après 1 h' : 'Rechargement', 'Remplissage', 'Prêt']
   return formSteps(labels, current, abandoned ? 'stopped' : 'now')
 }
 
@@ -247,7 +283,7 @@ function scheduleCard(schedule) {
   return `${scheduleInfo(schedule)}
     <h1 id="schedule-heading">${abandoned ? 'Formulaire abandonné' : 'En attente de l’ouverture'}</h1>
     ${scheduleSteps(schedule)}
-    <div class="schedule-wait">
+    <div class="schedule-wait${abandoned ? ' stopped' : ''}">
       ${abandoned ? '<p>Aucune ouverture en 1 h.</p>' : `<div id="schedule-countdown">
         <div class="note">Ouverture dans</div>
         <div class="schedule-count mono" id="schedule-count"></div>
@@ -257,7 +293,35 @@ function scheduleCard(schedule) {
     </div>`
 }
 
+// État affiché par le personnage pixel (pixel.js).
+function mascotState() {
+  const schedule = state.schedule
+  const job = active()
+  if (schedule?.status === 'abandoned') return 'sad'
+  if (job) return { preparing: 'fill', question: 'ask', paused: 'ask', uncertain: 'ask', ready: 'ready' }[job.status] ?? 'idle'
+  if (schedule?.status === 'open') return 'fill'
+  if (schedule) return schedule.status === 'reloading' || schedule.at <= Date.now() ? 'reload' : 'wait'
+  return 'idle'
+}
+
+// Pose le personnage sur la ligne de l'étape en cours (centre de l'étape, pieds sur la ligne).
+function placeMascot() {
+  const stage = $('.mascot-stage')
+  const step = view === 'home' && $('#current-form .steps [aria-current]')
+  if (!stage) return
+  if (!step) return delete stage.dataset.on
+  stage.dataset.on = ''
+  const frame = $('.work')
+  const work = frame.getBoundingClientRect()
+  const box = step.getBoundingClientRect()
+  // left/top se comptent depuis l'intérieur de la bordure du cadre (clientLeft/clientTop).
+  stage.style.left = `${box.left - work.left - frame.clientLeft + box.width / 2}px`
+  stage.style.top = `${box.top - work.top - frame.clientTop}px`
+}
+addEventListener('resize', () => placeMascot())
+
 function updateCountdown() {
+  if (state) window.pixel?.mascot(mascotState())
   const count = $('#schedule-count')
   if (!count) return
   const { at, reloads, status } = state.schedule
@@ -278,9 +342,9 @@ function jobNotes(job) {
   return [
     ['error-text', ['paused', 'uncertain'].includes(job.status) ? job.error : ''],
     ['notice-text', job.notice],
-    ['notice-text', job.invented?.length ? `Réponses proposées par l’IA (à vérifier) · ${job.invented.join(', ')}` : ''],
     ['note', job.empty?.length ? `Questions laissées vides · ${job.empty.join(', ')}` : '']
-  ].filter(([, value]) => value).map(([classes, value]) => `<p class="${classes}">${esc(value)}</p>`).join('')
+  ].filter(([, value]) => value).map(([classes, value]) => `<p class="${classes}">${esc(value)}</p>`).join('') +
+    (job.invented?.length ? `<div class="ai-check">${icon('warn')}<div><strong>${job.invented.length === 1 ? 'Réponse proposée' : 'Réponses proposées'} par l’IA à vérifier</strong>${job.invented.map(text => `<p>${esc(text)}</p>`).join('')}</div></div>` : '')
 }
 
 function jobActions(job, isActive) {
@@ -295,7 +359,7 @@ function jobActions(job, isActive) {
 
 function currentForm(schedule) {
   const job = active()
-  if (!job) return schedule ? `<h1>Remplissage en cours</h1>${scheduleSteps(schedule, 'preparing')}` : ''
+  if (!job) return schedule ? `<h1>Remplissage en cours</h1>${scheduleSteps(schedule, 'preparing')}<div class="progress" role="progressbar" aria-label="Remplissage en cours"><i></i><i></i><i></i><i></i></div>` : ''
   const count = questions.filter(question => question.status === 'open').length
   const heading = {
     queued: jobStatuses.queued,
@@ -309,7 +373,7 @@ function currentForm(schedule) {
   return `<h1>${title}</h1>
     <p class="job-title">${esc(job.title || questions[0]?.title || job.url)}</p>
     ${schedule ? scheduleSteps(schedule, job.status) : steps(job.status)}
-    ${job.status === 'preparing' ? '<div class="progress" role="progressbar" aria-label="Remplissage en cours"></div>' : ''}
+    ${job.status === 'preparing' ? '<div class="progress" role="progressbar" aria-label="Remplissage en cours"><i></i><i></i><i></i><i></i></div>' : ''}
     ${jobNotes(job)}
     ${job.status === 'ready' ? `<div class="all-done"><p>${job.notice || job.empty?.length ? 'Vérifie les réponses, puis continue dans Chrome.' : 'Il ne reste qu’à cliquer sur <strong>Envoyer</strong> dans Chrome.'}</p><div class="actions job-actions">${jobActions(job, true)}</div></div>` : ''}`
 }
@@ -353,24 +417,25 @@ function homeSide() {
   const mode = modes[ai().mode] ?? modes.off
   const ready = readyDocuments()
   const scheduledJob = schedule?.status === 'open' && schedule.url === job?.url
-  const link = (url, suffix = '') => `<div class="linkbox"><span class="u mono" title="${esc(url)}">${esc(url.replace(/^https?:\/\//, ''))}</span></div>
+  const link = (url, suffix = '') => `<div class="linkbox">${icon('link')}<span class="u mono" title="${esc(url)}">${esc(url.replace(/^https?:\/\//, ''))}</span></div>
     <div class="link-actions">${button('open-link' + suffix, `${icon('open')}Ouvrir`)}${button('copy-link' + suffix, `${icon('copy')}Copier`)}</div>`
   const filled = `<details class="more" id="filled-answers">
         <summary>${answers.length} champ${answers.length === 1 ? ' rempli' : 's remplis'} depuis ta fiche</summary>
         ${answers.length ? `<div class="filled">${answers.map(({ label, value }) => `<div><span>${esc(label)}</span><span title="${esc(showValue(value))}">${esc(showValue(value))}</span></div>`).join('')}</div>` : ''}
       </details>`
-  return `<section><h2>Formulaire programmé</h2>
+  return `<section class="frame"><h2>${icon('cal')}Formulaire programmé</h2>
     ${schedule ? link(schedule.url, '-scheduled') : '<div class="empty">Aucun formulaire programmé.</div>'}
     ${scheduledJob ? filled : ''}</section>
-    ${job && !scheduledJob ? `<section><h2>Lien reçu</h2>${link(job.url)}${filled}</section>` : ''}
-    <section class="kvs"><h2>Réglages actifs</h2>
-      <div><div class="k">Mode</div><div class="seg wide" role="group" aria-label="Mode">
+    ${job && !scheduledJob ? `<section class="frame"><h2>${icon('link')}Lien reçu</h2>${link(job.url)}${filled}</section>` : ''}
+    <section class="kvs frame"><h2>${icon('gear')}Réglages actifs</h2>
+      <div><div class="k">Mode</div><div class="perch"><div class="student" data-student aria-hidden="true"></div></div><div class="seg wide" role="group" aria-label="Mode">
         ${Object.entries(modes).map(([value, [label]]) => `<button data-mode="${value}" aria-pressed="${value === ai().mode}">${label}</button>`).join('')}
       </div><p class="mode-help">${mode[1]}</p>
       ${ai().mode !== 'off' && ai().keyPresent === false ? '<p class="note notice-text">Sans clé API, Finemchi utilise le mode Manuel.</p>' : ''}</div>
-      <div><div class="k">Documents</div><div class="line" id="documents-status">
+      <div class="docs"><div class="k">${icon('file')}Documents</div><div class="line" id="documents-status">
         <span class="dot${ready < 5 ? ' warn' : ''}" aria-hidden="true"></span><span><span class="mono">${ready}/5</span> PDF prêts</span>
-        <small class="${ready < 5 ? 'warn' : 'ok'}">${ready < 5 ? 'à compléter' : 'ok'}</small>
+        <span class="cells" aria-hidden="true">${Array.from({ length: 5 }, (_, index) => `<i${index < ready ? ' class="on"' : ''}></i>`).join('')}</span>
+        <button class="linkish ${ready < 5 ? 'warn' : 'ok'}" data-section="documents">${ready < 5 ? 'à compléter' : 'ok'}</button>
       </div></div>
       ${state.whatsappEnabled ? `<div><div class="k">WhatsApp</div><div class="line"><span class="dot${connected() ? '' : ' off'}"></span>${whatsapp()}</div></div>` : ''}
       <button class="linkish" data-view="settings">Tous les réglages</button>
@@ -405,7 +470,7 @@ function questionCard(question) {
   const description = question.description ? `<p class="help" id="${helpId}">${esc(question.description)}</p>` : ''
   const heading = `<h2 class="q" id="${labelId}">${esc(title)}</h2>${description}`
   const error = '<p class="error-text question-error" role="alert" hidden></p>'
-  if (question.type === 'file') return `<div class="qcard" data-question="${id}">${heading}${error}
+  if (question.type === 'file') return `<div class="qcard file-q" data-question="${id}">${icon('file')}<div>${heading}${error}</div>
     <div class="qfoot">${button('choose-question-pdf', 'Choisir un PDF', 'go', question.id)}</div></div>`
   const optionGroup = checkboxQuestion(question) || question.type === 'choice' || question.options?.length
   const type = ['date', 'time'].includes(question.type) ? question.type : 'text'
@@ -863,6 +928,9 @@ function render() {
   update('#monitor', state.whatsappEnabled ? monitor() : '')
   update('#job-lists', jobLists())
   update('#home-side', homeSide())
+  window.pixel?.student()
+  syncSegs()
+  placeMascot()
   const messages = [state.notice, aiStatusText(state.aiStatus)].filter(Boolean)
   update('#log', messages.length ? messages.map(message => `<div class="ll"><span class="msg">${esc(message)}</span></div>`).join('')
     : '<div class="ll"><span class="msg">Aucun événement à afficher.</span></div>')
@@ -1012,10 +1080,15 @@ document.addEventListener('submit', async event => {
 document.addEventListener('click', async event => {
   const target = event.target.closest('button')
   if (!target) return
-  const { action, mode, themeSet, jobId, facultyValue, documentPick, documentRemove } = target.dataset
+  const { action, mode, themeSet, bgSet, jobId, facultyValue, documentPick, documentRemove } = target.dataset
   if (themeSet) {
-    setTheme(themeSet)
+    switchTheme(themeSet)
     try { localStorage.setItem('theme', themeSet) } catch {}
+    return
+  }
+  if (bgSet) {
+    setBackground(bgSet)
+    try { localStorage.setItem('background', bgSet) } catch {}
     return
   }
   if (action === 'journal') return setJournal(!journalOpen)
@@ -1088,6 +1161,10 @@ document.addEventListener('keydown', event => {
 })
 
 try { setTheme(localStorage.getItem('theme')) } catch {}
+// Petit portrait fixe à côté du logo (1re image de l'état « à programmer »).
+const avatar = $('.avatar')
+if (avatar && window.pixel) avatar.innerHTML = window.pixel.sheet('idle')[0]
+try { setBackground(localStorage.getItem('background')) } catch { setBackground() }
 bridge.onState(receiveState)
 void run(async () => {
   const next = await bridge.getState()

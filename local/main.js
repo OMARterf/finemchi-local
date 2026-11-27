@@ -55,7 +55,7 @@ function createWindow() {
       sandbox: true
     }
   })
-  window.loadFile(path.join(here, process.env.FINEMCHI_UI === 'v2' ? 'renderer-v2' : 'renderer', 'index.html'))
+  window.loadFile(path.join(here, 'renderer', 'index.html'))
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-navigate', event => event.preventDefault())
 }

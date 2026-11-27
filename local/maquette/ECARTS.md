@@ -1,5 +1,7 @@
 # Écarts entre l'ancienne maquette et l'app (constat du 2026-11-26)
 
+> **Historique (2026-11-27).** `renderer/` est maintenant l’interface V2 : cette maquette copie l’ancienne V1 (tag git `ui-v1`) et ne sert plus de référence. Les polices sont livrées dans `renderer/fonts/` ; le défaut ci-dessous ne concerne que la V1. Voir `maquette-v2/`.
+
 L'ancienne maquette (`index.html` d'un seul fichier, voir `git show 4f46214:local/maquette/index.html`) n'était plus fidèle à `renderer/`.
 Elle est remplacée par une copie exacte de `renderer/` (`index.html`, `styles.css`, `app.js`) pilotée par `mock-bridge.js`.
 Pour comparer plus tard : `git diff --no-index renderer/styles.css maquette/styles.css` (idem pour `app.js`).

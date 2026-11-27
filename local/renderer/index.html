@@ -6,6 +6,7 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'">
   <title>Finemchi Local</title>
   <link rel="stylesheet" href="styles.css">
+  <script src="pixel.js"></script>
   <script src="app.js" defer></script>
 </head>
 <body data-theme="dark">
@@ -15,13 +16,18 @@
     <symbol id="i-open" viewBox="0 0 16 16"><path d="M9 2.5h4.5V7M13.5 2.5L7 9M12 9.5v3.5a.5.5 0 0 1-.5.5h-8a.5.5 0 0 1-.5-.5v-8a.5.5 0 0 1 .5-.5H7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-copy" viewBox="0 0 16 16"><rect x="5.5" y="5.5" width="8" height="8" rx="1" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10.5 3.5V3a.5.5 0 0 0-.5-.5H3a.5.5 0 0 0-.5.5v7a.5.5 0 0 0 .5.5h.5" fill="none" stroke="currentColor" stroke-width="1.6"/></symbol>
     <symbol id="i-file" viewBox="0 0 16 16"><path d="M4 1.5h5l3.5 3.5v9.5h-8.5z M9 1.5V5h3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></symbol>
+    <symbol id="i-home" viewBox="0 0 16 16"><path d="M2 7.5L8 2.5l6 5M3.5 6.5v7h3.5v-4h2v4h3.5v-7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></symbol>
+    <symbol id="i-gear" viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.3" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="square"/><circle cx="8" cy="8" r="4.6" fill="none" stroke="currentColor" stroke-width="1.6"/></symbol>
+    <symbol id="i-cal" viewBox="0 0 16 16"><path d="M2.5 3.5h11v10h-11zM2.5 6.5h11M5 2v3M11 2v3" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 8.5h1.5v1.5H5zM7.25 8.5h1.5v1.5h-1.5zM9.5 8.5H11v1.5H9.5zM5 10.75h1.5v1.5H5zM7.25 10.75h1.5v1.5h-1.5z" fill="currentColor"/></symbol>
+    <symbol id="i-link" viewBox="0 0 16 16"><path d="M6.5 9.5l3-3M7 4.5l1.5-1.5a2.5 2.5 0 0 1 3.5 3.5L10.5 8M9 11.5L7.5 13A2.5 2.5 0 0 1 4 9.5L5.5 8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+    <symbol id="i-warn" viewBox="0 0 16 16"><path d="M8 2L14.5 13.5h-13z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M8 6.5v3.5M8 11.5v1" stroke="currentColor" stroke-width="1.6"/></symbol>
   </svg>
 
   <header class="top">
-    <div class="name">finemchi<span>_</span></div>
+    <div class="brand"><i class="brand-mark" aria-hidden="true"></i><div class="name">finemchi<span>_</span></div><div class="avatar" aria-hidden="true"></div></div>
     <nav class="tabs" aria-label="Navigation principale">
-      <button class="tab" data-view="home" aria-current="page">Accueil</button>
-      <button class="tab" data-view="settings">Réglages</button>
+      <button class="tab" data-view="home" aria-current="page"><svg class="ico" aria-hidden="true"><use href="#i-home"></use></svg>Accueil</button>
+      <button class="tab" data-view="settings"><svg class="ico" aria-hidden="true"><use href="#i-gear"></use></svg>Réglages</button>
     </nav>
     <div class="top-right">
       <div class="seg" role="group" aria-label="Thème">
@@ -29,7 +35,11 @@
         <button data-theme-set="gray" aria-pressed="false">Gris</button>
         <button data-theme-set="light" aria-pressed="false">Clair</button>
       </div>
-      <button class="ghost-btn" data-action="journal" aria-expanded="false" aria-controls="journal">Journal</button>
+      <div class="seg" role="group" aria-label="Fond">
+        <button data-bg-set="plain" aria-pressed="true">Uni</button>
+        <button data-bg-set="dots" aria-pressed="false">Points</button>
+      </div>
+      <button class="ghost-btn" data-action="journal" aria-expanded="false" aria-controls="journal"><svg class="ico" aria-hidden="true"><use href="#i-file"></use></svg>Journal</button>
     </div>
   </header>
 
@@ -37,6 +47,7 @@
   <main class="page" id="main">
     <div class="veille" id="home-view">
       <div class="work">
+        <div class="mascot mascot-stage" data-mascot aria-hidden="true"></div>
         <section id="current-form" aria-label="Formulaire en cours"></section>
         <div class="questions" id="checkup" aria-label="Infos du compte à compléter"></div>
         <div class="questions" id="questions"></div>
