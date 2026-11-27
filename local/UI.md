@@ -1,6 +1,6 @@
 # Finemchi Local : documentation de l'interface
 
-État au 26 novembre 2026.
+État au 27 novembre 2026.
 
 Finemchi Local est une application de bureau Windows (Electron). On lui donne le lien d'un Google Form et son heure d'ouverture. Elle recharge le lien jusqu'à ce que le formulaire s'ouvre, puis le remplit depuis la fiche de l'utilisateur. Elle s'arrête toujours avant « Envoyer », que l'utilisateur clique lui-même dans Chrome. La surveillance d'un groupe WhatsApp reste disponible en option, mais elle est désactivée par défaut.
 
@@ -196,14 +196,17 @@ Les liens Google Forms reçus dans le groupe entrent dans la file d'attente. Ils
 
 ### Comment chaque mode remplit une page (Existant)
 
-Finemchi remplit d'abord ce qu'il sait : les destinations, les champs de la fiche, les documents et les correspondances mémorisées. Hors Manuel, il envoie ensuite les questions restantes à l'IA en un seul lot, puis applique le mode.
+Finemchi remplit d'abord ce qu'il sait : les destinations, les champs de la fiche, les documents et les correspondances mémorisées. Hors Manuel, il envoie ensuite toutes les questions restantes à l'IA en un seul lot, y compris les choix de pays classés et les questions qui portent déjà un brouillon Google, puis applique le mode. L'IA reçoit les valeurs de la fiche, les destinations dans l'ordre et les réponses déjà données dans le formulaire, pour garder le classement et ne pas répéter un pays. En Assisté, elle propose plutôt que de demander : l'utilisateur voit toujours la proposition.
 
 | | Manuel | Assisté | IA |
 | --- | --- | --- | --- |
 | Appel IA | Jamais | Oui, questions restantes | Oui, questions restantes |
 | Réponse tirée de la fiche par l'IA | — | Appliquée sans demander | Appliquée |
 | Réponse inventée par l'IA | — | Proposée sur la carte, à valider | Appliquée et listée « à vérifier » |
-| Consentement ou déclaration | Carte de question | Carte de question | Laissé vide |
+| Consentement ou déclaration | Carte de question | Carte avec la proposition de l'IA, jamais cochée seule | Laissé vide |
+| Choix de pays classé (« 1er choix »…) | Destination de ce rang, sinon carte | Destination de ce rang, sinon carte avec la proposition de l'IA | Destination de ce rang, sinon proposition appliquée |
+| Brouillon Google déjà rempli | Carte avec le brouillon | Carte avec la proposition de l'IA, sinon le brouillon | Proposition appliquée |
+| Réponse refusée par Google à « Suivant » | Arrêt sur la page | Carte avec l'erreur et une valeur corrigée par l'IA, puis nouvel essai | Carte avec l'erreur et une valeur corrigée, puis nouvel essai |
 | Fichier sans case correspondante | Fenêtre PDF | Fenêtre PDF | Laissé vide |
 | Question obligatoire sans réponse | Carte de question | Carte de question | Laissée vide ; arrêt sur la page |
 
@@ -293,7 +296,7 @@ Une colonne de rubriques mène à chaque panneau. Chacune affiche un compteur : 
 
 ### Assistant IA (Existant)
 
-Ce panneau rappelle qu'en mode Assisté ou IA, les questions restantes et les données utiles de la fiche sont envoyées au fournisseur. Le mode se choisit sur l'Accueil.
+Ce panneau rappelle qu'en mode Assisté ou IA, les questions restantes, toutes les valeurs de la fiche, les destinations et les réponses déjà données sont envoyées au fournisseur. Les noms des fichiers PDF ne partent jamais. Le mode se choisit sur l'Accueil.
 
 - **Fournisseur** : DeepSeek · Flash (par défaut) ou Cerebras · GPT-OSS 120B.
 - **Clé API** (masquée) : à laisser vide pour garder la clé enregistrée. Windows la chiffre. Les variables `DEEPSEEK_API_KEY` et `CEREBRAS_API_KEY` sont prioritaires.
@@ -310,7 +313,7 @@ La clé est vérifiée par un appel minimal à l'enregistrement, au lancement, a
 | Crédit du fournisseur épuisé | Erreur HTTP 402 |
 | Modèle ou requête refusé par le fournisseur (HTTP N) | Erreur HTTP 400 ou 404 |
 | Erreur du fournisseur (HTTP N) | Autre erreur HTTP |
-| Délai dépassé | Pas de réponse en 5 secondes |
+| Délai dépassé | Pas de réponse en 20 secondes |
 | Réponse illisible | Réponse hors format |
 | Fournisseur injoignable | Pas de réseau ou serveur absent |
 
