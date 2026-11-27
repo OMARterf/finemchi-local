@@ -27,7 +27,7 @@ test('WhatsApp simulé → Chrome réel → PDF et envoi manuel, avec reprise sa
   const dataDir = await mkdtemp(join(tmpdir(), 'finemchi-integration-'))
   t.after(() => rm(dataDir, { recursive:true, force:true, maxRetries:10, retryDelay:100 }))
   const source = join(dataDir, 'Charte signée.pdf')
-  const managed = join(dataDir, 'documents', 'charte.pdf')
+  const managed = join(dataDir, 'documents', 'charte', 'Charte signée.pdf')
   await writeFile(source, '%PDF-1.4')
   const sessions = []
   const pages = []
@@ -108,7 +108,7 @@ test('WhatsApp simulé → Chrome réel → PDF et envoi manuel, avec reprise sa
   assert.equal(runtime.getState().activeJob.url, secondUrl)
   const first = runtime.getState().parked[0]
   assert.equal(await pages[0].$eval('[data-value="Italie"]', el => el.getAttribute('aria-checked')), 'true')
-  assert.deepEqual(await pages[0].$$eval('input[type=file]', inputs => inputs.map(input => input.files[0].name)), ['charte.pdf', 'charte.pdf'])
+  assert.deepEqual(await pages[0].$$eval('input[type=file]', inputs => inputs.map(input => input.files[0].name)), ['Charte signée.pdf', 'Charte signée.pdf'])
   assert.equal(posts, 0)
   await pages[0].close()
   await runtime.dispatch({ type:'form.resume', id:first.id })
