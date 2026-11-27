@@ -553,18 +553,16 @@ function aiContext(profile, availableDocuments) {
   return { fields, documents }
 }
 
-export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, documents = {}, signal, resume = false, onOpened, onNextSection, ai } = {}) {
+export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, documents = {}, signal, resume = false, opened = false, onOpened, onNextSection, ai } = {}) {
   if (!responseUrl(job?.url)) throw new LocalFormError('Seul un lien de réponse Google Forms est accepté.')
   signal?.throwIfAborted()
   await page.bringToFront()
   await ensureVisible(page).catch(() => {})
   const requestedId = formIdentity(job.url)
-  if (!resume) await page.goto(job.url, { waitUntil:'domcontentloaded', timeout:20000 })
-  if (resume && !formIdentity(page.url())) {
-    throw new LocalFormError('Termine la connexion ou la vérification Google dans Chrome, puis réessaie.')
-  }
+  const skipNavigation = resume || opened
+  if (!skipNavigation) await page.goto(job.url, { waitUntil:'domcontentloaded', timeout:20000 })
   const id = formIdentity(page.url())
-  if (!id && /^https:\/\/accounts\.google\.com\//.test(page.url())) {
+  if (!id && (skipNavigation || /^https:\/\/accounts\.google\.com\//.test(page.url()))) {
     throw new LocalFormError('Termine la connexion ou la vérification Google dans Chrome, puis réessaie.')
   }
   if (!id || (requestedId && requestedId !== id)) throw new LocalFormError('Le formulaire ouvert ne correspond pas au lien reçu.')

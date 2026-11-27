@@ -475,7 +475,7 @@ export function createLocalRuntime({
     background(pump())
   }
 
-  async function prepareActive(resume = false) {
+  async function prepareActive(resume = false, opened = false) {
     if (preparing || !state.activeJob || stopped) return
     preparing = true
     const job = state.activeJob
@@ -491,6 +491,7 @@ export function createLocalRuntime({
     try {
       await withAbort(save())
       if (!page || page.isClosed?.()) {
+        opened = false
         const connected = await withAbort(ensureBrowser())
         const opening = connected.newPage()
         opening.then(tab => { if (run.abort.signal.aborted) void tab.close().catch(() => {}) }).catch(() => {})
@@ -546,6 +547,7 @@ export function createLocalRuntime({
         documents: state.documents,
         signal: run.abort.signal,
         resume,
+        opened,
         onOpened: async url => {
           if (run.abort.signal.aborted || state.activeJob?.id !== run.id) return
           const canonical = formKey(url)
@@ -623,7 +625,7 @@ export function createLocalRuntime({
     const [job] = state.queue.splice(index, 1)
     state.activeJob = { ...job, status: 'preparing' }
     if (scheduled) page = takeSchedulePage()
-    await prepareActive(Boolean(page && !page.isClosed?.()))
+    await prepareActive(false, Boolean(page && !page.isClosed?.()))
   }
 
   function detachActive() {

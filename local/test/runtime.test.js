@@ -223,8 +223,8 @@ test('programmation : le lien ouvert passe par la file et réutilise l’onglet,
       tab.currentUrl = formUrl
       return { status: 'open' }
     },
-    prepareForm: async (tab, job, _profile, { resume, onOpened }) => {
-      prepared.push({ tab, job, resume })
+    prepareForm: async (tab, job, _profile, { resume, opened, onOpened }) => {
+      prepared.push({ tab, job, resume, opened })
       await onOpened(tab.url())
       return { title: 'Formulaire programmé', answers: [] }
     }
@@ -246,7 +246,8 @@ test('programmation : le lien ouvert passe par la file et réutilise l’onglet,
   assert.deepEqual(state.queue.map(job => job.url), ['https://forms.gle/whatsapp'])
   assert.equal(prepared.length, 1)
   assert.equal(prepared[0].tab, deps.pages[0])
-  assert.equal(prepared[0].resume, true)
+  assert.ok(!prepared[0].resume)
+  assert.equal(prepared[0].opened, true)
   assert.equal(deps.pages.length, 1)
   assert.deepEqual(navigations.map(nav => [nav.method, nav.url]), [['goto', url], ['goto', url]])
   assert.equal(clock.pending, 0)

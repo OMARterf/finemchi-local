@@ -713,6 +713,38 @@ test('brouillon Google : remplace le texte, le rang et le PDF au premier passage
   assert.equal(stats.posts, 0)
 })
 
+test('onglet déjà ouvert : applique la fiche et propose le brouillon Google pour la question inconnue', async t => {
+  const contact = 'Contact d\'urgence'
+  const rank = '1er choix'
+  const radio = (value, selected) => `<div role="radio" data-value="${value}" aria-checked="${selected}" onclick="
+    this.parentNode.querySelectorAll('[role=radio]').forEach(option => option.setAttribute('aria-checked', option === this))">${value}</div>`
+  const { page } = await localPage(t, `
+    ${item('Nom', '<input id="nom" value="test">')}
+    ${item(contact, '<input value="test">')}
+    ${item(rank, radio('Italie', false) + radio('MA – Maroc', true))}
+    <button type="submit">Envoyer</button>`)
+  await page.goto(url)
+  const goto = t.mock.method(page, 'goto')
+  const asked = []
+  const result = await prepareLocalForm(page, { url }, {
+    fields:[{ labels:['Nom'], value:'Exemple' }], destinations:['Italie', 'Maroc']
+  }, { opened:true, ask:answerEach(question => {
+    asked.push(question.label)
+    assert.equal(question.suggestedAnswer, 'test')
+    assert.match(question.description, /Brouillon Google : test/)
+    return 'Contact confirmé'
+  }) })
+  assert.equal(goto.mock.callCount(), 0)
+  assert.equal(await page.$eval('#nom', input => input.value), 'Exemple')
+  assert.equal(await page.$eval('[role=radio][aria-checked=true]', option => option.dataset.value), 'Italie')
+  assert.deepEqual(asked, [contact])
+  assert.deepEqual(result.answers, [
+    { label:'Nom', value:'Exemple' },
+    { label:rank, value:'Italie' },
+    { label:contact, value:'Contact confirmé' }
+  ])
+})
+
 test('brouillon sans réponse de la fiche : suggère en Manuel et Assisté, efface en IA', async t => {
   const { page, stats } = await localPage(t, `
     ${item('Commentaire', '<input required value="Ancien commentaire">')}
