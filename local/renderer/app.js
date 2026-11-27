@@ -529,10 +529,10 @@ function renderQuestions() {
   update('#answered', answeredRows())
 }
 
-// Bilan avant lancement : les infos obligatoires du compte encore vides, posées comme des questions.
+// Bilan avant lancement : chaque champ de la fiche encore vide, posé comme une question.
 function checkupItems() {
   if (active()) return []
-  const items = fields.slice(0, englishStep).flatMap(([label, labels], index) =>
+  const items = fields.flatMap(([label, labels], index) =>
     savedField(profileFields(), labels)?.value?.trim() ? [] : [{ id: String(index), label, index }])
   if (!(state.destinations ?? []).some(value => value.trim())) items.push({ id: 'destinations', label: 'Destinations' })
   return items
@@ -544,16 +544,18 @@ function checkupCard({ id, label, index }) {
   // La faculté demande une confirmation et les destinations un classement : on renvoie vers leur réglage.
   if (index === undefined || index === facultyStep) return `<div class="qcard checkup" data-checkup="${id}">${heading}
     <div class="qfoot"><button type="button" class="btn go" data-section="${index === undefined ? 'destinations' : 'profile'}">Compléter</button></div></div>`
-  const { committees, programs } = exchangeOptions()
+  const { committees, programs, englishLevels } = exchangeOptions()
   const choices = {
     3: statusChoices.map(value => [value, value]),
     4: yearChoices,
     [committeeStep]: committees.map(item => [item.city, `${item.city} — ${item.association}`]),
-    [programStep]: programs.map(value => [value, value])
+    [programStep]: programs.map(value => [value, value]),
+    [englishStep]: englishLevels.map(value => [value, value]),
+    [engagementStep]: [[engagementChoice, engagementChoice]]
   }[index]
   const attrs = `name="answer" aria-labelledby="${labelId}"`
   const control = choices ? `<select ${attrs}>${optionsMarkup(choices, '')}</select>`
-    : `<input class="question-input" ${attrs} type="text" placeholder="Ta réponse" autocomplete="off">`
+    : `<input class="question-input" ${attrs} type="${index === birthStep ? 'date' : 'text'}" placeholder="Ta réponse" autocomplete="off">`
   return `<form class="qcard checkup" data-checkup="${id}">${heading}<div class="answer">${control}</div>
     <div class="qfoot"><button class="btn go" type="submit">OK</button></div></form>`
 }

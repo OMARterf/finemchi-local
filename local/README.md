@@ -32,7 +32,7 @@ La description détaillée de chaque écran, de ses actions et de ses messages s
 
 Un seul formulaire est suivi à la fois : programmer un nouveau lien remplace le précédent.
 
-Avant le lancement, l’Accueil pose en bulles dorées les infos obligatoires de la fiche encore vides, ainsi que les destinations si aucune n’est classée. Répondez avec **OK** ; pour la faculté et les destinations, **Compléter** ouvre le réglage.
+Avant le lancement, l’Accueil pose en bulles dorées tous les champs de la fiche encore vides, facultatifs compris, ainsi que les destinations si aucune n’est classée. Répondez avec **OK** ; pour la faculté et les destinations, **Compléter** ouvre le réglage.
 
 ### Renseigner la fiche et les pays
 
