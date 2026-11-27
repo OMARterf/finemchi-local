@@ -50,7 +50,7 @@ Avant le lancement, l’Accueil pose en bulles dorées tous les champs de la fic
 | Date de naissance | Facultatif. Champ date. Répond à « Date de naissance », « Né(e) le », « Date of birth », « Birth date » ou « DOB » ; jamais à « Lieu de naissance ». |
 | Engagement | Facultatif. Une seule case « J’accepte les chartes et engagements des formulaires d’échange », cochée seulement si la question a une seule option « J’accepte… ». |
 
-Les questions de 1er à 3e choix reprennent les destinations dans cet ordre. Pour un choix vide, ou pour une question de 4e ou 5e choix, Finemchi coche l’option « Aucun » si le formulaire la propose. Un même pays ne peut pas apparaître deux fois.
+Dans **Réglages → Destinations → Régions préférées**, classez jusqu’à cinq régions et cliquez sur **Enregistrer les régions**. Si le pays prévu manque ou que le rang est vide, Finemchi prend le premier pays disponible en parcourant vos régions dans l’ordre. Si le rang est vide et qu’aucun pays ne correspond, il coche « Aucun » si le formulaire le propose.
 
 #### Questions reconnues depuis la fiche
 

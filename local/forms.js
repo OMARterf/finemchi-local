@@ -3,7 +3,8 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { assertPdf, documentSlots, pdfCandidates } from './documents.js'
 import { matchExchangeField } from './exchange-fields.js'
 import { cleanLabel, engagementOption, findProfileField, formatAnswer, fullNameOrder, isEngagementField, isExcludedLabel, normalizeLabel, pastDestination } from './label-match.js'
-import { matchRankedDestination, rankedDestinationIndex, sameChoice } from './ranked-destinations.js'
+import { matchRankedDestination, rankedCountryIsUsed, rankedDestinationIndex, sameChoice } from './ranked-destinations.js'
+import { normalizeRegions, regions } from './regions.js'
 
 export class LocalFormError extends Error {}
 export class LocalFormAnswerError extends LocalFormError {}
@@ -530,7 +531,7 @@ async function verify(page, question, answer) {
   }
 }
 
-function aiContext(profile, availableDocuments) {
+function aiContext(profile, availableDocuments, regionIds) {
   const vocabulary = new Map([
     ['nom', 'Nom'], ['prenom', 'Prénom'], ['email', 'Email'], ['e mail', 'Email'], ['telephone', 'Téléphone'], ['matricule', 'Matricule'],
     ['annee d etudes', 'Année d’études'], ['annee d etude', 'Année d’études'], ['annee universitaire', 'Année d’études'], ['type de programme', 'Type de programme'],
@@ -542,9 +543,9 @@ function aiContext(profile, availableDocuments) {
     const value = typeof field.value === 'string' ? field.value.trim() : ''
     return label && value ? [{ id:`f${index}`, label, value }] : []
   })
-  const destinations = (profile.destinations ?? []).filter(item => typeof item === 'string' && item.trim())
+  const destinations = (profile.destinations ?? []).map(item => typeof item === 'string' ? item.trim() : '')
   const documents = documentSlots.flatMap(({ id, label }) => availableDocuments[id] ? [{ id, label }] : [])
-  return { fields, documents, destinations }
+  return { fields, documents, destinations, regions:regionIds.map(id => regions.find(region => region.id === id).label) }
 }
 
 export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, documents = {}, signal, resume = false, opened = false, onOpened, onNextSection, ai } = {}) {
@@ -566,7 +567,8 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
   const inventedLabels = []
   const empty = []
   const given = new Map()
-  const context = aiContext(profile, documents)
+  const regionIds = normalizeRegions(profile.regions)
+  const context = aiContext(profile, documents, regionIds)
   async function readPage(settle = false) {
     signal?.throwIfAborted()
     const state = settle ? await settledState(page) : await page.evaluate(inspect)
@@ -585,6 +587,7 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
     const sectionAnswers = new Map()
     const seen = new Set()
     const attempted = new Set()
+    const rankedSuggestions = new Map()
     let pending = []
     const answersFrom = answers.length
     const sectionList = () => [...sectionAnswers.values()].filter(Boolean)
@@ -593,8 +596,8 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
     const recordAnswer = (question, value) => {
       sectionAnswers.set(question.token, value == null ? null : { label:question.label, value:question.kind === 'file' ? basename(value) : value })
       // Les noms de fichiers ne partent jamais chez l'IA.
-      if (value == null || question.kind === 'file') given.delete(question.label)
-      else given.set(question.label, value)
+      if (value == null || question.kind === 'file') given.delete(question.token)
+      else given.set(question.token, { label:question.label, value, rank:rankedDestinationIndex(question.label, question.options) })
     }
     const findQuestion = async question => {
       const current = await readPage()
@@ -659,7 +662,13 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
     }
     const aiQuestion = (question, extra = {}) => ({ id:`q${question.index}`, label:question.label, kind:question.kind, required:question.required,
       options:question.options.map((label, index) => ({ id:`o${index}`, label })), multiple:question.checkbox, ...extra })
-    const givenAnswers = () => [...given].map(([label, value]) => ({ label, value }))
+    const givenAnswers = () => [...given.values()].map(({ label, value }) => ({ label, value }))
+    const usedRankedCountries = rank => {
+      const resumed = resume ? state.questions.filter(question => question.selected.length)
+        .map(question => ({ rank:rankedDestinationIndex(question.label, question.options), value:question.selected })) : []
+      return [...given.values(), ...rankedSuggestions.values(), ...resumed]
+        .filter(answer => answer.rank !== undefined && answer.rank !== rank).flatMap(answer => answer.value)
+    }
     // Google refuse « Suivant » avec un message sous la question : l'IA propose une valeur corrigée, l'utilisateur la valide.
     const repairInvalid = async () => {
       if (!ask || ai?.mode === 'off' || typeof ai?.suggest !== 'function') return false
@@ -678,8 +687,7 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
       const valueOf = question => question.selected.length ? (question.checkbox ? question.selected : question.selected[0]) : null
       let result = new Map()
       try {
-        result = await ai.suggest({ title:current.title, section:current.sectionTitle || section, fields:context.fields, documents:context.documents,
-          destinations:context.destinations, given:givenAnswers(),
+        result = await ai.suggest({ title:current.title, section:current.sectionTitle || section, ...context, given:givenAnswers(),
           questions:invalid.map(({ question, error }) => aiQuestion(question, { ...(valueOf(question) !== null ? { current:valueOf(question) } : {}), error })), signal })
       } catch (error) { signal?.throwIfAborted() }
       signal?.throwIfAborted()
@@ -707,13 +715,14 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
         if (!ask) throw new LocalFormError('Réponse requise : ' + pending[0].label)
         await ask(pending, applyAnswer, section)
         pending = []
+        rankedSuggestions.clear()
         state = await readPage(true)
         continue
       }
       await inspectPage(page, { ...state, questions:fresh }, resume)
       const unresolved = []
       const ambiguous = new Set()
-      const maySuggest = question => !ambiguous.has(question.token)
+      const maySuggest = question => !ambiguous.has(question.token) && !rankedSuggestions.has(question.token)
       for (const question of fresh) {
         signal?.throwIfAborted()
         seen.add(question.token)
@@ -727,11 +736,18 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
           continue
         }
         if (question.dropdown && !question.options.length) throw new LocalFormError('Les choix de cette liste ne sont pas disponibles dans Google Forms : ' + question.label)
-        const ranked = matchRankedDestination(question, profile.destinations)
+        const rank = rankedDestinationIndex(question.label, question.options)
+        const usedCountries = rank !== undefined && regionIds.length ? usedRankedCountries(rank) : []
+        const ranked = matchRankedDestination(question, profile.destinations, { regionIds, usedCountries })
         const markAmbiguous = () => ambiguous.add(question.token)
         const exchange = ranked === undefined ? matchExchangeField(question, profile.fields ?? [], markAmbiguous) : undefined
         const answer = question.kind === 'file' ? pdfCandidates(question, documents).selected :
           ranked !== undefined ? ranked : exchange !== undefined ? exchange : matchSaved(question, profile, markAmbiguous)
+        if (ranked && ai?.mode === 'assisted') {
+          rankedSuggestions.set(question.token, { rank, value:ranked })
+          unresolved.push({ ...question, selected:current.selected })
+          continue
+        }
         if (answer === null || answer === undefined || answer === '') {
           unresolved.push({ ...question, selected:current.selected })
           continue
@@ -754,8 +770,7 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
       const toSuggest = unresolved.filter(question => maySuggest(question) && !decisions.has(`q${question.index}`))
       if (ai?.mode !== 'off' && typeof ai?.suggest === 'function' && toSuggest.length) {
         try {
-          const result = await ai.suggest({ title:state.title, section:sectionId, fields:context.fields, documents:context.documents,
-            destinations:context.destinations, given:givenAnswers(),
+          const result = await ai.suggest({ title:state.title, section:sectionId, ...context, given:givenAnswers(),
             questions:toSuggest.map(question => aiQuestion(question, question.selected.length ? { current:question.checkbox ? question.selected : question.selected[0] } : {})), signal })
           if (result instanceof Map) for (const [key, decision] of result) if (!decisions.has(key)) decisions.set(key, decision)
         } catch (error) { signal?.throwIfAborted() }
@@ -768,20 +783,31 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
         const selected = current.selected.length ? current.selected : question.selected
         const draft = selected.length ? (question.checkbox ? selected : selected[0]) : null
         const decision = decisions.get(`q${question.index}`)
-        let proposal = null
+        const rank = rankedDestinationIndex(question.label, question.options)
+        const ranked = rank !== undefined
+        let proposal = rankedSuggestions.get(question.token)?.value ?? null
         let sources = []
-        if (decision && maySuggest(question)) ({ proposal, sources } = await toProposal(question, decision))
+        if (decision && maySuggest(question)) {
+          ({ proposal, sources } = await toProposal(question, decision))
+          if (ranked && proposal !== null) {
+            const used = usedRankedCountries(rank)
+            if ([].concat(proposal).some(option => rankedCountryIsUsed(option, rank, profile.destinations ?? [], used))) {
+              proposal = null
+              sources = []
+            } else if (ai?.mode === 'assisted') rankedSuggestions.set(question.token, { rank, value:proposal })
+          }
+        }
         // Les motifs arabes sont écrits sans signes combinants : normalizeLabel retire le hamza (أ devient ا).
         const consent = /\b(consent|agree|accept|declare|declaration|certif|autorise|authorize|permission|engage|terms|conditions|confirm)\w*|(?:^| )(?:اوافق|موافق|اقر|اتعهد|اصرح|اشهد)/i.test(normalizeLabel(question.label))
         const grounded = Array.isArray(decision?.sources) && decision.sources.length && decision.sources.every(id => context.fields.some(field => field.id === id && field.value))
         const sourceValues = grounded ? decision.sources.map(id => normalizeLabel(context.fields.find(field => field.id === id).value)).filter(Boolean) : []
         const groundedChoice = decision?.action === 'choice' && question.kind === 'choice' && sourceValues.length > 0 && [].concat(proposal ?? []).every(pick => sourceValues.some(value => normalizeLabel(pick).includes(value)))
-        const invented = proposal !== null && ['propose', 'draft', 'choice'].includes(decision.action) && !groundedChoice
+        const invented = proposal !== null && ['propose', 'draft', 'choice'].includes(decision?.action) && !groundedChoice
         const auto = ai?.mode === 'auto'
         // Une question à rang (« 1er choix ») reste une suggestion : l'utilisateur valide toujours le pays.
-        const ranked = rankedDestinationIndex(question.label, question.options) !== undefined
         const apply = proposal !== null && !consent && question.kind !== 'file' &&
-          (auto || decision.remembered || (ai?.mode === 'assisted' && draft === null && !ranked && (decision.action === 'field' || groundedChoice)))
+          (auto || (decision?.remembered && !(ranked && ai?.mode === 'assisted')) ||
+            (ai?.mode === 'assisted' && draft === null && !ranked && (decision?.action === 'field' || groundedChoice)))
         const answer = apply ? proposal : null
         const suggestion = proposal ?? draft
         if (answer === null && !auto && (suggestion !== null || decision?.action === 'ask' || question.required || question.kind === 'file' || question.kind === 'choice' || ranked)) {

@@ -159,6 +159,30 @@ test('classement : reconnaît les codes et alias de pays, demande en cas de doub
   assert.equal(match('Espagne', ['Espagne', 'ES – Espagne']), null)
 })
 
+test('classement : un pays enregistré absent laisse place au premier pays de la région dans le formulaire', () => {
+  const question = { label:'Pays de premier choix', kind:'choice', options:['Italie', 'Germany : 2', 'France'] }
+  assert.equal(matchRankedDestination(question, ['Espagne'], { regionIds:['europe-ouest'] }), 'Germany : 2')
+})
+
+test('classement : le repli régional écarte les pays déjà utilisés ou réservés à un autre rang', () => {
+  const question = { label:'Pays de premier choix', kind:'choice', options:['Germany : 2', 'CH – Suisse', 'France'] }
+  const destinations = ['Espagne', 'Switzerland']
+  assert.equal(matchRankedDestination(question, destinations, { regionIds:['europe-ouest'], usedCountries:['DE – Allemagne'] }), 'France')
+})
+
+test('classement : essaie la région suivante et renvoie null si le pays enregistré reste sans repli', () => {
+  const question = { label:'Pays de premier choix', kind:'choice', options:['Maroc', 'Grèce', 'NONE'] }
+  assert.equal(matchRankedDestination(question, ['Espagne'], { regionIds:['europe-ouest', 'europe-sud'] }), 'Grèce')
+  assert.equal(matchRankedDestination(question, ['Espagne'], { regionIds:['europe-ouest'] }), null)
+})
+
+test('classement : les rangs 4 à 7 sans pays enregistré utilisent la région préférée', () => {
+  for (const label of ['4ème choix', 'cinquième choix', '6ème choix', 'septième choix']) {
+    const question = { label, kind:'choice', options:['NONE', 'France', 'Maroc'] }
+    assert.equal(matchRankedDestination(question, ['Espagne', 'Italie', 'Égypte'], { regionIds:['afrique-nord'] }), 'Maroc', label)
+  }
+})
+
 test('liste Google : ouvre les options différées et ignore le choix provisoire', async t => {
   const browser = await puppeteer.launch({ channel:'chrome', headless:true, args:['--disable-background-networking'] })
   t.after(() => browser.close())
@@ -1148,16 +1172,43 @@ test('mode Assisté : question à rang sans destination enregistrée reçoit une
   const { page, stats } = await localPage(t, `${item('Premier choix', radios(['France', 'Maroc', 'Italie']))}<button type="submit">Envoyer</button>`)
   const asked = []
   let payload
-  const result = await prepareLocalForm(page, { url }, { destinations:['Espagne'], fields:[{ labels:['Téléphone'], value:'+212612345678' }] }, { ai:{ mode:'assisted', suggest:async input => {
+  const profile = { destinations:['Espagne'], regions:['asie-est', 'amerique-nord'], fields:[{ labels:['Téléphone'], value:'+212612345678' }] }
+  const result = await prepareLocalForm(page, { url }, profile, { ai:{ mode:'assisted', suggest:async input => {
     payload = input
     return decisions(['Premier choix', { action:'propose', optionIds:['o1'], sources:[] }])(input)
   } }, ask:answerEach(question => { asked.push(question); return question.suggestedAnswer }) })
   assert.deepEqual(payload.destinations, ['Espagne'])
+  assert.deepEqual(payload.regions, ['Asie de l’Est', 'Amérique du Nord'])
   assert.deepEqual(payload.fields, [{ id:'f0', label:'Téléphone', value:'+212612345678' }])
   assert.deepEqual(asked.map(question => [question.label, question.suggestedAnswer]), [['Premier choix', 'Maroc']])
   assert.deepEqual(result.answers, [{ label:'Premier choix', value:'Maroc' }])
   assert.equal(stats.posts, 0)
 })
+
+for (const [mode, name] of [['assisted', 'Assisté'], ['auto', 'IA']]) {
+  test(`mode ${name} : le repli régional choisit deux pays différents pour deux rangs`, async t => {
+    const { page, stats } = await localPage(t, `
+      ${item('Premier choix', radios(['Maroc', 'Germany', 'France']))}
+      ${item('Deuxième choix', radios(['DE – Allemagne', 'France']))}
+      <button type="submit">Envoyer</button>`)
+    const profile = { destinations:['Espagne'], regions:['europe-ouest'] }
+    const expected = [{ label:'Premier choix', value:'Germany' }, { label:'Deuxième choix', value:'France' }]
+    const asked = []
+    const result = await prepareLocalForm(page, { url }, profile, { ai:{ mode }, ask:questions => asked.push(...questions) })
+    const selected = await page.$$eval('[role=radio][aria-checked=true]', options => options.map(option => option.dataset.value))
+    assert.equal(result.status, 'ready')
+    if (mode === 'assisted') {
+      assert.deepEqual(asked.map(({ label, suggestedAnswer }) => ({ label, value:suggestedAnswer })), expected)
+      assert.deepEqual(result.answers, [])
+      assert.deepEqual(selected, [])
+    } else {
+      assert.deepEqual(asked, [])
+      assert.deepEqual(result.answers, expected)
+      assert.deepEqual(selected, expected.map(({ value }) => value))
+    }
+    assert.equal(stats.posts, 0)
+  })
+}
 
 test('mode Assisté : un consentement reçoit une suggestion mais n’est jamais appliqué sans validation', async t => {
   const label = 'Je certifie l’exactitude des informations'

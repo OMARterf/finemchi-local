@@ -42,6 +42,7 @@ const modes = {
   assisted: ['Assisté', 'L’IA propose. Tu valides ou corriges avec OK.'],
   auto: ['IA', 'L’IA remplit. Tu vérifies et tu envoies dans Chrome.']
 }
+const providers = { deepseek: 'DeepSeek', cerebras: 'Cerebras' }
 const whatsappStatuses = {
   idle: 'Non connecté',
   connecting: 'Connexion en cours',
@@ -83,6 +84,7 @@ let pdfQuestionId
 let facultyConfirmed = true
 const profileDraft = new Map()
 let destinationsDraft
+let regionsDraft
 let scheduleDraft = { url: '', time: '' }
 let scheduleError = ''
 let countdownTimer
@@ -142,10 +144,14 @@ async function run(work, success) {
   }
 }
 
-async function sendAction(action) {
+async function receiveResult(work) {
   const version = stateVersion
-  const next = await bridge.dispatch(action)
+  const next = await work()
   if (version === stateVersion && next) receiveState(next)
+}
+
+function sendAction(action) {
+  return receiveResult(() => bridge.dispatch(action))
 }
 
 function dispatch(action, success) {
@@ -217,6 +223,15 @@ function aiStatusText(code) {
     return ['401', '403'].includes(http[1]) ? 'Clé API refusée' : `Erreur du fournisseur (HTTP ${http[1]})`
   }
   return { timeout: 'Délai dépassé', invalid: 'Réponse illisible', network: 'Fournisseur injoignable', 'no-key': 'Aucune clé API' }[code] || ''
+}
+
+function aiReadiness() {
+  if (ai().mode === 'off') return ['off', 'Mode Manuel']
+  const code = state.aiStatus
+  const text = aiStatusText(code)
+  if (code === 'ok') return ['ok', text]
+  if (['http 401', 'http 403', 'no-key'].includes(code)) return ['bad', text]
+  return ['warn', text || 'Clé pas encore testée']
 }
 
 function steps(status) {
@@ -410,6 +425,25 @@ function jobLists() {
     </details>` : ''}`.trim()
 }
 
+function readiness() {
+  const required = fields.slice(0, englishStep)
+  const filled = required.filter(([, labels]) => savedField(profileFields(), labels)?.value?.trim()).length
+  const countries = (state.destinations ?? []).filter(value => value.trim()).length
+  const regions = (state.regions ?? []).length
+  const ready = readyDocuments()
+  const items = [
+    ['profile', 'Fiche', filled === required.length ? ['ok', 'Remplie'] : ['warn', `${filled}/${required.length} champs`]],
+    ['destinations', 'Pays', [countries || regions ? 'ok' : 'warn', `${countries} pays · ${regions} région${regions > 1 ? 's' : ''}`]],
+    ['ai', providers[ai().provider] ?? 'IA', aiReadiness()],
+    ['documents', 'PDF', [ready === 5 ? 'ok' : 'warn', `${ready}/5 prêts`]]
+  ]
+  const allGood = items.every(([, , [status]]) => status === 'ok' || status === 'off')
+  return `<section class="frame readiness"><h2>${icon(allGood ? 'ok' : 'gear')}${allGood ? 'Tout est prêt' : 'Tout est prêt ?'}</h2>
+    <div class="pills">${items.map(([id, label, [status, text]]) => `<button type="button" class="pill ${status}" data-section="${id}">
+      <span class="dot" aria-hidden="true"></span><b>${esc(label)}</b><span>${esc(text)}</span></button>`).join('')}</div>
+  </section>`
+}
+
 function homeSide() {
   const job = active()
   const schedule = state.schedule
@@ -423,7 +457,7 @@ function homeSide() {
         <summary>${answers.length} champ${answers.length === 1 ? ' rempli' : 's remplis'} depuis ta fiche</summary>
         ${answers.length ? `<div class="filled">${answers.map(({ label, value }) => `<div><span>${esc(label)}</span><span title="${esc(showValue(value))}">${esc(showValue(value))}</span></div>`).join('')}</div>` : ''}
       </details>`
-  return `<section class="frame"><h2>${icon('cal')}Formulaire programmé</h2>
+  return `${job ? '' : readiness()}<section class="frame"><h2>${icon('cal')}Formulaire programmé</h2>
     ${schedule ? link(schedule.url, '-scheduled') : '<div class="empty">Aucun formulaire programmé.</div>'}
     ${scheduledJob ? filled : ''}</section>
     ${job && !scheduledJob ? `<section class="frame"><h2>${icon('link')}Lien reçu</h2>${link(job.url)}${filled}</section>` : ''}
@@ -726,6 +760,7 @@ async function saveProfile() {
 
 function destinationsView() {
   const values = destinationsDraft ?? state.destinations ?? []
+  const regionOptions = (state.regionOptions ?? []).map(({ id, label }) => [id, label])
   for (const value of state.destinations ?? []) if (value.trim()) keptDestinations.add(searchKey(value))
   return `<h1>Destinations</h1><p>Trois choix, du 1er au 3e. Une ligne vide = Aucun.</p>
     <form id="destinations-form">
@@ -735,7 +770,26 @@ function destinationsView() {
       <p id="dest-error" class="error-text" aria-live="polite"></p>
       <div id="dest-keep" class="faculty-suggestions"></div>
       <div class="actions"><button class="btn go" type="submit">Enregistrer le classement</button></div>
+    </form>
+    <h3 id="regions-title">Régions préférées</h3>
+    <form id="regions-form" aria-labelledby="regions-title" aria-describedby="regions-help">
+      <p id="regions-help" class="note">Si ton pays est absent ou que le choix est vide, Finemchi parcourt tes régions dans l’ordre et prend le premier pays disponible.</p>
+      <div class="kv">${['1re', '2e', '3e', '4e', '5e'].map((rank, index) => `<label for="region-${index}">${rank} région</label>
+        <select id="region-${index}" name="region">${optionsMarkup(regionOptions, '', 'Aucune')}</select>`).join('')}</div>
+      <div class="actions"><button class="btn go" type="submit">Enregistrer les régions</button></div>
     </form>`
+}
+
+function renderRegions(form) {
+  const values = regionsDraft ?? state.regions ?? []
+  const selects = [...form.elements.namedItem('region')]
+  selects.forEach((select, index) => {
+    const value = values[index] ?? ''
+    if (select.value !== value) select.value = value
+    for (const option of select.options) {
+      option.disabled = Boolean(option.value && option.value !== value && values.includes(option.value))
+    }
+  })
 }
 
 function validateDestinations(form) {
@@ -868,6 +922,7 @@ function renderSettings() {
         update('#settings-panel', destinationsView())
         validateDestinations($('#destinations-form'))
       }
+      renderRegions($('#regions-form'))
       break
     case 'documents':
       update('#settings-panel', documentsView())
@@ -1003,6 +1058,11 @@ document.addEventListener('drop', event => {
 })
 
 document.addEventListener('change', async ({ target }) => {
+  if (target.name === 'region') {
+    if (!target.selectedOptions[0]?.disabled) regionsDraft = new FormData(target.form).getAll('region')
+    renderRegions(target.form)
+    return
+  }
   if (target.id === 'wa-enabled') {
     target.disabled = true
     await dispatch({ type: 'whatsapp.setEnabled', enabled: target.checked })
@@ -1062,6 +1122,21 @@ document.addEventListener('submit', async event => {
       if (!validateDestinations(form)) break
       const destinations = new FormData(form).getAll('destination').map(value => countryByKey.get(searchKey(value)) ?? value.trim())
       await dispatch({ type: 'destinations.save', destinations }, 'Classement enregistré.')
+      break
+    }
+    case 'regions-form': {
+      const submit = form.querySelector('[type=submit]')
+      if (submit.disabled) break
+      const draft = regionsDraft
+      const regions = new FormData(form).getAll('region').filter(Boolean)
+      submit.disabled = true
+      const saved = await run(() => receiveResult(() => bridge.setRegions(regions)), 'Régions enregistrées.')
+      submit.disabled = false
+      if (saved && regionsDraft === draft) {
+        regionsDraft = undefined
+        const current = $('#regions-form')
+        if (current) renderRegions(current)
+      }
       break
     }
     case 'pair-form':

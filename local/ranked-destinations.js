@@ -1,32 +1,10 @@
 import { cleanLabel, normalizeLabel, pastDestination } from './label-match.js'
+import { countryKey, regionOf, withoutChoiceCode } from './regions.js'
 
-const countries = new Map()
 const noDestination = new Set(['aucun', 'aucune', 'none', 'n/a'].map(normalizeLabel))
-const displayNames = ['fr', 'en'].map(language => new Intl.DisplayNames([language], { type:'region', fallback:'none' }))
-const nonCountries = new Set(['EU', 'EZ', 'QO', 'UN', 'XA', 'XB', 'ZZ'])
-for (let first = 65; first <= 90; first++) {
-  for (let second = 65; second <= 90; second++) {
-    const code = String.fromCharCode(first, second)
-    if (nonCountries.has(code)) continue
-    for (const display of displayNames) {
-      const name = display.of(code)
-      if (name) {
-        countries.set(code, code)
-        countries.set(normalizeLabel(name), code)
-      }
-    }
-  }
-}
-for (const [name, code] of Object.entries({ 'czech republic':'CZ', 'republique tcheque':'CZ', 'czechia':'CZ', 'tchequie':'CZ', 'ivory coast':'CI' })) {
-  countries.set(normalizeLabel(name), code)
-}
-
-const withoutChoiceCode = value => String(value ?? '').replace(/^\s*[a-z]{2}\s*[-–—:]\s+(?=\p{L})/iu, '')
-
-function countryKey(value) {
-  const name = withoutChoiceCode(value).split(':')[0].replace(/\*/g, '').trim()
-  return countries.get(name) ?? countries.get(normalizeLabel(name))
-}
+const rankWords = ['premier premiere', 'deuxieme second seconde', 'troisieme', 'quatrieme', 'cinquieme', 'sixieme', 'septieme']
+const ranksByWord = new Map(rankWords.flatMap((words, index) => words.split(' ').map(word => [word, index])))
+const rankPattern = new RegExp(`\\b(?:([1-7])(?:er|ere|re|e|em|eme|st|nd|rd|th)?|(${[...ranksByWord.keys()].join('|')}))\\b`, 'g')
 
 export function sameChoice(option, value) {
   if (normalizeLabel(option) === normalizeLabel(value)) return true
@@ -42,17 +20,32 @@ export function rankedDestinationIndex(label, options = []) {
   const words = cleanLabel(label)
   if (pastDestination.test(normalizeLabel(label)) || !/\b(?:choix|v(?:œ|oe)u|preference|choice)\b/.test(words)) return
   if (!/\b(?:pays|country)\b/.test(words) && (!options.length || options.filter(countryKey).length * 2 < options.length)) return
-  const names = ['premier', 'premiere', 'deuxieme', 'second', 'seconde', 'troisieme', 'quatrieme', 'cinquieme']
-  const ranks = [...words.matchAll(/\b(?:([1-5])(?:er|ere|re|e|em|eme|st|nd|rd|th)?|(premier|premiere|deuxieme|second|seconde|troisieme|quatrieme|cinquieme))\b/g)]
-  const distinct = new Set(ranks.map(([, number, word]) => number ? Number(number) - 1 : [0, 0, 1, 1, 1, 2, 3, 4][names.indexOf(word)]))
+  const ranks = [...words.matchAll(rankPattern)]
+  const distinct = new Set(ranks.map(([, number, word]) => number ? Number(number) - 1 : ranksByWord.get(word)))
   if (distinct.size === 1) return [...distinct][0]
 }
 
-export function matchRankedDestination(question, destinations = []) {
-  const index = rankedDestinationIndex(question.label, question.options)
+export function rankedCountryIsUsed(option, index, destinations, usedCountries) {
+  const code = countryKey(option)
+  return code !== undefined && (usedCountries.some(country => countryKey(country) === code) ||
+    destinations.slice(0, 3).some((country, rank) => rank !== index && countryKey(country) === code))
+}
+
+export function matchRankedDestination(question, destinations = [], { regionIds = [], usedCountries = [] } = {}) {
+  const options = question.options ?? []
+  const index = rankedDestinationIndex(question.label, options)
   if (index === undefined) return undefined
   const saved = index < 3 ? destinations[index]?.trim() : ''
   if (saved && question.kind === 'text') return saved
-  const matches = (question.options ?? []).filter(option => saved ? sameChoice(option, saved) : noDestination.has(normalizeLabel(option)))
+  if (saved) {
+    const matches = options.filter(option => sameChoice(option, saved))
+    if (matches.length) return matches.length === 1 ? matches[0] : null
+  }
+  for (const region of regionIds) {
+    const option = options.find(option => regionOf(option) === region && !rankedCountryIsUsed(option, index, destinations, usedCountries))
+    if (option !== undefined) return option
+  }
+  if (saved) return null
+  const matches = options.filter(option => noDestination.has(normalizeLabel(option)))
   return matches.length === 1 ? matches[0] : null
 }

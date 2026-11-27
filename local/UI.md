@@ -179,6 +179,8 @@ Les liens Google Forms reçus dans le groupe entrent dans la file d'attente. Ils
 
 ### Colonne latérale (Existant)
 
+Quand aucun formulaire n’est en cours, le bloc **Tout est prêt ?** affiche quatre boutons carrés en haut de la colonne latérale. Ils indiquent si les champs obligatoires de la fiche sont remplis, le nombre de pays et de régions classés, le fournisseur IA et l’état de sa clé, ainsi que le nombre de PDF prêts sur cinq. Le bouton **Pays** passe au vert dès qu’un pays ou une région est classé. Chaque bouton ouvre la rubrique correspondante des réglages.
+
 - **Formulaire programmé** : le lien, avec **Ouvrir** et **Copier**, ou « Aucun formulaire programmé. ». Une fois le formulaire ouvert, Ouvrir affiche l'onglet du formulaire. La rubrique « N champs remplis depuis ta fiche » liste chaque champ et sa valeur.
 - **Lien reçu** : la même chose pour un formulaire arrivé par WhatsApp.
 - **Réglages actifs** :
@@ -268,8 +270,12 @@ Une colonne de rubriques mène à chaque panneau. Chacune affiche un compteur : 
 
 - Un pays saisi deux fois affiche « Un pays apparaît deux fois. » et grise le bouton.
 - Chaque champ propose la liste des pays en français pendant la saisie. Une saisie hors liste affiche « Choisis un pays dans la liste ou confirme ta saisie. », grise le bouton et propose **Garder « … » tel quel**. Une saisie qui correspond à un pays, sans tenir compte des majuscules ni des accents, est enregistrée avec le nom officiel (« japon » → « Japon »).
-- Pour une question de 4e ou 5e choix, ou pour un choix vide, Finemchi coche l'option « Aucun » (ou « None ») si le formulaire la propose.
 - Messages : « Classement enregistré. », « Trois destinations au plus. », « Destinations invalides. ».
+
+Sous **Régions préférées**, cinq listes permettent de classer les régions de la **1re région** à la **5e région**. Une région choisie est grisée dans les autres listes. **Enregistrer les régions** garde les choix dans l’ordre et ignore les lignes vides.
+
+- Pour une question de classement, si le pays enregistré est absent des options ou si aucun pays n’est prévu à ce rang, Finemchi prend le premier pays disponible du formulaire dans la première région qui en propose, en suivant l’ordre des régions. Il évite les pays déjà attribués ou réservés à un autre rang.
+- Si le rang n’a pas de pays enregistré et qu’aucune région ne fournit de pays disponible, Finemchi coche « Aucun » ou « None » si le formulaire le propose.
 
 ### Documents (Existant)
 

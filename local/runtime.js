@@ -8,6 +8,7 @@ import { formOpenState, prepareLocalForm, isFormSubmitted, LocalFormAnswerError 
 import { checkAiKey, suggestFormAnswers } from './form-ai.js'
 import { assertPdf, documentSlots, normalizeLabel, savePdf } from './documents.js'
 import { committees, englishLevels, faculties, programs } from './exchange-options.js'
+import { normalizeRegions, regions } from './regions.js'
 
 const formPath = /^\/forms\/(?:u\/\d+\/)?d\/((?:e\/)?[\w-]+)\/viewform\/?$/i
 const shortPath = /^\/[\w-]+\/?$/
@@ -45,6 +46,7 @@ const initial = () => ({
   profile: { fields: [] },
   documents: Object.fromEntries(documentSlots.map(({ id }) => [id, null])),
   destinations: [],
+  regions: [],
   whatsappEnabled: false,
   selectedChatIds: [],
   queue: [],
@@ -65,9 +67,11 @@ const initial = () => ({
   aiStatus: ''
 })
 
+const regionOptions = regions.map(({ id, label }) => ({ id, label }))
+
 function view(state) {
   const { version, doneKeys, monitorSince, checkpoints, ...publicState } = state
-  return structuredClone({ ...publicState, documentSlots, exchangeOptions: { committees, englishLevels, faculties, programs } })
+  return structuredClone({ ...publicState, documentSlots, regionOptions, exchangeOptions: { committees, englishLevels, faculties, programs } })
 }
 
 function validateProfileChoice({ labels, value, ranked = [] }) {
@@ -504,7 +508,7 @@ export function createLocalRuntime({
         return
       }
       run.page.once?.('close', tabClosed)
-      const profile = { ...state.profile, destinations: state.destinations }
+      const profile = { ...state.profile, destinations: state.destinations, regions: state.regions }
       const aiSettings = { ...state.ai }
       const revision = aiRevision
       const aiKey = aiSettings.mode === 'off' ? '' : await readKey(aiSettings.provider)
@@ -826,6 +830,9 @@ export function createLocalRuntime({
         state.destinations = [...action.destinations]
         break
       }
+      case 'regions.save':
+        state.regions = normalizeRegions(action.regions)
+        break
       case 'whatsapp.setEnabled':
         if (typeof action.enabled !== 'boolean') throw Error('Le réglage WhatsApp est invalide.')
         state.whatsappEnabled = action.enabled
@@ -1024,6 +1031,7 @@ export function createLocalRuntime({
       }
     }
     state.destinations = state.destinations.slice(0, 3)
+    state.regions = normalizeRegions(state.regions)
     state.whatsappEnabled = saved?.whatsappEnabled ?? Boolean(state.monitoring || state.selectedChatIds.length)
     state.selectedChatIds = state.selectedChatIds.filter(id => isChatId(id) && id.endsWith('@g.us')).slice(0, 1)
     if (!state.whatsappEnabled) stopMonitoring()

@@ -2,8 +2,10 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import puppeteer from 'puppeteer'
 import { documentSlots } from '../documents.js'
+import { regions } from '../regions.js'
 
 const pageUrl = new URL('../renderer/index.html', import.meta.url).href
+const regionOptions = regions.map(({ id, label }) => ({ id, label }))
 
 test('accueil : programme un lien, actualise le compte à rebours et permet de reprogrammer après l’abandon', async t => {
   const browser = await puppeteer.launch({ channel: 'chrome', headless: true, args: ['--disable-background-networking'] })
@@ -62,7 +64,7 @@ test('accueil : programme un lien, actualise le compte à rebours et permet de r
   await page.click('#schedule-form button')
   await page.waitForSelector('#schedule-count')
   assert.equal(await page.evaluate(() => window.actions.at(-1).at === new Date(2026, 10, 27, 18).getTime()), true)
-  assert.equal(await page.$eval('#home-side h2', el => el.textContent), 'Formulaire programmé')
+  assert.equal(await page.$eval('[data-action=open-link-scheduled]', el => el.closest('section').querySelector('h2').textContent), 'Formulaire programmé')
   await page.click('[data-action=open-link-scheduled]')
   await page.click('[data-action=copy-link-scheduled]')
   assert.deepEqual(await page.evaluate(() => window.actions.slice(-2)), [{ type: 'open', url }, { type: 'copy', url }])
@@ -82,6 +84,7 @@ test('accueil : programme un lien, actualise le compte à rebours et permet de r
     schedule: { url: link, at: window.scheduleNow - 500, openedAt: window.scheduleNow, status: 'open', reloads: 2 },
     activeJob: { id: 'programme', url: link, status: 'ready' }
   }), url)
+  assert.equal(await page.$('.readiness'), null)
   assert.match(await page.$eval('.schedule-info', el => el.textContent), /Ouvert à\s+20:30:04/)
   assert.match(await page.$eval('.steps [aria-current=step]', el => el.textContent), /Prêt/)
   await page.click('[data-action=open-link-scheduled]')
@@ -97,6 +100,125 @@ test('accueil : programme un lien, actualise le compte à rebours et permet de r
   assert.equal(await page.$eval('#schedule-url', el => el.value), url)
   assert.equal(await page.$eval('#schedule-time', el => el.value), '')
   assert.deepEqual(errors, [])
+})
+
+test('accueil : affiche quatre boutons carrés pour vérifier les réglages avant le lancement', async t => {
+  const browser = await puppeteer.launch({ channel: 'chrome', headless: true, args: ['--disable-background-networking'] })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  await page.setViewport({ width: 1080, height: 760 })
+  await page.evaluateOnNewDocument((slots, options) => {
+    let onState
+    const labels = ['Last name', 'Prénom', 'Téléphone', 'Vous êtes', 'Année d’études', 'Comité local', 'Faculté', 'Type de programme', 'Email', 'Matricule']
+    const state = {
+      profile: { fields: labels.map(label => ({ labels: [label], value: 'x' })) },
+      destinations: ['Espagne', 'Italie', ' '],
+      regions: ['europe-ouest', 'asie-est'],
+      regionOptions: options,
+      ai: { mode: 'assisted', provider: 'cerebras', keyPresent: true },
+      aiStatus: 'http 401',
+      documentSlots: slots,
+      documents: { cin: { name: 'Identité.pdf' } }
+    }
+    window.publish = changes => onState(structuredClone(Object.assign(state, changes)))
+    window.finemchi = {
+      getState: async () => structuredClone(state),
+      onState: callback => { onState = callback }
+    }
+  }, documentSlots, regionOptions)
+  await page.goto(pageUrl)
+  await page.waitForSelector('#home-side > .readiness:first-child', { visible: true })
+  const heading = () => page.$eval('.readiness h2', el => el.textContent)
+  assert.equal(await heading(), 'Tout est prêt ?')
+  assert.deepEqual(await page.$$eval('.readiness .pill', pills => pills.map(pill => [
+    pill.dataset.section, pill.className, pill.querySelector('b').textContent, pill.lastElementChild.textContent
+  ])), [
+    ['profile', 'pill ok', 'Fiche', 'Remplie'],
+    ['destinations', 'pill ok', 'Pays', '2 pays · 2 régions'],
+    ['ai', 'pill bad', 'Cerebras', 'Clé API refusée'],
+    ['documents', 'pill warn', 'PDF', '1/5 prêts']
+  ])
+  assert.deepEqual(await page.$$eval('.readiness .pill, .readiness .dot', elements =>
+    [...new Set(elements.map(el => getComputedStyle(el).borderRadius))]), ['0px'])
+
+  for (const [width, columns] of [[600, 2], [480, 1]]) {
+    await page.setViewport({ width, height: 760 })
+    assert.deepEqual(await page.$eval('.readiness .pills', grid => [
+      getComputedStyle(grid).gridTemplateColumns.split(' ').length, grid.scrollWidth <= grid.clientWidth
+    ]), [columns, true])
+  }
+  await page.setViewport({ width: 1080, height: 760 })
+
+  for (const section of ['profile', 'destinations', 'ai', 'documents']) {
+    await page.click(`.readiness [data-section=${section}]`)
+    await page.waitForSelector(`#settings-panel[data-section=${section}]`, { visible: true })
+    await page.click('[data-view=home]')
+  }
+
+  const aiStatus = () => page.$eval('.readiness [data-section=ai]', el => el.className)
+  await page.evaluate(() => window.publish({ aiStatus: 'timeout' }))
+  assert.equal(await aiStatus(), 'pill warn')
+  await page.evaluate(documents => window.publish({ aiStatus: 'ok', documents }),
+    Object.fromEntries(documentSlots.map(({ id }) => [id, { name: `${id}.pdf` }])))
+  assert.equal(await aiStatus(), 'pill ok')
+  assert.equal(await heading(), 'Tout est prêt')
+  await page.evaluate(() => window.publish({ ai: { mode: 'off', provider: 'cerebras' }, aiStatus: 'no-key' }))
+  assert.equal(await aiStatus(), 'pill off')
+  assert.equal(await heading(), 'Tout est prêt')
+
+  const destinationsStatus = () => page.$eval('.readiness [data-section=destinations]', el => [el.className, el.lastElementChild.textContent])
+  await page.evaluate(() => window.publish({ destinations: [' '] }))
+  assert.deepEqual(await destinationsStatus(), ['pill ok', '0 pays · 2 régions'])
+  assert.equal(await heading(), 'Tout est prêt')
+  await page.evaluate(() => window.publish({ regions: [] }))
+  assert.deepEqual(await destinationsStatus(), ['pill warn', '0 pays · 0 région'])
+})
+
+test('destinations : classe cinq régions, bloque les doublons et enregistre dans l’ordre des rangs', async t => {
+  const browser = await puppeteer.launch({ channel: 'chrome', headless: true, args: ['--disable-background-networking'] })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  await page.evaluateOnNewDocument(options => {
+    const state = { regions: ['asie-est'], regionOptions: options }
+    window.regionSaves = []
+    window.finemchi = {
+      getState: async () => structuredClone(state),
+      onState: () => {},
+      setRegions: async ids => {
+        window.regionSaves.push(ids)
+        state.regions = ids
+        return structuredClone(state)
+      }
+    }
+  }, regionOptions)
+  await page.goto(pageUrl)
+  await page.waitForSelector('#sections [data-section=destinations]', { visible: true })
+  await page.click('#sections [data-section=destinations]')
+  await page.waitForSelector('#regions-form', { visible: true })
+  const slots = '#regions-form select'
+  const values = () => page.$$eval(slots, selects => selects.map(select => select.value))
+  const disabled = id => page.$$eval(`${slots} option[value="${id}"]`, options => options.map(option => option.disabled))
+
+  assert.equal(await page.$eval('#regions-title', heading => heading.textContent), 'Régions préférées')
+  assert.deepEqual(await page.$$eval(slots, selects => selects.map(select => select.labels[0].textContent)),
+    ['1re région', '2e région', '3e région', '4e région', '5e région'])
+  const expectedOptions = [['', 'Aucune'], ...regionOptions.map(({ id, label }) => [id, label])]
+  assert.deepEqual(await page.$$eval(slots, selects => selects.map(select => [...select.options].map(option => [option.value, option.text]))),
+    Array(5).fill(expectedOptions))
+  assert.deepEqual(await values(), ['asie-est', '', '', '', ''])
+  assert.deepEqual(await disabled('asie-est'), [false, true, true, true, true])
+
+  await page.select('#region-4', 'europe-ouest')
+  assert.deepEqual(await disabled('europe-ouest'), [true, true, true, true, false])
+  await page.select('#region-3', 'europe-ouest')
+  assert.deepEqual(await values(), ['asie-est', '', '', '', 'europe-ouest'])
+  await page.select('#region-0', '')
+  assert.deepEqual(await disabled('asie-est'), [false, false, false, false, false])
+  await page.select('#region-1', 'asie-est')
+  await page.click('#regions-form button[type=submit]')
+  await page.waitForFunction(() => document.querySelector('#region-0').value === 'asie-est')
+  assert.deepEqual(await page.evaluate(() => window.regionSaves), [['asie-est', 'europe-ouest']])
+  assert.deepEqual(await values(), ['asie-est', 'europe-ouest', '', '', ''])
 })
 
 test('accueil : affiche le lot, permet de modifier une réponse et ouvre un PDF à la fois', async t => {
