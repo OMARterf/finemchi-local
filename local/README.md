@@ -25,12 +25,14 @@ La description détaillée de chaque écran, de ses actions et de ses messages s
 ## Premier parcours
 
 1. Dans **Réglages → Ma fiche**, remplissez les 15 champs et cliquez sur **Enregistrer ma fiche**. Le niveau d’anglais, le numéro de CIN, la ville de résidence, la date de naissance et l’engagement sont facultatifs.
-2. Dans **Réglages → Destinations**, saisissez jusqu’à trois pays, du 1er au 3e choix. Une ligne vide vaut « Aucun ».
+2. Dans **Réglages → Destinations**, saisissez jusqu’à trois pays, du 1er au 3e choix, et choisissez-les dans la liste proposée. Une saisie hors liste doit être confirmée avec **Garder « … » tel quel**. Une ligne vide vaut « Aucun ».
 3. Dans **Réglages → Documents**, glissez un PDF sur chacune des cinq cases (scolarité ou carte étudiant, CIN, certificat d’anglais, engagement sur l’honneur, charte), ou cliquez sur une case pour le choisir. Chaque fichier fait au plus 20 Mo ; Finemchi en garde une copie sous son nom d’origine, et c’est ce nom que Google Forms affiche. Le dépôt se fait par glisser-déposer dans la fenêtre « Insert file » de Google.
 4. Sur l’**Accueil**, collez le lien du formulaire et son heure d’ouverture, puis cliquez sur **Programmer**. Finemchi ouvre le lien 20 secondes avant l’heure et le recharge jusqu’à l’ouverture : toutes les 3 secondes avant l’heure, puis chaque seconde. Il abandonne si le formulaire ne s’ouvre pas dans l’heure.
 5. Dès l’ouverture, Finemchi remplit chaque page. Les questions qu’il ne sait pas remplir s’affichent ensemble sur l’Accueil ; répondez à chacune avec **OK**. Sur la dernière page, vérifiez les réponses dans Chrome, puis cliquez vous-même sur **Envoyer**.
 
 Un seul formulaire est suivi à la fois : programmer un nouveau lien remplace le précédent.
+
+Avant le lancement, l’Accueil pose en bulles dorées les infos obligatoires de la fiche encore vides, ainsi que les destinations si aucune n’est classée. Répondez avec **OK** ; pour la faculté et les destinations, **Compléter** ouvre le réglage.
 
 ### Renseigner la fiche et les pays
 
@@ -80,7 +82,7 @@ WhatsApp est désactivé par défaut. Dans **Réglages → WhatsApp**, activez *
 
 ### Connecter le compte Google
 
-Finemchi ouvre lui-même le **Chrome installé** (et non un Chrome d’automatisation), avec son propre profil sous `dataDir\chrome`, puis s’y branche. Google accepte donc la connexion dans cette fenêtre, et la session est gardée d’un lancement à l’autre. Pour les formulaires nécessitant un compte Google (dépôt de fichiers notamment), utilisez une fois **Ouvrir Google** dans **Réglages → WhatsApp**, bloc **Chrome pour les formulaires**, et connectez-vous. Chrome s’ouvre au lancement de l’application, et le branchement sur un autre Chrome se trouve sous « Avancé ». Ce Chrome se ferme avec l’application. Si Chrome refuse de démarrer, fermez la fenêtre Chrome de Finemchi restée ouverte, puis réessayez.
+Finemchi ouvre lui-même le **Chrome installé** (et non un Chrome d’automatisation), avec son propre profil sous `dataDir\chrome`, puis s’y branche. Google accepte donc la connexion dans cette fenêtre, et la session est gardée d’un lancement à l’autre. Pour les formulaires nécessitant un compte Google (dépôt de fichiers notamment), utilisez une fois **Ouvrir Google** dans **Réglages → WhatsApp**, bloc **Chrome pour les formulaires**, et connectez-vous. Chrome s’ouvre au lancement de l’application, et le branchement sur un autre Chrome se trouve sous « Avancé ». Ce Chrome se ferme avec l’application, après fermeture de ses onglets, et se rouvre toujours sur un seul onglet vierge, sans proposer de restaurer les pages, même après un plantage. Si Chrome refuse de démarrer, fermez la fenêtre Chrome de Finemchi restée ouverte, puis réessayez.
 
 Pour utiliser un autre Chrome à la place (facultatif), lancez une **instance séparée** avec un profil de données distinct :
 

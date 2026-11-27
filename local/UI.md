@@ -114,6 +114,16 @@ Pendant et après le remplissage, la carte affiche :
 
 Un formulaire passe à « Envoi à vérifier » quand l'application a été fermée alors qu'il était prêt.
 
+### Infos du compte à compléter (Existant)
+
+Tant qu'aucun formulaire n'est en cours de remplissage, programmé et en attente compris, l'Accueil fait un bilan de la fiche et pose une bulle par info manquante, sous la carte du formulaire.
+
+- **Quelles infos** : chaque champ obligatoire de **Ma fiche** encore vide (ceux au-dessus de « Facultatif »), plus **Destinations** si aucun pays n'est classé. Les documents PDF n'y figurent pas : la colonne latérale affiche déjà « à compléter ».
+- **Forme** : la même bulle que les questions, bordée d'or et avec un liseré doré à gauche pour la distinguer. Titre : le nom du champ ; aide : « Info du compte à compléter avant le lancement. ».
+- **Réponse** : une case de texte, ou la liste de choix pour Statut, Année d'études, Comité local et Programme, puis **OK**. La valeur est enregistrée dans la fiche (« Prénom enregistré. ») et la bulle disparaît. Réponse vide : « Réponds avant de valider. ».
+- **Faculté** et **Destinations** n'ont qu'un bouton **Compléter**, qui ouvre leur réglage : la faculté demande une confirmation, les destinations un classement.
+- Les bulles disparaissent dès qu'un formulaire est en cours de remplissage et reviennent ensuite si une info manque toujours. Au tout premier lancement, une fiche entièrement vide ouvre directement **Ma fiche**.
+
 ### Questions (Existant)
 
 Après le remplissage automatique d'une page, toutes les questions restantes de cette page s'affichent ensemble, une carte par question. La carte de programmation passe alors sous les questions.
@@ -330,7 +340,7 @@ Messages : « Paramètres IA enregistrés. », « Clé enregistrée effacée. Un
 | Choisis au moins une discussion WhatsApp. / Connecte WhatsApp avant de démarrer la surveillance. | Écoute démarrée trop tôt |
 | Historique incomplet pour …. Vérifie les messages anciens dans WhatsApp. | Plus de 50 messages manqués |
 
-**Chrome pour les formulaires** (toujours visible) : en « Chrome dédié », Finemchi lance lui-même le Chrome installé avec son profil `dataDir\chrome` et s'y branche ; Google y accepte la connexion. Ce Chrome se ferme avec l'application. Chrome s'ouvre au lancement de l'application. Le bloc montre l'état du Chrome utilisé, avec la phrase d'aide « Finemchi ouvre son propre Chrome. Connecte-toi une fois à Google ici. » puis **Ouvrir Google**, toujours visible en premier. Le branchement sur un autre Chrome est replié par défaut sous « Avancé : utiliser un autre Chrome » (élément `<details>`) : il contient le champ « Adresse de cette instance Chrome » (`http://127.0.0.1:9222`) avec **Utiliser ce Chrome**, et **Utiliser Chrome dédié**. Messages : « La connexion Chrome doit utiliser un port local. », « Aucun Chrome trouvé à cette adresse. Inutile en temps normal : Finemchi ouvre son propre Chrome. », « Termine le formulaire ouvert avant de changer de session Chrome. », « Reconnecte la session Chrome existante avant de reprendre. », « Chrome n'a pas pu démarrer : ferme la fenêtre Chrome de Finemchi déjà ouverte, puis réessaie. », « Google Chrome est introuvable. Installe-le puis réessaie. ».
+**Chrome pour les formulaires** (toujours visible) : en « Chrome dédié », Finemchi lance lui-même le Chrome installé avec son profil `dataDir\chrome` et s'y branche ; Google y accepte la connexion. Ce Chrome se ferme avec l'application : ses onglets sont d'abord fermés, puis Chrome. Chrome s'ouvre au lancement de l'application, toujours sur un seul onglet vierge, sans rouvrir les anciens onglets ni afficher « Restaurer les pages ? », même après un plantage ou un arrêt forcé. Le bloc montre l'état du Chrome utilisé, avec la phrase d'aide « Finemchi ouvre son propre Chrome. Connecte-toi une fois à Google ici. » puis **Ouvrir Google**, toujours visible en premier. Le branchement sur un autre Chrome est replié par défaut sous « Avancé : utiliser un autre Chrome » (élément `<details>`) : il contient le champ « Adresse de cette instance Chrome » (`http://127.0.0.1:9222`) avec **Utiliser ce Chrome**, et **Utiliser Chrome dédié**. Messages : « La connexion Chrome doit utiliser un port local. », « Aucun Chrome trouvé à cette adresse. Inutile en temps normal : Finemchi ouvre son propre Chrome. », « Termine le formulaire ouvert avant de changer de session Chrome. », « Reconnecte la session Chrome existante avant de reprendre. », « Chrome n'a pas pu démarrer : ferme la fenêtre Chrome de Finemchi déjà ouverte, puis réessaie. », « Google Chrome est introuvable. Installe-le puis réessaie. ».
 
 ## Cycle de vie d'un formulaire
 
