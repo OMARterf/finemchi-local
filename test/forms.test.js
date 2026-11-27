@@ -164,10 +164,23 @@ test('classement : un pays enregistré absent laisse place au premier pays de la
   assert.equal(matchRankedDestination(question, ['Espagne'], { regionIds:['europe-ouest'] }), 'Germany : 2')
 })
 
-test('classement : le repli régional écarte les pays déjà utilisés ou réservés à un autre rang', () => {
+test('classement : un pays enregistré absent cède sa place au suivant de la fiche, puis aux régions, sans pays déjà utilisé', () => {
   const question = { label:'Pays de premier choix', kind:'choice', options:['Germany : 2', 'CH – Suisse', 'France'] }
   const destinations = ['Espagne', 'Switzerland']
-  assert.equal(matchRankedDestination(question, destinations, { regionIds:['europe-ouest'], usedCountries:['DE – Allemagne'] }), 'France')
+  assert.equal(matchRankedDestination(question, destinations, { regionIds:['europe-ouest'], usedCountries:['DE – Allemagne'] }), 'CH – Suisse')
+  assert.equal(matchRankedDestination(question, destinations, { regionIds:['europe-ouest'], usedCountries:['DE – Allemagne', 'Suisse'] }), 'France')
+})
+
+test('classement : France, Italie absentes, Espagne monte au 1er rang puis les régions suivent dans l’ordre', () => {
+  const options = ['MA – Maroc', 'Ivory Coast', 'Tchéquie', 'États-Unis', 'Espagne', 'Portugal']
+  const regionIds = ['europe-nord', 'europe-sud', 'europe-ouest', 'europe-est', 'afrique-nord']
+  const used = []
+  const picks = ['1er', '2eme', '3eme', '4eme', '5eme'].map(rank => {
+    const pick = matchRankedDestination({ label:`Quelle est votre pays de ${rank} choix ?`, kind:'choice', options }, ['France', 'Italie', 'Espagne'], { regionIds, usedCountries:used })
+    if (pick) used.push(pick)
+    return pick
+  })
+  assert.deepEqual(picks, ['Espagne', 'Portugal', 'Tchéquie', 'MA – Maroc', null])
 })
 
 test('classement : essaie la région suivante et renvoie null si le pays enregistré reste sans repli', () => {
@@ -288,7 +301,8 @@ test('grille Google : un choix déjà pris sur une autre ligne est signalé clai
     ${item('Classez vos destinations', row('1er choix') + row('2e choix'))}<button type="submit">Envoyer</button></form></html>`
   page.on('request', request => request.url() === url && request.method() === 'GET'
     ? request.respond({ contentType:'text/html; charset=utf-8', body }) : request.abort())
-  await assert.rejects(prepareLocalForm(page, { url }, { destinations:['Espagne', 'Espagne'] }), /« Espagne » est déjà choisi sur une autre ligne/)
+  // La fiche ne répète jamais un pays : le doublon vient ici d'une réponse donnée sur la carte.
+  await assert.rejects(prepareLocalForm(page, { url }, { destinations:['Espagne'] }, { ask:answerEach(() => 'Espagne') }), /« Espagne » est déjà choisi sur une autre ligne/)
 })
 
 test('Chrome suit tous les rangs et deux sections homonymes, puis attend Envoyer sans POST', async t => {
@@ -1197,15 +1211,10 @@ for (const [mode, name] of [['assisted', 'Assisté'], ['auto', 'IA']]) {
     const result = await prepareLocalForm(page, { url }, profile, { ai:{ mode }, ask:questions => asked.push(...questions) })
     const selected = await page.$$eval('[role=radio][aria-checked=true]', options => options.map(option => option.dataset.value))
     assert.equal(result.status, 'ready')
-    if (mode === 'assisted') {
-      assert.deepEqual(asked.map(({ label, suggestedAnswer }) => ({ label, value:suggestedAnswer })), expected)
-      assert.deepEqual(result.answers, [])
-      assert.deepEqual(selected, [])
-    } else {
-      assert.deepEqual(asked, [])
-      assert.deepEqual(result.answers, expected)
-      assert.deepEqual(selected, expected.map(({ value }) => value))
-    }
+    // Le classement est rempli sans carte, même en Assisté : attendre une validation ferait perdre le rang.
+    assert.deepEqual(asked, [])
+    assert.deepEqual(result.answers, expected)
+    assert.deepEqual(selected, expected.map(({ value }) => value))
     assert.equal(stats.posts, 0)
   })
 }

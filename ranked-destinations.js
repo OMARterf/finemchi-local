@@ -37,12 +37,16 @@ export function matchRankedDestination(question, destinations = [], { regionIds 
   if (index === undefined) return undefined
   const saved = index < 3 ? destinations[index]?.trim() : ''
   if (saved && question.kind === 'text') return saved
-  if (saved) {
-    const matches = options.filter(option => sameChoice(option, saved))
+  // Les pays des rangs précédents leur restent réservés ; ceux des rangs suivants peuvent monter.
+  const taken = [...usedCountries, ...destinations.slice(0, Math.min(index, 3))]
+  const free = option => !rankedCountryIsUsed(option, index, [], taken)
+  // Un pays enregistré absent cède sa place au suivant du classement, puis aux régions, sans laisser de trou.
+  for (const country of destinations.slice(index, 3).map(value => value?.trim()).filter(Boolean)) {
+    const matches = options.filter(option => sameChoice(option, country) && free(option))
     if (matches.length) return matches.length === 1 ? matches[0] : null
   }
   for (const region of regionIds) {
-    const option = options.find(option => regionOf(option) === region && !rankedCountryIsUsed(option, index, destinations, usedCountries))
+    const option = options.find(option => regionOf(option) === region && free(option))
     if (option !== undefined) return option
   }
   if (saved) return null

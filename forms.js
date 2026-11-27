@@ -737,17 +737,12 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
         }
         if (question.dropdown && !question.options.length) throw new LocalFormError('Les choix de cette liste ne sont pas disponibles dans Google Forms : ' + question.label)
         const rank = rankedDestinationIndex(question.label, question.options)
-        const usedCountries = rank !== undefined && regionIds.length ? usedRankedCountries(rank) : []
+        const usedCountries = rank !== undefined ? usedRankedCountries(rank) : []
         const ranked = matchRankedDestination(question, profile.destinations, { regionIds, usedCountries })
         const markAmbiguous = () => ambiguous.add(question.token)
         const exchange = ranked === undefined ? matchExchangeField(question, profile.fields ?? [], markAmbiguous) : undefined
         const answer = question.kind === 'file' ? pdfCandidates(question, documents).selected :
           ranked !== undefined ? ranked : exchange !== undefined ? exchange : matchSaved(question, profile, markAmbiguous)
-        if (ranked && ai?.mode === 'assisted') {
-          rankedSuggestions.set(question.token, { rank, value:ranked })
-          unresolved.push({ ...question, selected:current.selected })
-          continue
-        }
         if (answer === null || answer === undefined || answer === '') {
           unresolved.push({ ...question, selected:current.selected })
           continue
