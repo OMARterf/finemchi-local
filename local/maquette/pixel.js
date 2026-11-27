@@ -96,13 +96,6 @@
     q34b: chair(9, ['5. 15n 4.', ...Array(14).fill('4. 17n 3.'), '1. 21n 2.', '2. 19n 3.']),
     back: chair(9, ['4. 16n 4.', ...Array(14).fill('3. 18n 3.'), '1. 22n 1.', '2. 20n 2.'])
   }
-  // Un tour complet : face, ¾, profil, ¾ dos, dos, puis l'autre côté (mêmes dessins retournés).
-  const TURN = [['front'], ['q34'], ['side'], ['q34b'], ['back'], ['q34b', true], ['side', true], ['q34', true]].map(([view, left]) => {
-    const behind = view === 'q34b' || view === 'back' // dossier devant le personnage
-    const body = sprite(left ? flip(SEATED[view]) : SEATED[view])
-    const seat = sprite(left ? flip(CHAIRS[view]) : CHAIRS[view])
-    return behind ? [at(body, 10, 2), at(seat, 10, 2)] : [at(seat, 10, 2), at(body, 10, 2)]
-  })
 
   // ---------- Expressions et gestes (coordonnées du dessin de face) ----------
   const closed = [[9, 5, 'ss'], [9, 17, 'ss'], [10, 5, 'ee'], [10, 17, 'ee']]
@@ -124,9 +117,6 @@
     if (!memo.has(key)) memo.set(key, sprite(put(STAND, edits), [], 6))
     return at(memo.get(key), 10, y)
   }
-  const chairFront = at(sprite(CHAIRS.front), 10, 2)
-  const chairSide = sprite(flip(CHAIRS.side))
-  const pulled = x => at(chairSide, x, 2) // chaise de profil, dossier côté personnage : il la tire par le dossier depuis la gauche
   const HEART = sprite(['.rr.rr.', 'rrrrrrr', 'rrrrrrr', '.rrrrr.', '..rrr..', '...r...'])
   const HEART_SMALL = sprite(['.r.r.', 'rrrrr', '.rrr.', '..r..'])
   const f = (ms, ...layers) => ({ ms, layers })
@@ -135,35 +125,47 @@
   const QUESTION = ['aaa', '..a', '.aa', '...', '.a.']
   const CROSS = ['X.X', '.X.', 'X.X']
 
+  // Images ChatGPT affichées telles quelles : bandes d'images 48×32 (sprites/*.png, faites par le script de découpe).
+  // Les convertir en grille de lettres abîmait le visage : ses pixels ne tombent sur aucune grille régulière.
+  const strip = (src, n) => Array.from({ length: n }, (_, i) => ({ img: src, i, n }))
+  // ?v= : à augmenter quand on refait une bande, sinon le navigateur garde l'ancienne image en cache.
+  const SPIN = strip('sprites/tour-chaise.png?v=2', 16)
+  // Planche « attente » (24 PNG de ChatGPT, reference/chatgpt/attente-24) :
+  // 0 repos, 1 clin d'œil, 2-4 tire la chaise, 5-7 s'assoit, 8-10 se lève, 11 chaise partie (poussière),
+  // 12-18 stéthoscope et cœur (14 petit, 15 grand, 16 petit, 17 éclat), 19-23 sourit, ferme longtemps les yeux, les rouvre.
+  const A = strip('sprites/attente.png?v=2', 24)
+  // Rechargement : course sur place, 8 images (4 et 8 = en l'air).
+  const RUN = strip('sprites/recharge.png?v=1', 8)
+  // Prêt : se tient droit, s'accroupit, saute bras levés (4 = en l'air), atterrit, pouce levé (8).
+  const JOY = strip('sprites/pret.png?v=1', 8)
+
   // ---------- Boucle d'attente (~35 s) : de longues pauses debout entre la chaise et le cœur, pour rester discret ----------
-  const turnMs = [280, 230, 190, 160, 130, 110, 95, 90, 90, 95, 110, 130, 160, 190, 230, 280]
+  // Deux tours complets : ça accélère puis ça ralentit (220 ms → 70 ms → 220 ms par image).
+  const turnMs = Array.from({ length: SPIN.length * 2 }, (_, i) => Math.round(70 + 150 * (1 - Math.sin(Math.PI * i / (SPIN.length * 2 - 1)))))
   const swoosh = n => dots('z', ...(n % 2 ? [[6, 12], [6, 16], [37, 14]] : [[6, 14], [37, 12], [37, 16]]))
-  const beat = (ms, big) => f(ms, me([...lookRight, ...armRight]), big ? at(HEART, 40, 19) : at(HEART_SMALL, 41, 20), ...(big ? dots('X', [44, 16], [47, 18], [40, 17]) : []))
   const WAIT = [
-    f(3000, me()), f(140, me(closed)), f(2500, me()),
-    f(260, pulled(-27), me(armLeft)), f(200, pulled(-20), me(armLeft)), f(500, pulled(-13), me(armLeft)),
-    f(220, chairFront, me()),
-    f(600, ...TURN[0]),
-    ...turnMs.map((ms, n) => f(ms, ...TURN[(n + 1) % 8], ...swoosh(n))),
-    f(900, ...TURN[0]),
-    f(260, chairFront, me()),
-    f(200, me(), ...dots('z', [12, 30], [17, 31], [24, 29], [30, 31], [34, 30])),
-    f(4000, me()), f(140, me(closed)), f(2500, me()),
-    f(160, me(lookRight), at(HEART_SMALL, 41, 20)),
-    f(400, me(lookRight), at(HEART, 40, 19)),
-    ...[0, 1, 2].flatMap(() => [beat(150, true), beat(120, false), beat(150, true), beat(520, false)]),
-    f(300, me(lookRight), at(HEART_SMALL, 41, 20)),
-    f(3500, me())
+    f(3000, A[0]), f(140, A[1]), f(2500, A[0]),
+    f(300, A[2]), f(300, A[3]), f(400, A[4]), f(250, A[5]), f(300, A[6]), f(400, A[7]),
+    f(600, SPIN[0]),
+    ...turnMs.map((ms, n) => f(ms, SPIN[(n + 1) % SPIN.length], ...swoosh(n))),
+    f(900, SPIN[0]),
+    f(400, A[7]), f(400, A[8]), f(250, A[9]), f(250, A[10]), f(400, A[11]),
+    f(3000, A[0]), f(140, A[1]), f(1500, A[0]),
+    f(400, A[12]), f(400, A[13]),
+    ...[0, 1, 2].flatMap(() => [f(300, A[14]), f(150, A[15]), f(250, A[16])]),
+    f(500, A[17]), f(400, A[18]),
+    f(300, A[19]), f(1500, A[20]), f(150, A[21]), f(1200, A[22]), f(300, A[23]),
+    f(2000, A[0])
   ]
 
   // loop = tourne tant que l'état dure ; sinon joue « plays » fois puis s'arrête sur la dernière image.
   const STATES = {
     idle: { plays: 3, frames: [f(1300, me()), f(140, me(closed)), f(0, me())] },
     wait: { loop: true, frames: WAIT },
-    reload: { loop: true, frames: [f(140, me(), raw(['b', 'b'], 36, 8)), f(140, me(run, 2), raw(['b', 'b'], 36, 7))] },
+    reload: { loop: true, frames: RUN.map(img => f(110, img)) },
     fill: { loop: true, frames: [0, 1, 2].map(n => f(150, me([...closed, ...clipboard(n * 2)]))) },
     ask: { plays: 4, frames: [f(320, me(handUp), raw(QUESTION, 38, 1)), f(320, me(wave), raw(QUESTION, 38, 1))] },
-    ready: { plays: 1, frames: [f(120, me(smile)), f(120, me(smile, 1), ...dots('v', [8, 6], [37, 4], [39, 10])), f(120, me(smile, 1), ...dots('v', [8, 6], [37, 4], [39, 10])), f(120, me(smile)), f(120, me(smile, 1), ...dots('v', [7, 3], [38, 6])), f(0, me(smile), ...dots('v', [8, 6], [37, 4], [39, 10]))] },
+    ready: { plays: 1, frames: [f(300, JOY[0]), f(200, JOY[1]), f(120, JOY[2]), f(260, JOY[3]), f(160, JOY[4]), f(200, JOY[5]), f(250, JOY[6]), f(0, JOY[7])] },
     sad: { plays: 3, frames: [f(500, me([...closed, ...frown]), raw(CROSS, 38, 2)), f(500, me([...closed, ...frown, ...tear]), raw(CROSS, 38, 2))] }
   }
   // Les « z » montent pendant la sieste de début d'attente : ajoutés à la première image debout.
@@ -171,7 +173,11 @@
 
   function svg ({ layers }) {
     const grid = Array.from({ length: H }, () => Array(W).fill('.'))
-    for (const { grid: g, x, y } of layers) {
+    let images = ''
+    for (const { img, i, n } of layers.filter(layer => layer.img)) {
+      images += `<svg width="${W}" height="${H}" viewBox="${i * W} 0 ${W} ${H}"><image href="${img}" width="${n * W}" height="${H}"/></svg>`
+    }
+    for (const { grid: g, x, y } of layers.filter(layer => !layer.img)) {
       g.forEach((row, r) => row.forEach((ch, c) => {
         const gx = x + c
         const gy = y + r
@@ -187,7 +193,7 @@
         x = end
       }
     })
-    return `<svg viewBox="0 0 ${W} ${H}" shape-rendering="crispEdges" aria-hidden="true">${rects}</svg>`
+    return `<svg viewBox="0 0 ${W} ${H}" shape-rendering="crispEdges" aria-hidden="true">${images}${rects}</svg>`
   }
 
   let current, timer
@@ -227,5 +233,12 @@
   }
 
   // sheet(état) : toutes les images d'un état en SVG, pour les relire d'un coup (maquette seulement).
-  window.pixel = { mascot, typeLogo, sheet: name => STATES[name].frames.map(svg) }
+  // refs() : dessins de référence (grilles de lettres) pour l'export PNG de maquette/reference/.
+  const refs = () => ({
+    'debout-face': me().grid,
+    ...Object.fromEntries(Object.entries(SEATED).map(([view, rows]) => [`assis-${view}`, sprite(rows).grid])),
+    ...Object.fromEntries(Object.entries(CHAIRS).map(([view, rows]) => [`chaise-${view}`, sprite(rows).grid])),
+    coeur: HEART.grid
+  })
+  window.pixel = { mascot, typeLogo, sheet: name => STATES[name].frames.map(svg), refs }
 })()

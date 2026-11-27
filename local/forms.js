@@ -37,13 +37,17 @@ function inspect() {
   if (!form) return { error: 'Le formulaire Google est inaccessible.' }
   const visible = element => element.getClientRects().length > 0 && getComputedStyle(element).visibility !== 'hidden' && !element.closest('[hidden], [aria-hidden="true"]')
   const value = element => element.dataset.value ?? element.dataset.answerValue ?? element.getAttribute('aria-label') ?? element.innerText.trim()
-  const questions = [...form.querySelectorAll('[role=listitem]')].map((item, index) => ({ item, index })).filter(({ item }) => visible(item) && item.getBoundingClientRect().height > 0).map(({ item, index }) => { // Google garde l'e-mail des pages précédentes dans un bloc de hauteur nulle
+  const questions = [...form.querySelectorAll('[role=listitem]')].map((item, index) => ({ item, index })).filter(({ item }) => visible(item) && item.getBoundingClientRect().height > 0).flatMap(({ item: listitem, index }) => { // Google garde l'e-mail des pages précédentes dans un bloc de hauteur nulle
+    // Grille Google : une question par ligne (« Titre — 1er choix »), chacune avec ses seules colonnes.
+    const rows = [...listitem.querySelectorAll('[role=radiogroup], [role=group]')].filter(row => visible(row) && row.getAttribute('aria-label'))
+    return (rows.length > 1 ? rows.map((row, position) => ({ item:row, row, index:index + '_' + position })) : [{ item:listitem, index }]).map(({ item, row, index }) => {
     const token = item.dataset.finemchiQuestion ??= crypto.randomUUID()
-    const heading = item.querySelector('[role=heading], legend')?.innerText ?? ''
+    const heading = listitem.querySelector('[role=heading], legend')?.innerText ?? ''
     const input = item.querySelector('textarea, input:not([type=hidden])')
-    const label = (heading || input?.getAttribute('aria-label') || '').replace(/\s*\*\s*$/, '').trim()
-    const description = item.querySelector('[data-description], .z12JJ, .gubaDc')?.innerText.trim() ?? ''
-    const required = heading.includes('*') || item.querySelector('[aria-required=true], [required]') !== null
+    const title = (heading || input?.getAttribute('aria-label') || '').replace(/\s*\*\s*$/, '').trim()
+    const label = row ? title + ' — ' + row.getAttribute('aria-label').trim() : title
+    const description = listitem.querySelector('[data-description], .z12JJ, .gubaDc')?.innerText.trim() ?? ''
+    const required = row ? row.getAttribute('aria-required') === 'true' || heading.includes('*') : heading.includes('*') || item.querySelector('[aria-required=true], [required]') !== null
     const file = !!item.querySelector('input[type=file], [data-upload], [aria-label*="Add file"], [aria-label*="Ajouter un fichier"]') || /^(add file|ajouter un fichier|upload file|importer un fichier)$/i.test(item.querySelector('[role=button], button')?.innerText.trim() ?? '')
     const list = item.querySelector('[role=listbox]')
     const selector = list ? '[role=option]' : item.querySelector('[role=radio]') ? '[role=radio]' : '[role=checkbox]'
@@ -75,6 +79,7 @@ function inspect() {
         .concat(item.innerText.split(/\n+/).map(line => line.trim()).filter(line => /^[^\n]+\.pdf$/i.test(line))) :
       selectedChoices.length ? selectedChoices : displayed && !placeholder(displayed) ? [displayed] : []
     return { token, index, label, description, required, kind, options, selected, dropdown: !!list, checkbox: kind === 'choice' && selector === '[role=checkbox]', email: text?.name === 'emailAddress' || text?.type === 'email' }
+  })
   })
   const buttons = [...form.querySelectorAll('button, [role=button]')].filter(button => visible(button) && !button.disabled && button.getAttribute('aria-disabled') !== 'true')
   form.querySelectorAll('[data-finemchi-role]').forEach(element => delete element.dataset.finemchiRole)
@@ -172,12 +177,15 @@ async function ensureVisible(page) {
 async function questionItem(page, question) {
   const changed = 'La question a changé pendant la préparation : ' + question.label
   if (!/^[a-f\d-]{36}$/i.test(question.token)) throw new LocalFormError(changed)
-  const items = await page.$$(`${formSelector} [role=listitem][data-finemchi-question="${question.token}"]`)
+  const items = await page.$$(`${formSelector} [data-finemchi-question="${question.token}"]`)
   const [item] = items
   if (items.length !== 1 || !await item.evaluate((root, expected) => {
-    const heading = root.querySelector('[role=heading], legend')?.innerText ?? ''
+    // Une ligne de grille porte son propre repère : son libellé est « Titre — ligne ».
+    const row = root.matches('[role=radiogroup], [role=group]') ? root.getAttribute('aria-label').trim() : null
+    const heading = (row ? root.closest('[role=listitem]') : root).querySelector('[role=heading], legend')?.innerText ?? ''
     const input = root.querySelector('textarea, input:not([type=hidden])')
-    const label = (heading || input?.getAttribute('aria-label') || '').replace(/\s*\*\s*$/, '').trim()
+    const title = (heading || input?.getAttribute('aria-label') || '').replace(/\s*\*\s*$/, '').trim()
+    const label = row ? title + ' — ' + row : title
     return root.isConnected && root.getBoundingClientRect().height > 0 && !root.closest('[hidden], [aria-hidden="true"]') && label === expected
   }, question.label)) throw new LocalFormError(changed)
   return item
@@ -416,7 +424,12 @@ async function uploadPdf(page, item, path) {
     while (!input && Date.now() < deadline) {
       for (const frame of page.frames()) {
         if (!/^https:\/\/(?:docs|drive)\.google\.com\/picker(?:[/?#]|$)/.test(frame.url())) continue
-        input = await frame.$('input[type=file]')
+        // Le sélecteur fermé d'une autre question peut rester dans la page : seul celui affiché reçoit le PDF.
+        const element = await frame.frameElement().catch(() => null)
+        const shown = await element?.evaluate(element => element.getClientRects().length > 0).catch(() => false)
+        await element?.dispose()
+        if (!shown) continue
+        input = await frame.$('input[type=file]:not([webkitdirectory])')
         if (input) { pickerFrame = frame; break }
         const tab = await frame.evaluateHandle(() => [...document.querySelectorAll('[role=tab], button')].find(element => /^(upload|importer|téléverser)$/i.test(element.innerText.trim())))
           .catch(() => null)

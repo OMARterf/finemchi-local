@@ -227,6 +227,31 @@ test('liste Google : premier clic ignoré et options remplacées à l’ouvertur
   assert.equal(await page.$eval('[role=option][aria-selected=true]', element => element.dataset.value), 'Espagne')
 })
 
+test('grille Google : chaque ligne de classement reçoit sa destination', async t => {
+  const browser = await puppeteer.launch({ channel:'chrome', headless:true, args:['--disable-background-networking'] })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  await page.setRequestInterception(true)
+  const countries = ['Espagne', 'Portugal', 'Tchéquie', 'Aucun']
+  // Comme Google : un radiogroup par ligne, plus une copie mobile masquée aux boutons désactivés.
+  const row = rank => `<div role="radiogroup" aria-label="${rank}" aria-required="true"><span>${rank}</span>${countries.map(country =>
+    `<div role="radio" data-value="${country}" aria-label="${country}, response for ${rank}" aria-checked="false" onclick="this.parentNode.querySelectorAll('[role=radio]').forEach(x=>x.setAttribute('aria-checked',x===this))">○</div>`).join('')}</div>`
+  const body = `<html><meta charset="utf-8"><h1>Test</h1><form action="./formResponse">
+    ${item('Classez vos destinations', `${['1er choix', '2e choix', '3e choix'].map(row).join('')}
+      <div aria-hidden="true">${countries.map(() => '<div role="radio" data-value="" aria-disabled="true" aria-checked="false"></div>').join('')}</div>`)}
+    <button type="submit">Envoyer</button></form></html>`
+  page.on('request', request => {
+    if (request.method() === 'POST') return request.abort()
+    if (request.url() === url) return request.respond({ contentType:'text/html; charset=utf-8', body })
+    return request.abort()
+  })
+  const result = await prepareLocalForm(page, { url }, { destinations:['Portugal', 'Espagne'] }, { ask:() => assert.fail('Chaque rang a une réponse') })
+  assert.equal(result.status, 'ready')
+  assert.deepEqual(result.answers.map(answer => [answer.label, answer.value]), [
+    ['Classez vos destinations — 1er choix', 'Portugal'], ['Classez vos destinations — 2e choix', 'Espagne'], ['Classez vos destinations — 3e choix', 'Aucun']])
+  assert.deepEqual(await page.$$eval('[role=radiogroup]', rows => rows.map(row => row.querySelector('[aria-checked=true]')?.dataset.value)), ['Portugal', 'Espagne', 'Aucun'])
+})
+
 test('Chrome suit tous les rangs et deux sections homonymes, puis attend Envoyer sans POST', async t => {
   const browser = await puppeteer.launch({ channel:'chrome', headless:true, args:['--disable-background-networking'] })
   t.after(() => browser.close())
@@ -996,4 +1021,60 @@ test('mode IA : une question obligatoire vide arrête le remplissage avant Suiva
   const result = await prepareLocalForm(page, { url }, { fields:[] }, { ai:{ mode:'auto', suggest:async () => new Map() }, ask:() => assert.fail('Le mode IA ne pose jamais de question') })
   assert.deepEqual(result.empty, ['Inconnue'])
   assert.equal(result.notice, 'Question obligatoire sans réponse : complète-la dans Chrome, puis continue le formulaire.')
+})
+
+test('sélecteur Google : valide avec le bouton « Importer », pas avec l’onglet du même nom', async t => {
+  const folder = await mkdtemp(join(tmpdir(), 'local-picker-onglet-'))
+  t.after(() => rm(folder, { recursive:true, force:true }))
+  const pdf = join(folder, 'charte.pdf')
+  await writeFile(pdf, '%PDF-1.4')
+  const browser = await puppeteer.launch({ channel:'chrome', headless:true, args:['--disable-background-networking'] })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  await page.setRequestInterception(true)
+  page.on('request', request => {
+    if (request.method() === 'POST') return request.abort()
+    if (request.url().startsWith('https://docs.google.com/picker')) return request.respond({ contentType:'text/html', body:`
+      <button role="tab">Importer</button><input type="file" onchange="document.querySelector('#ok').setAttribute('aria-disabled', 'false')">
+      <div role="button" id="ok" aria-disabled="true" onclick="parent.postMessage({ name:document.querySelector('input').files[0].name }, '*')">Importer</div>` })
+    if (request.url() === url) return request.respond({ contentType:'text/html; charset=utf-8', body:`
+      <html><meta charset="utf-8"><h1>Dépôt</h1><form action="./formResponse">
+      ${item('Charte signée', '<button type="button" data-upload onclick="document.querySelector(\'#picker\').hidden=false">Ajouter un fichier</button><iframe id="picker" src="https://docs.google.com/picker" hidden></iframe><div id="attached"></div>')}
+      <button type="submit">Envoyer</button></form>
+      <script>addEventListener('message', event => { document.querySelector('#attached').textContent = event.data.name; document.querySelector('[role=listitem]').dataset.fileName = event.data.name })</script></html>` })
+    return request.abort()
+  })
+  const result = await prepareLocalForm(page, { url }, { fields:[] }, { pdfDirectory:folder, documents:{ charte:{ name:'Charte signée.pdf', file:pdf } } })
+  assert.equal(result.status, 'ready')
+  assert.equal(await page.$eval('#attached', element => element.textContent), 'charte.pdf')
+})
+
+test('sélecteur Google : chaque PDF va dans le sélecteur affiché, jamais dans celui fermé d’une autre question ni dans un champ dossier', async t => {
+  const folder = await mkdtemp(join(tmpdir(), 'local-picker-deux-'))
+  t.after(() => rm(folder, { recursive:true, force:true }))
+  const charte = join(folder, 'charte.pdf'), honneur = join(folder, 'honneur.pdf')
+  await writeFile(charte, '%PDF-1.4')
+  await writeFile(honneur, '%PDF-1.4')
+  const browser = await puppeteer.launch({ channel:'chrome', headless:true, args:['--disable-background-networking'] })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  await page.setRequestInterception(true)
+  const upload = q => `<div role="listitem" id="${q}"><div role="heading">${q === 'q1' ? 'Charte signée' : 'Engagement sur l’honneur'} *</div>
+    <button type="button" data-upload onclick="document.querySelector('#p${q}').hidden=false">Ajouter un fichier</button>
+    <iframe id="p${q}" src="https://docs.google.com/picker?q=${q}" hidden></iframe><div class="attached"></div></div>`
+  page.on('request', request => {
+    if (request.method() === 'POST') return request.abort()
+    const q = new URL(request.url()).searchParams.get('q')
+    if (request.url().startsWith('https://docs.google.com/picker')) return request.respond({ contentType:'text/html', body:
+      `<input type="file" webkitdirectory><input type="file" onchange="parent.postMessage({ q:'${q}', name:this.files[0].name }, '*')">` })
+    if (request.url() === url) return request.respond({ contentType:'text/html; charset=utf-8', body:`
+      <html><meta charset="utf-8"><h1>Dépôt</h1><form action="./formResponse">${upload('q1')}${upload('q2')}<button type="submit">Envoyer</button></form>
+      <script>addEventListener('message', event => { const item = document.getElementById(event.data.q); item.dataset.fileName = event.data.name;
+        item.querySelector('.attached').textContent = event.data.name; document.querySelectorAll('iframe').forEach(frame => frame.hidden = true) })</script></html>` })
+    return request.abort()
+  })
+  const result = await prepareLocalForm(page, { url }, { fields:[] }, { pdfDirectory:folder,
+    documents:{ charte:{ name:'Charte signée.pdf', file:charte }, honneur:{ name:'Engagement.pdf', file:honneur } } })
+  assert.equal(result.status, 'ready')
+  assert.deepEqual(await page.$$eval('.attached', list => list.map(element => element.textContent)), ['charte.pdf', 'honneur.pdf'])
 })

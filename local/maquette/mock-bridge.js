@@ -45,7 +45,7 @@
   const scenes = {
     first: () => ({ ...base(), profile: { fields: [] }, documents: Object.fromEntries(slots.map(([id]) => [id, null])), destinations: [], ai: { mode: 'off', provider: 'deepseek', keyPresent: false }, aiStatus: '' }),
     idle: () => base(),
-    waiting: () => ({ ...base(), schedule: { url: LINK, at: now() + 8000, status: 'waiting', reloads: 0 } }),
+    waiting: () => ({ ...base(), schedule: { url: LINK, at: now() + 180000, status: 'waiting', reloads: 0 } }),
     reloading: () => ({ ...base(), schedule: { url: LINK, at: now() - 9000, status: 'reloading', reloads: 3 } }),
     filling: () => ({ ...base(), schedule: opened(), activeJob: job('preparing') }),
     pdf: () => ({ ...base(), schedule: opened(), activeJob: job('question'), questions: [pdfQuestion()] }),
