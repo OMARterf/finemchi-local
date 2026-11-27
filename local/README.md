@@ -104,6 +104,14 @@ L’application ne soumet pas automatiquement les formulaires. Elle garde une tr
 
 Depuis le dossier `local`, `npm.cmd test` lance les tests de l’application. Les scénarios Chrome utilisent des formulaires de test pour vérifier les listes déroulantes, le classement, les sections successives et l’arrêt sur **Envoyer**.
 
+Pour essayer le moteur sur un vrai formulaire sans passer par l’application (fermez-la d’abord, elle partage le même Chrome) :
+
+```powershell
+node outils/moteur-labo.mjs <lien du formulaire> --vider --tours 3
+```
+
+Il reprend votre fiche et vos documents, répond aux cartes avec la première option, et n’envoie jamais le formulaire. Options : `--vider` efface le brouillon Google avant chaque tour, `--sans-pdf` ne dépose aucun PDF, `--ville <ville>` ajoute une ville de résidence en mémoire seulement, et `--trace` enregistre une capture et l’état de la fenêtre de dépôt en cas d’erreur. `outils/listes-labo.mjs` teste seulement les listes déroulantes de la page affichée, et `outils/etat-onglet.mjs` indique si l’onglet est visible.
+
 Pour tester le premier lancement avec des données vierges :
 
 ```powershell

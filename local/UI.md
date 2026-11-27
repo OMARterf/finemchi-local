@@ -135,13 +135,18 @@ Après le remplissage automatique d'une page, toutes les questions restantes de 
 | Valeur illisible (AAAA-MM-JJ ou JJ/MM/AAAA) : … | Date ou heure mal saisie |
 | Google Forms n'a pas retenu la réponse : … | Google a ignoré la saisie |
 | Google Forms signale une réponse invalide : … | Valeur refusée par le formulaire |
+| « … » est déjà choisi sur une autre ligne : cette grille n'accepte qu'une réponse par colonne (…). | Grille limitée à une réponse par colonne, valeur déjà cochée sur une autre ligne |
+| Google Forms n'a pas retenu le choix pour cette liste : … | Liste déroulante restée vide après 3 tentatives d'ouverture |
+| Chrome est réduit ou caché : affiche la fenêtre du formulaire, puis reprends. | Fenêtre Chrome réduite que Finemchi n'a pas pu réafficher |
+
+Une grille Google affiche une carte par ligne, intitulée « Titre — ligne » (par exemple « Classez vos destinations — 1er choix »).
 
 ### Fenêtre « Quel PDF pour cette question ? » (Existant)
 
 Elle s'ouvre quand une question de dépôt de fichier ne correspond à aucune case de Documents, ou à plusieurs. La carte de la question porte aussi un bouton **Choisir un PDF** pour la rouvrir.
 
 - Le libellé de la question et sa description.
-- La liste des PDF déposés dans Documents, sous le nom de leur case. Sans PDF : « Aucun PDF disponible dans tes documents. ».
+- La liste des PDF déposés dans Documents, sous le nom de leur case. Le fichier est déposé dans Google sous son nom d'origine, par glisser-déposer dans la fenêtre « Insert file ». Sans PDF : « Aucun PDF disponible dans tes documents. ».
 - Boutons **Fermer**, **Laisser vide** et **OK**.
 - Erreurs : « Choisis un PDF disponible. », « Google Forms ne confirme pas la pièce jointe « … ». ».
 
