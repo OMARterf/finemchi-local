@@ -252,6 +252,7 @@ Une colonne de rubriques mène à chaque panneau. Chacune affiche un compteur : 
 « Trois choix, du 1er au 3e. Une ligne vide = Aucun. » Trois champs (**1er choix**, **2e choix**, **3e choix**) et **Enregistrer le classement**.
 
 - Un pays saisi deux fois affiche « Un pays apparaît deux fois. » et grise le bouton.
+- Chaque champ propose la liste des pays en français pendant la saisie. Une saisie hors liste affiche « Choisis un pays dans la liste ou confirme ta saisie. », grise le bouton et propose **Garder « … » tel quel**. Une saisie qui correspond à un pays, sans tenir compte des majuscules ni des accents, est enregistrée avec le nom officiel (« japon » → « Japon »).
 - Pour une question de 4e ou 5e choix, ou pour un choix vide, Finemchi coche l'option « Aucun » (ou « None ») si le formulaire la propose.
 - Messages : « Classement enregistré. », « Trois destinations au plus. », « Destinations invalides. ».
 

@@ -95,6 +95,14 @@ const exchangeOptions = () => state.exchangeOptions ?? { committees: [], faculti
 const documentSlots = () => state.documentSlots ?? []
 const readyDocuments = () => documentSlots().filter(({ id }) => state.documents?.[id]).length
 const searchKey = value => value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+const regionNames = new Intl.DisplayNames(['fr'], { type: 'region', fallback: 'none' })
+// Codes ISO réservés qui ne désignent pas un pays.
+const nonCountries = new Set(['EU', 'EZ', 'QO', 'UN', 'XA', 'XB', 'ZZ'])
+const countryNames = [...new Set(Array.from({ length: 676 }, (_, i) => String.fromCharCode(65 + Math.floor(i / 26), 65 + i % 26))
+  .filter(code => !nonCountries.has(code)).map(code => regionNames.of(code)).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'fr'))
+const countryByKey = new Map(countryNames.map(name => [searchKey(name), name]))
+// Saisies hors liste confirmées par l'utilisateur (contrat libre, détails de période...).
+const keptDestinations = new Set()
 
 function update(selector, html) {
   const element = $(selector)
@@ -652,11 +660,14 @@ async function saveProfile() {
 
 function destinationsView() {
   const values = destinationsDraft ?? state.destinations ?? []
+  for (const value of state.destinations ?? []) if (value.trim()) keptDestinations.add(searchKey(value))
   return `<h1>Destinations</h1><p>Trois choix, du 1er au 3e. Une ligne vide = Aucun.</p>
     <form id="destinations-form">
       <div class="kv">${['1er', '2e', '3e'].map((rank, index) => `<label for="dest-${index}">${rank} choix</label>
-        <input id="dest-${index}" name="destination" value="${esc(values[index])}" placeholder="Aucun" aria-describedby="dest-error">`).join('')}</div>
+        <input id="dest-${index}" name="destination" value="${esc(values[index])}" placeholder="Aucun" list="country-list" autocomplete="off" aria-describedby="dest-error">`).join('')}</div>
+      <datalist id="country-list">${countryNames.map(name => `<option value="${esc(name)}">`).join('')}</datalist>
       <p id="dest-error" class="error-text" aria-live="polite"></p>
+      <div id="dest-keep" class="faculty-suggestions"></div>
       <div class="actions"><button class="btn go" type="submit">Enregistrer le classement</button></div>
     </form>`
 }
@@ -665,10 +676,13 @@ function validateDestinations(form) {
   const inputs = [...form.elements.namedItem('destination')]
   const keys = inputs.map(input => input.value.trim() ? searchKey(input.value) : null)
   const duplicates = keys.filter((key, index) => key !== null && keys.indexOf(key) !== index)
-  inputs.forEach((input, index) => input.setAttribute('aria-invalid', String(duplicates.includes(keys[index]))))
-  $('#dest-error').textContent = duplicates.length ? 'Un pays apparaît deux fois.' : ''
-  form.querySelector('[type=submit]').disabled = Boolean(duplicates.length)
-  return !duplicates.length
+  const unknown = keys.filter(key => key !== null && !countryByKey.has(key) && !keptDestinations.has(key))
+  inputs.forEach((input, index) => input.setAttribute('aria-invalid', String(duplicates.includes(keys[index]) || unknown.includes(keys[index]))))
+  $('#dest-error').textContent = unknown.length ? 'Choisis un pays dans la liste ou confirme ta saisie.' : duplicates.length ? 'Un pays apparaît deux fois.' : ''
+  update('#dest-keep', inputs.map((input, index) => unknown.includes(keys[index])
+    ? `<button type="button" class="btn quiet" data-dest-keep="${index}">Garder « ${esc(input.value.trim())} » tel quel</button>` : '').join(''))
+  form.querySelector('[type=submit]').disabled = Boolean(duplicates.length || unknown.length)
+  return !duplicates.length && !unknown.length
 }
 
 function documentsView() {
@@ -978,7 +992,7 @@ document.addEventListener('submit', async event => {
       break
     case 'destinations-form': {
       if (!validateDestinations(form)) break
-      const destinations = new FormData(form).getAll('destination').map(value => value.trim())
+      const destinations = new FormData(form).getAll('destination').map(value => countryByKey.get(searchKey(value)) ?? value.trim())
       await dispatch({ type: 'destinations.save', destinations }, 'Classement enregistré.')
       break
     }
@@ -1017,6 +1031,10 @@ document.addEventListener('click', async event => {
   if (target.dataset.section) return navigate('settings', target.dataset.section)
   if (mode && mode !== ai().mode) return dispatch({ type: 'ai.save', mode, provider: ai().provider, key: '' })
   if (facultyValue) return confirmFaculty(facultyValue)
+  if (target.dataset.destKeep) {
+    keptDestinations.add(searchKey($(`#dest-${target.dataset.destKeep}`).value))
+    return validateDestinations($('#destinations-form'))
+  }
   if (documentPick) return run(async () => {
     const path = await bridge.choosePdf()
     if (path) await dispatch({ type: 'documents.set', slot: documentPick, path })
