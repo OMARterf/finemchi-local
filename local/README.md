@@ -95,7 +95,7 @@ L’application ne soumet pas automatiquement les formulaires. Elle garde une tr
 
 ## Limites connues
 
-- Les grilles Google (« Grille à choix multiples ») et l’option « Autre » ne sont pas remplies : complétez-les dans Chrome.
+- Chaque ligne d’une grille Google (« Grille à choix multiples ») est traitée comme une question à part, « Titre — ligne » : une grille de classement (« 1er choix », « 2e choix »…) reprend vos destinations. L’option « Autre » n’est pas remplie : complétez-la dans Chrome.
 - Le Journal n’affiche que le dernier message, pas l’historique des questions posées.
 - Le branchement sur un Chrome existant (`http://127.0.0.1:9222`) n’est pas gardé après un redémarrage de l’application.
 
