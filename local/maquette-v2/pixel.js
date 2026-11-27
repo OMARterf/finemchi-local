@@ -246,5 +246,62 @@
     ...Object.fromEntries(Object.entries(CHAIRS).map(([view, rows]) => [`chaise-${view}`, sprite(rows).grid])),
     coeur: HEART.grid
   })
-  window.pixel = { mascot, typeLogo, sheet: name => STATES[name].frames.map(svg), refs }
+  // ---------- L'étudiante accoudée sur « Réglages actifs » (sprites/etudiante.png, 19 images 56 × 47) ----------
+  // 0-3 attente (repos, clin d'œil, coude qui glisse, se rattrape), 4-6 regard (gauche, centre, droite),
+  // 7-10 Manuel (crayon qui glisse et rattrapé), 11-14 Assisté (se penche trop, se rattrape), 15-18 IA (pose de robot, craque, sourit).
+  const SW = 56
+  const SH = 47
+  const sf = (n, ms) => ({ n, ms })
+  const STUDENT = {
+    idle: [sf(0, 3200), sf(1, 160), sf(0, 2600), sf(2, 450), sf(3, 350), sf(0, 2400), sf(1, 160), sf(0, 120), sf(1, 160)],
+    off: [sf(7, 500), sf(8, 260), sf(9, 400), sf(10, 900)],
+    assisted: [sf(11, 300), sf(12, 280), sf(13, 420), sf(14, 700)],
+    auto: [sf(15, 400), sf(16, 400), sf(17, 1200), sf(18, 900)]
+  }
+  const LOOK = { off: 4, assisted: 5, auto: 6 }
+  const pose = n => `<svg viewBox="${n * SW} 0 ${SW} ${SH}" aria-hidden="true"><image href="sprites/etudiante.png?v=1" width="${19 * SW}" height="${SH}"/></svg>`
+  let shown = 0
+  let looking = null
+  let studentTimer
+  const paint = n => { shown = n; document.querySelectorAll('[data-student]').forEach(box => { box.innerHTML = pose(n) }) }
+  // Joue une suite d'images ; la dernière d'une suite non bouclée rend la main à l'attente.
+  function act (frames, loop) {
+    clearTimeout(studentTimer)
+    if (still()) return paint(looking ?? 0)
+    let i = 0
+    const next = () => {
+      if (looking != null) return paint(looking)
+      if (i === frames.length) return loop ? (i = 0, next()) : act(STUDENT.idle, true)
+      const { n, ms } = frames[i++]
+      paint(n)
+      studentTimer = setTimeout(next, ms)
+    }
+    next()
+  }
+  // Appelé après chaque rendu de la colonne : redessine une case recréée, démarre l'attente la 1re fois.
+  function student () {
+    if (studentTimer === undefined) return act(STUDENT.idle, true)
+    document.querySelectorAll('[data-student]:empty').forEach(box => { box.innerHTML = pose(shown) })
+  }
+  const modeButton = target => target.closest?.('[data-mode]')
+  addEventListener('pointerover', ({ target }) => {
+    const button = modeButton(target)
+    if (!button || looking === LOOK[button.dataset.mode]) return
+    looking = LOOK[button.dataset.mode]
+    clearTimeout(studentTimer)
+    paint(looking)
+  })
+  addEventListener('pointerout', ({ target, relatedTarget }) => {
+    if (!modeButton(target) || modeButton(relatedTarget ?? document.body)) return
+    looking = null
+    act(STUDENT.idle, true)
+  })
+  addEventListener('click', ({ target }) => {
+    const button = modeButton(target)
+    if (!button) return
+    looking = null
+    act(STUDENT[button.dataset.mode] ?? STUDENT.idle, false)
+  })
+
+  window.pixel = { mascot, typeLogo, student, sheet: name => STATES[name].frames.map(svg), refs }
 })()

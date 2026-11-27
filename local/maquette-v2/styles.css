@@ -474,7 +474,7 @@ body:has(#home-view:not([hidden]) .mascot-stage[data-on]) .top .mascot{ display:
    Maquette v2 : habillage « pixel » (cadres à coins en escalier, police pixel, étapes cochées).
    Tout ce qui suit surcharge la maquette v1 ; les thèmes et le mouvement restent ceux du dessus.
    ===================================================================== */
-:root{ --pixel:"Pixelify Sans",var(--mono); }
+:root{ --pixel:"Pixelify Sans",var(--mono); --digits:"Press Start 2P",var(--mono); }
 :root,[data-theme="dark"]{ --ground:#0c1211; --pane:#111a18; --raise:#1a2522; --line-2:#3a4a46; }
 
 /* Cadre pixel : bordure pleine, coins coupés en escalier (clip-path) + un pixel intérieur à chaque coin (dégradés). */
@@ -508,8 +508,10 @@ body:has(#home-view:not([hidden]) .mascot-stage[data-on]) .top .mascot{ display:
 .brand-mark::before{ left:0; bottom:0; width:6px; height:6px; }
 .brand-mark::after{ right:0; top:0; width:6px; height:6px; }
 .name{ font:700 26px/1 var(--pixel); letter-spacing:.02em; }
-.avatar{ width:44px; height:44px; overflow:hidden; flex:none; }
-.avatar svg{ display:block; height:44px; width:auto; margin-left:-22px; }
+/* Le personnage occupe les lignes 7 à 32 du sprite : on coupe le vide du haut (7 × 1,375 ≈ 10 px) pour que la case, centrée par la barre, le soit aussi. */
+.avatar{ width:44px; height:34px; overflow:hidden; flex:none; }
+/* Dans les sprites, le personnage est centré à x = 22 sur 48 : à 44 px de haut (×1,375), son centre tombe à 30 px. */
+.avatar svg{ display:block; height:44px; width:auto; margin:-10px 0 0 -8px; }
 .tab{ display:inline-flex; align-items:center; gap:var(--s2); font-size:17px; color:var(--dim); border-bottom-width:4px; padding:0 var(--s3); margin:0 var(--s1); }
 .tab .ico{ width:20px; height:20px; }
 .tab[aria-current="page"]{ color:var(--text); }
@@ -545,7 +547,7 @@ body:has(#home-view:not([hidden]) .mascot-stage[data-on]) .top .mascot{ display:
 h1{ font:700 clamp(30px,3.4vw,44px)/1.15 var(--pixel); letter-spacing:0; }
 .job-title{ font-size:17px; margin-top:var(--s1); }
 .schedule-info{ font-size:15px; color:var(--text); margin-bottom:var(--s4); }
-.schedule-info b{ font-family:var(--pixel); font-size:17px; }
+.schedule-info b{ font:400 13px var(--digits); }
 
 /* Étapes : coche au-dessus, trait épais, libellé centré dessous */
 .steps{ gap:var(--s2); margin-top:var(--s6); }
@@ -564,14 +566,15 @@ h1{ font:700 clamp(30px,3.4vw,44px)/1.15 var(--pixel); letter-spacing:0; }
 .steps li.stopped::before{ background:var(--red); }
 
 /* Personnage ×3, pieds sur le trait de l'étape en cours (le trait est 28 px sous le haut de l'étape). */
-.mascot-stage{ height:96px; transform:translate(-50%, calc(-100% + 30px)); }
+/* +6 px : le personnage est centré à x = 22 sur 48 dans les sprites (×3). +28 px : pieds posés sur le trait. */
+.mascot-stage{ height:96px; transform:translate(calc(-50% + 6px), calc(-100% + 28px)); }
 .work:has(.mascot-stage[data-on]) h1 + .steps,
 .work:has(.mascot-stage[data-on]) .job-title + .steps{ margin-top:84px; }
 
 /* Cases intérieures */
 .schedule-wait{ padding:var(--s5); margin-top:var(--s6); }
 .schedule-wait > p{ font-size:18px; margin:0; }
-.schedule-count{ font:700 clamp(56px,8vw,104px)/1 var(--pixel); color:var(--green); margin:var(--s2) 0 var(--s3); }
+.schedule-count{ font:400 clamp(40px,5vw,72px)/1.2 var(--digits); color:var(--green); margin:var(--s2) 0 var(--s3); }
 .schedule-state{ font:700 18px var(--pixel); padding:6px 16px; }
 .schedule-state.reloading{ font-size:22px; padding:10px 16px; }
 .schedule-wait .note{ font-size:17px; color:var(--text); }
@@ -627,3 +630,10 @@ h1{ font:700 clamp(30px,3.4vw,44px)/1.15 var(--pixel); letter-spacing:0; }
   .brand{ padding-right:var(--s2); }
   .avatar, .tab .ico, .ai-check > .ico{ display:none; }
 }
+
+/* Étudiante accoudée sur le sélecteur de mode (pixel.js › student). Sprite 56 × 47 affiché ×2 ;
+   ses mains sont sur la ligne 44 : -6 px de vide sous elles, -4 px pour qu'elles posent sur le bord. */
+.perch{ position:relative; height:0; }
+.student{ position:absolute; right:12%; bottom:-10px; width:112px; height:94px; pointer-events:none; z-index:2; }
+.student svg{ display:block; width:100%; height:100%; image-rendering:pixelated; }
+@media (max-width: 660px){ .student{ display:none; } }

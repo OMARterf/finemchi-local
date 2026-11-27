@@ -293,10 +293,12 @@ function placeMascot() {
   if (!stage) return
   if (!step) return delete stage.dataset.on
   stage.dataset.on = ''
-  const work = $('.work').getBoundingClientRect()
+  const frame = $('.work')
+  const work = frame.getBoundingClientRect()
   const box = step.getBoundingClientRect()
-  stage.style.left = `${box.left - work.left + box.width / 2}px`
-  stage.style.top = `${box.top - work.top}px`
+  // left/top se comptent depuis l'intérieur de la bordure du cadre (clientLeft/clientTop).
+  stage.style.left = `${box.left - work.left - frame.clientLeft + box.width / 2}px`
+  stage.style.top = `${box.top - work.top - frame.clientTop}px`
 }
 addEventListener('resize', () => placeMascot())
 
@@ -408,7 +410,7 @@ function homeSide() {
     ${scheduledJob ? filled : ''}</section>
     ${job && !scheduledJob ? `<section class="frame"><h2>${icon('link')}Lien reçu</h2>${link(job.url)}${filled}</section>` : ''}
     <section class="kvs frame"><h2>${icon('gear')}Réglages actifs</h2>
-      <div><div class="k">Mode</div><div class="seg wide" role="group" aria-label="Mode">
+      <div><div class="k">Mode</div><div class="perch"><div class="student" data-student aria-hidden="true"></div></div><div class="seg wide" role="group" aria-label="Mode">
         ${Object.entries(modes).map(([value, [label]]) => `<button data-mode="${value}" aria-pressed="${value === ai().mode}">${label}</button>`).join('')}
       </div><p class="mode-help">${mode[1]}</p>
       ${ai().mode !== 'off' && ai().keyPresent === false ? '<p class="note notice-text">Sans clé API, Finemchi utilise le mode Manuel.</p>' : ''}</div>
@@ -837,6 +839,7 @@ function render() {
   update('#monitor', state.whatsappEnabled ? monitor() : '')
   update('#job-lists', jobLists())
   update('#home-side', homeSide())
+  window.pixel?.student()
   syncSegs()
   placeMascot()
   const messages = [state.notice, aiStatusText(state.aiStatus)].filter(Boolean)
