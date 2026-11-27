@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import puppeteer from 'puppeteer'
 import { assertPdf, pdfCandidates } from '../documents.js'
-import { formOpenState, isFormSubmitted, LocalFormAnswerError, prepareLocalForm } from '../forms.js'
+import { formBlockQuestions, formOpenState, isFormSubmitted, LocalFormAnswerError, prepareLocalForm } from '../forms.js'
 import { matchRankedDestination, rankedDestinationIndex } from '../ranked-destinations.js'
 
 const url = 'https://docs.google.com/forms/d/e/local-test/viewform'
@@ -1117,6 +1117,49 @@ test('plusieurs pages : section identique après Suivant refusée, bouton inconn
   const unknown = await localPage(t, `${item('Nom', '<input required>')}<div role="button">Zzz</div>`)
   const result = await prepareLocalForm(unknown.page, { url }, { fields:[{ labels:['Nom'], value:'A' }] }, {})
   assert.equal(result.notice, 'Bouton non reconnu : continue le formulaire dans Chrome.')
+})
+
+test('bloc FB_PUBLIC_LOAD_DATA_ : garde texte, choix, date et fichier, ignore grilles, sections et option « Autre »', () => {
+  const items = [[1, 'Nom', null, 0, [[11, null, 1]]], [2, 'Page 2', null, 8], [3, 'Faculté', null, 3, [[13, [['FMPR'], ['FMPC'], ['', null, null, null, 1]], 0]]],
+    [4, 'Langues', null, 4, [[14, [['Anglais'], ['Espagnol']], 1]]], [5, 'Classement', null, 7, [[15, [['1']], 1]]], [6, 'Né le', null, 9, [[16, null, 1]]], [7, 'CIN', null, 13, [[17, null, 1]]], 'bruit']
+  assert.deepEqual(formBlockQuestions(items), [
+    { label:'Nom', kind:'text', options:[], required:true, checkbox:false },
+    { label:'Faculté', kind:'choice', options:['FMPR', 'FMPC'], required:false, checkbox:false },
+    { label:'Langues', kind:'choice', options:['Anglais', 'Espagnol'], required:true, checkbox:true },
+    { label:'Né le', kind:'date', options:[], required:true, checkbox:false },
+    { label:'CIN', kind:'file', options:[], required:true, checkbox:false }])
+  assert.deepEqual(formBlockQuestions(null), [])
+})
+
+test('appel unique : toutes les pages en un appel dès l’ouverture, l’audit bloque la réponse inventée', async t => {
+  const block = [null, [null, [[1, 'Loisir', null, 0, [[11, null, 1]]], [2, 'Page 2', null, 8], [3, 'Sport', null, 0, [[13, null, 1]]]]]]
+  const { page, stats } = await localPage(t, `<script>window.FB_PUBLIC_LOAD_DATA_ = ${JSON.stringify(block)}</script>
+    <section id="one">${item('Loisir', '<input required>')}<div role="button" jsname="OCpkoe" onclick="document.querySelector('#one').hidden=true; document.querySelector('#two').hidden=false">Suivant</div></section>
+    <section id="two" hidden>${item('Sport', '<input required>')}<div role="button" jsname="M2UYVd">Envoyer</div></section>`)
+  const calls = []
+  const audited = []
+  const result = await prepareLocalForm(page, { url }, { fields:[] }, { ai:{ mode:'auto',
+    suggest:async payload => { calls.push(payload.questions.map(question => question.label)); return decisions(['Loisir', { action:'propose', text:'Lecture' }], ['Sport', { action:'propose', text:'Tennis' }])(payload) },
+    audit:async payload => { audited.push(...payload.answers.map(({ question, answer }) => [question, answer])); return new Map(payload.answers.map(({ id, question }) => [id, question === 'Sport' ? 'invente' : 'correct'])) } },
+  ask:() => assert.fail('Le mode IA ne pose jamais de question') })
+  assert.deepEqual(calls, [['Loisir', 'Sport']])
+  assert.deepEqual(audited, [['Loisir', 'Lecture'], ['Sport', 'Tennis']])
+  assert.equal(await page.$eval('#one input', input => input.value), 'Lecture')
+  assert.equal(await page.$eval('#two input', input => input.value), '')
+  assert.deepEqual(result.empty, ['Sport'])
+  assert.equal(stats.posts, 0)
+})
+
+test('appel unique sans réponse pour une question : l’appel de la page prend le relais', async t => {
+  const block = [null, [null, [[1, 'Loisir', null, 0, [[11, null, 1]]]]]]
+  const { page } = await localPage(t, `<script>window.FB_PUBLIC_LOAD_DATA_ = ${JSON.stringify(block)}</script>${item('Loisir', '<input required>')}<div role="button" jsname="M2UYVd">Envoyer</div>`)
+  const sections = []
+  await prepareLocalForm(page, { url }, { fields:[] }, { ai:{ mode:'auto', suggest:async payload => {
+    sections.push(payload.section)
+    return payload.section === 'Formulaire entier' ? new Map() : decisions(['Loisir', { action:'propose', text:'Lecture' }])(payload)
+  } }, ask:() => assert.fail('Le mode IA ne pose jamais de question') })
+  assert.deepEqual(sections, ['Formulaire entier', 1])
+  assert.equal(await page.$eval('input', input => input.value), 'Lecture')
 })
 
 test('mode IA : une question obligatoire vide arrête le remplissage avant Suivant', async t => {

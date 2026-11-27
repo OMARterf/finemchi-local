@@ -4,18 +4,21 @@
 // Usage : node_modules\.bin\electron outils/banc-ia.mjs [--tours 3] [--fournisseur deepseek|cerebras]
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { suggestFormAnswers } from '../form-ai.js'
+import electron from 'electron'
+import { auditFormAnswers, suggestFormAnswers } from '../form-ai.js'
 
 const args = process.argv.slice(2)
 const option = (name, fallback) => args.includes(name) ? args[args.indexOf(name) + 1] : fallback
 const rounds = Number(option('--tours', 3))
 const provider = option('--fournisseur', 'deepseek')
+// --audit none|low : relit chaque réponse de l'appel unique avec un second appel à verdicts fixes.
+const auditEffort = option('--audit', null)
 
 async function readKey() {
   const env = process.env[provider === 'deepseek' ? 'DEEPSEEK_API_KEY' : 'CEREBRAS_API_KEY']
   if (env) return env
   if (!process.versions.electron) throw Error('Pas de clé : définis DEEPSEEK_API_KEY ou lance le banc via Electron.')
-  const { app, safeStorage } = await import('electron')
+  const { app, safeStorage } = electron
   // La clé est chiffrée avec le « Local State » de l'app : on lit son dossier, sans rien y écrire nous-mêmes.
   app.setPath('userData', join(process.env.APPDATA, 'finemchi-local'))
   await app.whenReady()
@@ -122,6 +125,15 @@ async function ask(questions, apiKey) {
   return { result, status, ms: Math.round(performance.now() - started) }
 }
 
+// Réponse en clair, telle que l'auditeur la verra (jamais d'identifiant).
+function plain(q, d) {
+  if (d.action === 'field') { const field = fields.find(f => f.id === d.fieldId); return { answer: field?.value, source: field?.label } }
+  if (d.action === 'document') return { answer: documents.find(doc => doc.id === d.categoryId)?.label }
+  if (d.optionIds?.length) return { answer: d.optionIds.map(id => q.options[Number(id.slice(1))]).join(' | ') }
+  return { answer: d.text }
+}
+const audit = { caught: 0, missed: 0, alarms: 0, confirmed: 0, ms: [], missedList: [], alarmList: [] }
+
 const apiKey = await readKey()
 const tally = new Map(all.flat().map(q => [q.index, []]))
 const timings = { unique: [], pages: [] }
@@ -131,6 +143,24 @@ for (let round = 1; round <= rounds; round++) {
   timings.unique.push(single.ms)
   console.log(`Tour ${round} · appel unique : ${single.ms} ms (${single.status}), ${single.result.size}/${all.flat().length} décisions`)
   for (const q of all.flat()) tally.get(q.index).push(grade(q, single.result.get(`q${q.index}`)))
+  if (auditEffort) {
+    const checked = all.flat().flatMap(q => {
+      const d = single.result.get(`q${q.index}`)
+      return d && d.action !== 'ask' ? [{ q, verdict: grade(q, d)[0], item: { id: `q${q.index}`, question: q.label, kind: q.kind, ...(q.options ? { options: q.options } : {}), ...plain(q, d) } }] : []
+    })
+    const started = performance.now()
+    let status
+    const verdicts = await auditFormAnswers({ provider, apiKey, fields: fields.map(({ label, value }) => ({ label, value })), documents, destinations, regions,
+      answers: checked.map(c => c.item), effort: auditEffort, onStatus: value => { status = value } })
+    audit.ms.push(Math.round(performance.now() - started))
+    for (const { q, verdict, item } of checked) {
+      const said = verdicts.get(item.id) ?? 'absent'
+      if (verdict === 'faux') said === 'correct' ? (audit.missed++, audit.missedList.push(`${q.label} → ${item.answer}`)) : audit.caught++
+      else if (said === 'correct') audit.confirmed++
+      else { audit.alarms++; audit.alarmList.push(`${q.label} → ${item.answer} (${said})`) }
+    }
+    console.log(`Tour ${round} · audit : ${audit.ms.at(-1)} ms (${status}), ${verdicts.size}/${checked.length} verdicts`)
+  }
   let total = 0
   const perPage = []
   for (const page of all) {
@@ -153,5 +183,11 @@ for (const q of all.flat()) {
 }
 const median = list => [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)]
 console.log(`\nTotal : ${counts.bon} bons, ${counts.faux} faux, ${counts.demande} demandes inutiles, ${counts.rien} sans décision`)
+if (auditEffort) {
+  console.log(`
+Audit (${auditEffort}) : ${audit.caught} erreurs repérées, ${audit.missed} ratées, ${audit.alarms} fausses alertes, ${audit.confirmed} bonnes réponses confirmées · médiane ${median(audit.ms)} ms`)
+  for (const line of new Set(audit.missedList)) console.log('  ratée : ' + line)
+  for (const line of new Set(audit.alarmList)) console.log('  fausse alerte : ' + line)
+}
 console.log(`Temps médian : appel unique ${median(timings.unique)} ms · un appel par page ${median(timings.pages)} ms`)
-if (process.versions.electron) (await import('electron')).app.quit()
+if (process.versions.electron) electron.app.exit(0)

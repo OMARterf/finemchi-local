@@ -1,18 +1,46 @@
 // Lance le vrai moteur (prepareLocalForm) sur un formulaire, avec la fiche enregistrée de l'app, sans l'app ni l'IA.
 // Les questions sans réponse reçoivent la suggestion, sinon la 1re option ou « test ». N'envoie jamais le formulaire.
 // L'app doit être fermée (même profil Chrome). Usage : node outils/moteur-labo.mjs <lien> [--tours 3]
+// --ia auto|assisted : vrai DeepSeek (appel unique, appels par page, audit chronométrés) ; lancer alors via node_modules.binelectron pour lire la clé.
 import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import chrome from '../chrome-launch.js'
 import { prepareLocalForm } from '../forms.js'
+import { auditFormAnswers, suggestFormAnswers } from '../form-ai.js'
 
 const args = process.argv.slice(2)
 const url = args.find(arg => arg.startsWith('https://'))
 const rounds = Number(args[args.indexOf('--tours') + 1]) || 1
 const dataDir = join(process.env.APPDATA, 'finemchi-local', 'data')
 const saved = JSON.parse(readFileSync(join(dataDir, 'state.json'), 'utf8'))
-const profile = { ...saved.profile, destinations: saved.destinations }
+const profile = { ...saved.profile, destinations: saved.destinations, regions: saved.regions }
+let ai
+if (args.includes('--ia')) {
+  const { app, safeStorage } = (await import('electron')).default
+  app.setPath('userData', join(process.env.APPDATA, 'finemchi-local'))
+  await app.whenReady()
+  const provider = saved.ai?.provider ?? 'deepseek'
+  const apiKey = safeStorage.decryptString(readFileSync(join(process.env.APPDATA, 'finemchi-local', 'secrets', provider + '.enc')))
+  const t0 = Date.now()
+  const at = () => String(Date.now() - t0).padStart(6)
+  ai = { mode: args[args.indexOf('--ia') + 1], remembered: {},
+    suggest: async input => {
+      const started = Date.now()
+      const result = await suggestFormAnswers({ ...input, provider, apiKey })
+      console.log(`  [${at()}] IA « ${input.section} » : ${input.questions.length} questions → ${result.size} décisions en ${Date.now() - started} ms`)
+      if (args.includes('--libelles')) console.log('      ' + input.questions.map(q => `${JSON.stringify(q.label)}:${q.kind}:${q.options?.length ?? 0}${result.has(q.id) ? '=' + result.get(q.id).action : ''}`).join(' · '))
+      return result
+    },
+    audit: async input => {
+      const started = Date.now()
+      const result = await auditFormAnswers({ ...input, provider, apiKey })
+      const doubts = input.answers.filter(answer => result.get(answer.id) !== 'correct').map(answer => `${answer.question} → ${answer.answer} (${result.get(answer.id) ?? 'sans verdict'})`)
+      console.log(`  [${at()}] audit : ${input.answers.length} réponses en ${Date.now() - started} ms`)
+      for (const doubt of doubts) console.log('      douteuse : ' + doubt)
+      return result
+    } }
+}
 // --ville X : ajoute en mémoire seulement (pas dans la fiche) une ville de résidence.
 if (args.includes('--ville')) profile.fields = [...(profile.fields ?? []), { labels: ['Ville de résidence', 'Lieu de résidence'], value: args[args.indexOf('--ville') + 1] }]
 
@@ -62,7 +90,7 @@ for (let round = 1; round <= rounds; round++) {
   const started = Date.now()
   try {
     const result = await prepareLocalForm(page, { url }, profile, {
-      documents: args.includes('--sans-pdf') ? {} : saved.documents, pdfDirectory: join(dataDir, 'documents'),
+      documents: args.includes('--sans-pdf') ? {} : saved.documents, pdfDirectory: join(dataDir, 'documents'), ai,
       ask: async (questions, apply) => {
         for (const q of questions) {
           const answer = q.suggestedAnswer ?? (q.kind === 'choice' ? (q.checkbox ? [q.options[0]] : q.options[0]) : q.kind === 'file' ? (args.includes('--sans-pdf') ? null : q.options[0]?.value ?? null) : q.kind === 'date' ? '2000-01-01' : 'test')
@@ -71,7 +99,9 @@ for (let round = 1; round <= rounds; round++) {
         }
       }
     })
-    console.log(`Tour ${round} : ${result.status} en ${Date.now() - started} ms`)
+    console.log(`Tour ${round} : ${result.status} en ${Date.now() - started} ms${result.notice ? ' · ' + result.notice : ''}`)
+    if (result.empty || result.invented) console.log(`  vides : ${(result.empty ?? []).join(' | ') || '—'}
+  inventées par l'IA : ${(result.invented ?? []).join(' | ') || '—'}`)
   } catch (error) {
     console.log(`Tour ${round} : ERREUR « ${error.message} » après ${Date.now() - started} ms`)
     // --trace : capture et état des fenêtres « Google Picker » (dépôt de fichiers) au moment de l'erreur.
@@ -92,3 +122,4 @@ for (let round = 1; round <= rounds; round++) {
 // --essai : module lancé sur la dernière page avant de fermer Chrome (essais à la main).
 if (args.includes('--essai')) await (await import(pathToFileURL(resolve(args[args.indexOf('--essai') + 1])).href)).default(page, dataDir)
 await browser.close()
+if (ai) (await import('electron')).default.app.exit(0)

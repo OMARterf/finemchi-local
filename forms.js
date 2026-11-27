@@ -531,6 +531,22 @@ async function verify(page, question, answer) {
   }
 }
 
+// Google place tout le formulaire (pages suivantes comprises) dans FB_PUBLIC_LOAD_DATA_ dès l'ouverture : [id, libellé, description, type, [[id, options, obligatoire]]].
+const blockKinds = { 0:'text', 1:'text', 2:'choice', 3:'choice', 4:'choice', 5:'choice', 9:'date', 10:'time', 13:'file' }
+export function formBlockQuestions(items) {
+  if (!Array.isArray(items)) return []
+  return items.flatMap(item => {
+    const kind = Array.isArray(item) ? blockKinds[item[3]] : undefined
+    const field = Array.isArray(item?.[4]?.[0]) ? item[4][0] : null
+    if (!kind || !field || typeof item[1] !== 'string' || !item[1].trim()) return []
+    // L'option « Autre » a un libellé vide : elle n'est jamais proposée à l'IA.
+    const options = (Array.isArray(field[1]) ? field[1] : []).map(option => Array.isArray(option) ? option[0] : null).filter(option => typeof option === 'string' && option.trim())
+    if (kind === 'choice' && !options.length) return []
+    return [{ label:item[1].trim(), kind, options:kind === 'choice' ? options : [], required:field[2] === 1, checkbox:item[3] === 4 }]
+  })
+}
+const questionKey = question => [normalizeLabel(question.label), question.kind, ...question.options.map(normalizeLabel)].join('␟')
+
 function aiContext(profile, availableDocuments, regionIds) {
   const vocabulary = new Map([
     ['nom', 'Nom'], ['prenom', 'Prénom'], ['email', 'Email'], ['e mail', 'Email'], ['telephone', 'Téléphone'], ['matricule', 'Matricule'],
@@ -580,6 +596,60 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
     return state
   }
   let state = await readPage(true)
+  // Réponse IA en clair (valeur, option, document) pour l'audit : l'auditeur ne voit jamais d'identifiant.
+  const plainAnswer = (question, decision) => {
+    if (decision.action === 'field') { const field = context.fields.find(item => item.id === decision.fieldId); return field ? { answer:field.value, source:field.label } : null }
+    if (decision.action === 'document') { const document = context.documents.find(item => item.id === decision.categoryId); return document ? { answer:document.label } : null }
+    if (decision.optionIds?.length) { const picks = decision.optionIds.map(id => question.options[Number(/^o(\d+)$/.exec(id)?.[1] ?? -1)]); return picks.every(Boolean) ? { answer:picks.join(' | ') } : null }
+    return typeof decision.text === 'string' && decision.text.trim() ? { answer:decision.text.trim() } : null
+  }
+  // Second avis DeepSeek à verdicts fixes. null : pas d'auditeur, tout est accepté comme avant ; Map vide : audit échoué, rien n'est confirmé.
+  const auditDecisions = entries => {
+    if (typeof ai?.audit !== 'function') return Promise.resolve(null)
+    // Rangs de pays exclus : l'auditeur ignore les pays déjà pris (faux rejets au banc et sur formulaire réel) ; Finemchi les contrôle lui-même.
+    const answers = entries.flatMap(({ id, question, decision }) => {
+      const plain = decision.action === 'ask' || rankedDestinationIndex(question.label, question.options) !== undefined ? null : plainAnswer(question, decision)
+      return plain ? [{ id, question:question.label, kind:question.kind, ...(question.options.length ? { options:question.options } : {}), ...plain }] : []
+    })
+    const unaudited = entries.filter(({ id }) => !answers.some(answer => answer.id === id)).map(({ id }) => [id, 'correct'])
+    if (!answers.length) return Promise.resolve(new Map(unaudited))
+    return ai.audit({ fields:context.fields.map(({ label, value }) => ({ label, value })), documents:context.documents, destinations:context.destinations, regions:context.regions, answers, signal })
+      .then(result => result instanceof Map ? result : new Map(), () => new Map())
+      .then(result => new Map([...unaudited, ...result]))
+  }
+  const verdictOf = (audit, id) => audit.then(result => result === null ? 'correct' : result.get(id))
+  const localGuess = question => {
+    if (question.kind === 'file') return pdfCandidates(question, documents).selected
+    const ranked = matchRankedDestination(question, profile.destinations, { regionIds, usedCountries:[] })
+    if (ranked !== undefined) return ranked
+    const exchange = matchExchangeField(question, profile.fields ?? [], () => {})
+    return exchange !== undefined ? exchange : matchSaved(question, profile, () => {})
+  }
+  // Un seul appel IA pour tout le formulaire, lancé dès l'ouverture pendant que la fiche remplit la page 1 ; l'appel par page reste le secours.
+  let early = null
+  const occurrences = new Map()
+  if (ai?.mode !== 'off' && typeof ai?.suggest === 'function') {
+    const block = formBlockQuestions(await page.evaluate(() => window.FB_PUBLIC_LOAD_DATA_?.[1]?.[1] ?? null).catch(() => null))
+    // Les rangs de pays partent toujours : leur réponse locale dépend des pays déjà pris plus tôt dans le formulaire.
+    const wanted = block.filter(question => { try { return rankedDestinationIndex(question.label, question.options) !== undefined || localGuess(question) == null } catch { return true } })
+    if (wanted.length) {
+      const promise = Promise.resolve().then(() => ai.suggest({ title:state.title, section:'Formulaire entier', ...context, given:[], signal,
+        questions:wanted.map((question, index) => ({ id:`p${index}`, label:question.label, kind:question.kind, required:question.required,
+          options:question.options.map((label, n) => ({ id:`o${n}`, label })), multiple:question.checkbox })) }))
+        .then(result => {
+          const entries = wanted.flatMap((question, index) => result instanceof Map && result.has(`p${index}`) ? [{ id:`p${index}`, question, decision:result.get(`p${index}`) }] : [])
+          const audit = auditDecisions(entries)
+          const byKey = new Map()
+          for (const entry of entries) {
+            const key = questionKey(entry.question)
+            byKey.set(key, [...(byKey.get(key) ?? []), { decision:entry.decision, verdict:verdictOf(audit, entry.id) }])
+          }
+          return byKey
+        }, () => new Map())
+      early = { promise, done:false }
+      promise.then(() => { early.done = true })
+    }
+  }
   while (section++ < 30) {
     if (profile.formTitle && normalizeLabel(state.title) !== normalizeLabel(profile.formTitle)) throw new LocalFormError('Le titre du formulaire diffère de celui du profil.')
     if (!state.questions.length && !state.next && !state.submit) throw new LocalFormError('Aucune question visible dans cette section.')
@@ -763,11 +833,49 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
         }
       }
       const toSuggest = unresolved.filter(question => maySuggest(question) && !decisions.has(`q${question.index}`))
+      const verdicts = new Map()
       if (ai?.mode !== 'off' && typeof ai?.suggest === 'function' && toSuggest.length) {
+        const use = (question, decision, verdict) => {
+          if (decisions.has(`q${question.index}`)) return
+          decisions.set(`q${question.index}`, decision)
+          verdicts.set(`q${question.index}`, verdict)
+        }
+        const askPage = list => {
+          const call = ai.suggest({ title:state.title, section:sectionId, ...context, given:givenAnswers(),
+            questions:list.map(question => aiQuestion(question, question.selected.length ? { current:question.checkbox ? question.selected : question.selected[0] } : {})), signal })
+            .then(result => {
+              const map = result instanceof Map ? result : new Map()
+              return { map, audit:auditDecisions(list.flatMap(question => map.has(`q${question.index}`) ? [{ id:`q${question.index}`, question, decision:map.get(`q${question.index}`) }] : [])) }
+            })
+          call.catch(() => {})
+          return call
+        }
+        const fromPage = ({ map, audit }, list) => {
+          for (const question of list) if (map.has(`q${question.index}`)) use(question, map.get(`q${question.index}`), verdictOf(audit, `q${question.index}`))
+        }
+        // Les questions identiques (quatre « Faculté ») sont reliées dans l'ordre où elles apparaissent.
+        const places = toSuggest.map(question => {
+          const key = questionKey(question)
+          const rank = occurrences.get(key) ?? 0
+          occurrences.set(key, rank + 1)
+          return [key, rank]
+        })
         try {
-          const result = await ai.suggest({ title:state.title, section:sectionId, ...context, given:givenAnswers(),
-            questions:toSuggest.map(question => aiQuestion(question, question.selected.length ? { current:question.checkbox ? question.selected : question.selected[0] } : {})), signal })
-          if (result instanceof Map) for (const [key, decision] of result) if (!decisions.has(key)) decisions.set(key, decision)
+          // Appel unique pas encore revenu : l'appel de la page part aussi, le premier arrivé sert.
+          const pageCall = early && !early.done ? askPage(toSuggest) : null
+          const winner = pageCall ? await Promise.race([early.promise.then(() => 'early'), pageCall.then(() => 'page')]) : early ? 'early' : 'page'
+          if (winner === 'page' && pageCall) fromPage(await pageCall, toSuggest)
+          else {
+            if (early) {
+              const byKey = await early.promise
+              toSuggest.forEach((question, index) => {
+                const entry = byKey.get(places[index][0])?.[places[index][1]]
+                if (entry) use(question, entry.decision, entry.verdict)
+              })
+            }
+            const missing = toSuggest.filter(question => !decisions.has(`q${question.index}`))
+            if (missing.length) fromPage(await (pageCall ?? askPage(missing)), missing)
+          }
         } catch (error) { signal?.throwIfAborted() }
         signal?.throwIfAborted()
       }
@@ -782,8 +890,20 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
         const ranked = rank !== undefined
         let proposal = rankedSuggestions.get(question.token)?.value ?? null
         let sources = []
+        let doubted = false
         if (decision && maySuggest(question)) {
           ({ proposal, sources } = await toProposal(question, decision))
+          // Audit : seule une réponse confirmée « correct » peut être remplie sans toi ; une erreur nette retire même la suggestion.
+          // On n'attend le verdict que si la réponse peut être remplie sans toi ; pour une simple carte, on prend le verdict s'il est déjà arrivé.
+          const pending = Symbol('pending')
+          const mayApply = ai?.mode === 'auto' || decision.action === 'field' || decision.action === 'choice'
+          const audit = decision.remembered || !verdicts.has(`q${question.index}`) ? 'correct' : verdicts.get(`q${question.index}`)
+          const verdict = mayApply ? await audit : await Promise.race([audit, pending])
+          doubted = verdict !== 'correct' && verdict !== pending
+          if (doubted && verdict !== undefined && verdict !== 'incertain') {
+            proposal = null
+            sources = []
+          }
           if (ranked && proposal !== null) {
             const used = usedRankedCountries(rank)
             if ([].concat(proposal).some(option => rankedCountryIsUsed(option, rank, profile.destinations ?? [], used))) {
@@ -800,7 +920,7 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
         const invented = proposal !== null && ['propose', 'draft', 'choice'].includes(decision?.action) && !groundedChoice
         const auto = ai?.mode === 'auto'
         // Une question à rang (« 1er choix ») reste une suggestion : l'utilisateur valide toujours le pays.
-        const apply = proposal !== null && !consent && question.kind !== 'file' &&
+        const apply = proposal !== null && !consent && !doubted && question.kind !== 'file' &&
           (auto || (decision?.remembered && !(ranked && ai?.mode === 'assisted')) ||
             (ai?.mode === 'assisted' && draft === null && !ranked && (decision?.action === 'field' || groundedChoice)))
         const answer = apply ? proposal : null

@@ -4,7 +4,7 @@ import { basename, join } from 'node:path'
 import chromeDriver from './chrome-launch.js'
 import { createRuntimeStore } from './runtime-store.js'
 import { formOpenState, prepareLocalForm, isFormSubmitted, LocalFormAnswerError } from './forms.js'
-import { checkAiKey, suggestFormAnswers } from './form-ai.js'
+import { auditFormAnswers, checkAiKey, suggestFormAnswers } from './form-ai.js'
 import { assertPdf, documentSlots, normalizeLabel, savePdf } from './documents.js'
 import { committees, englishLevels, faculties, programs } from './exchange-options.js'
 import { normalizeRegions, regions } from './regions.js'
@@ -81,6 +81,7 @@ export function createLocalRuntime({
   browserDriver = chromeDriver,
   secrets = { get: async provider => process.env[provider === 'deepseek' ? 'DEEPSEEK_API_KEY' : 'CEREBRAS_API_KEY'] || '', set: async () => { throw Error('Stockage sécurisé indisponible.') }, clear: async () => {} },
   suggest = suggestFormAnswers,
+  audit = auditFormAnswers,
   aiFetch,
   onNotify = () => {},
   scheduleClock = { now: Date.now, setTimeout, clearTimeout }
@@ -95,7 +96,8 @@ export function createLocalRuntime({
   let state = initial()
   let browser, browserOpening, page, currentRun, questionBatch, preparing = false, pendingResume = false, stopped = false, closed = false
   let aiKeyPresent = false
-  let aiRequest
+  // Appel unique, appels par page et audits peuvent tourner ensemble : un changement de réglage les coupe tous.
+  const aiRequests = new Set()
   let aiRevision = 0
   let aiCheck
   let aiStatusRevision = 0
@@ -328,11 +330,11 @@ export function createLocalRuntime({
       const aiKey = aiSettings.mode === 'off' ? '' : await readKey(aiSettings.provider)
       if (run.abort.signal.aborted) return
       const remembered = { ...state.aiRemembered }
-      const ai = aiKey ? { mode: aiSettings.mode, remembered, suggest: async args => {
+      const request = call => async args => {
         if (revision !== aiRevision || run.abort.signal.aborted) return new Map()
         const statusRevision = aiStatusRevision
         const controller = new AbortController()
-        aiRequest = controller
+        aiRequests.add(controller)
         const abort = () => controller.abort()
         run.abort.signal.addEventListener('abort', abort, { once: true })
         const onStatus = code => {
@@ -341,9 +343,10 @@ export function createLocalRuntime({
           state.aiStatus = String(code || '')
           background(save())
         }
-        try { return await suggest({ ...args, provider: aiSettings.provider, apiKey: aiKey, signal: controller.signal, onStatus }) }
-        finally { run.abort.signal.removeEventListener('abort', abort); if (aiRequest === controller) aiRequest = null }
-      } } : { mode: 'off', remembered }
+        try { return await call({ ...args, provider: aiSettings.provider, apiKey: aiKey, signal: controller.signal, onStatus }) }
+        finally { run.abort.signal.removeEventListener('abort', abort); aiRequests.delete(controller) }
+      }
+      const ai = aiKey ? { mode: aiSettings.mode, remembered, suggest: request(suggest), audit: request(audit) } : { mode: 'off', remembered }
       const result = await withAbort(prepareForm(run.page, job, profile, {
         ai,
         ask: (questions, apply, section) => {
@@ -574,7 +577,7 @@ export function createLocalRuntime({
         const key = action.key.trim()
         if (key) await secrets.set(action.provider, key)
         const revision = ++aiRevision
-        aiRequest?.abort()
+        for (const request of aiRequests) request.abort()
         aiCheck?.abort()
         if (key || action.provider !== state.ai.provider || action.mode === 'off') state.aiStatus = ''
         state.ai = { mode: action.mode, provider: action.provider }
@@ -588,7 +591,7 @@ export function createLocalRuntime({
         if (!['deepseek', 'cerebras'].includes(action.provider)) throw Error('Fournisseur IA invalide.')
         await secrets.clear(action.provider)
         const revision = ++aiRevision
-        aiRequest?.abort()
+        for (const request of aiRequests) request.abort()
         const isCurrent = action.provider === state.ai.provider
         if (isCurrent) aiCheck?.abort()
         const savedKey = await readKey(state.ai.provider)
@@ -768,7 +771,7 @@ export function createLocalRuntime({
         const tabs = [takeSchedulePage(), detachActive(), ...pages.values()]
         pages.clear()
         await Promise.all(tabs.map(tab => tab?.close().catch(() => {})))
-        aiRequest?.abort()
+        for (const request of aiRequests) request.abort()
         aiCheck?.abort()
         aiRevision++
         aiStatusRevision++

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { checkAiKey, suggestFormAnswers } from '../form-ai.js'
+import { auditFormAnswers, checkAiKey, suggestFormAnswers } from '../form-ai.js'
 
 const decision = (changes = {}) => ({ id:'q', action:'field', fieldId:'f', optionIds:[], text:null, categoryId:null, question:null, sources:['f'], ...changes })
 const input = { apiKey:'secret', title:'Form', section:1, fields:[{ id:'f', label:'Nom', value:'Alice', secret:'hidden' }], documents:[{ id:'cv', label:'CV', filename:'hidden.pdf' }], questions:[{ id:'q', label:'Nom', kind:'text', options:[], extra:'hidden' }] }
@@ -140,4 +140,31 @@ test('garde une réponse DeepSeek sans sources : field complété, choice et dat
   assert.deepEqual(result.get('t').sources, ['f'])
   assert.equal(result.get('c').action, 'propose')
   assert.deepEqual([result.get('d').action, result.get('d').text], ['propose', 'Alice'])
+})
+
+test('garde un PDF choisi par DeepSeek même quand il cite un champ en justification', async () => {
+  const questions = [{ id:'p', label:'Attestation de niveau linguistique', kind:'file', options:[] }]
+  const result = await suggestFormAnswers({ ...input, questions }, { fetchImpl:async () => reply([
+    decision({ id:'p', action:'document', fieldId:null, categoryId:'cv', sources:['f'] })]) })
+  assert.deepEqual([result.get('p').action, result.get('p').categoryId, result.get('p').sources], ['document', 'cv', []])
+})
+
+test('audit : envoie les réponses en clair et ne garde qu’un verdict connu par réponse connue', async () => {
+  let sent
+  const fetchImpl = async (_, init) => {
+    sent = JSON.parse(init.body)
+    return { ok:true, json:async () => ({ status:'completed', output:[{ content:[{ type:'output_text', text:JSON.stringify({ verdicts:[
+      { id:'a', verdict:'correct' }, { id:'a', verdict:'invente' }, { id:'b', verdict:'peut-etre' }, { id:'c', verdict:'mauvais_document' }, { id:'zz', verdict:'correct' }] }) }] }] }) }
+  }
+  const statuses = []
+  const result = await auditFormAnswers({ apiKey:'secret', fields:[{ id:'f', label:'Nom', value:'Alice' }], documents:[{ id:'cv', label:'CV', file:'secret.pdf' }],
+    answers:[{ id:'a', question:'Nom', kind:'text', answer:'Alice', source:'Nom' }, { id:'b', question:'Lieu', kind:'text', answer:'Rabat' }, { id:'c', question:'Photo', kind:'file', answer:'CV', path:'C:/x.pdf' }],
+    onStatus:code => statuses.push(code) }, { fetchImpl })
+  assert.deepEqual([...result], [['a', 'correct'], ['c', 'mauvais_document']])
+  assert.deepEqual(statuses, ['ok'])
+  const input = JSON.parse(sent.input)
+  assert.deepEqual(input.fields, [{ label:'Nom', value:'Alice' }])
+  assert.deepEqual(input.documents, [{ label:'CV' }])
+  assert.equal(JSON.stringify(input).includes('x.pdf'), false)
+  assert.equal(sent.reasoning.effort, 'none')
 })
