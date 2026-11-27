@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Application Windows locale pour surveiller des discussions et préparer des formulaires",
+  "description": "Application Windows locale pour préparer des Google Forms",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
