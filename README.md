@@ -4,7 +4,7 @@ Application de bureau 100 % locale pour préparer des Google Forms à l’heure 
 
 ## Installer et lancer
 
-Prérequis : Windows 10/11 x64, Node.js 22.12 ou plus récent pour le développement, et Google Chrome installé. L’exécutable empaqueté n’exige pas Node.js. Depuis ce dossier :
+Prérequis : Windows 10/11 x64, Node.js 22.12 ou plus récent pour le développement, et Google Chrome installé. L’exécutable empaqueté n’exige pas Node.js. Depuis la racine du dépôt :
 
 ```powershell
 $env:PUPPETEER_SKIP_DOWNLOAD='1'
