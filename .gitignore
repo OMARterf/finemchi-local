@@ -8,3 +8,4 @@ profile.json.*.tmp
 users/
 .wwebjs_cache/
 .migration-key
+migration-state.tar.gz.gpg
