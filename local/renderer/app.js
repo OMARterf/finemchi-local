@@ -569,6 +569,7 @@ function checkupItems() {
   const items = fields.flatMap(([label, labels], index) =>
     savedField(profileFields(), labels)?.value?.trim() ? [] : [{ id: String(index), label, index }])
   if (!(state.destinations ?? []).some(value => value.trim())) items.push({ id: 'destinations', label: 'Destinations' })
+  if (!(state.regions ?? []).length) items.push({ id: 'regions', label: 'Régions préférées' })
   return items
 }
 

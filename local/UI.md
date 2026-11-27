@@ -118,7 +118,7 @@ Un formulaire passe à « Envoi à vérifier » quand l'application a été ferm
 
 Tant qu'aucun formulaire n'est en cours de remplissage, programmé et en attente compris, l'Accueil fait un bilan de la fiche et pose une bulle par info manquante, sous la carte du formulaire.
 
-- **Quelles infos** : chaque champ de **Ma fiche** encore vide, facultatifs compris (date de naissance en sélecteur de date, engagement et niveau d’anglais en liste), plus **Destinations** si aucun pays n'est classé. Les documents PDF n'y figurent pas : la colonne latérale affiche déjà « à compléter ».
+- **Quelles infos** : chaque champ de **Ma fiche** encore vide, facultatifs compris (date de naissance en sélecteur de date, engagement et niveau d’anglais en liste), plus **Destinations** si aucun pays n'est classé et **Régions préférées** si aucune région n'est classée (ces deux bulles ouvrent le réglage Destinations). Les documents PDF n'y figurent pas : la colonne latérale affiche déjà « à compléter ».
 - **Forme** : la même bulle que les questions, bordée d'or et avec un liseré doré à gauche pour la distinguer. Titre : le nom du champ ; aide : « Info du compte à compléter avant le lancement. ».
 - **Réponse** : une case de texte, ou la liste de choix pour Statut, Année d'études, Comité local et Programme, puis **OK**. La valeur est enregistrée dans la fiche (« Prénom enregistré. ») et la bulle disparaît. Réponse vide : « Réponds avant de valider. ».
 - **Faculté** et **Destinations** n'ont qu'un bouton **Compléter**, qui ouvre leur réglage : la faculté demande une confirmation, les destinations un classement.

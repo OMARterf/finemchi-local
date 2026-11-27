@@ -469,7 +469,7 @@ test('accueil : bulles dorées pour les infos du compte manquantes, avant le lan
   await page.waitForSelector('#checkup .qcard.checkup')
   const cards = () => page.$$eval('#checkup [data-checkup]', cards => cards.map(card => card.dataset.checkup))
   // Toute la fiche compte, champs facultatifs compris (anglais, CIN, ville, date de naissance, engagement).
-  assert.deepEqual(await cards(), ['1', '10', '11', '12', '13', '14', 'destinations'])
+  assert.deepEqual(await cards(), ['1', '10', '11', '12', '13', '14', 'destinations', 'regions'])
   assert.equal(await page.$eval('[data-checkup="13"] input', input => input.type), 'date')
   assert.equal(await page.$eval('[data-checkup="14"] select', select => select.options.length), 2)
   assert.equal(await page.$eval('[data-checkup="destinations"] [data-section]', button => button.dataset.section), 'destinations')
