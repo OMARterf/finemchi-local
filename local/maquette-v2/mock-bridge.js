@@ -29,10 +29,6 @@
       exchangeOptions: options,
       ai: { mode: 'assisted', provider: 'deepseek', keyPresent: true },
       aiStatus: 'ok',
-      whatsappEnabled: wa,
-      whatsapp: { status: 'ready', pairingCode: '', chats: [{ id: '120363041234567890@g.us', name: 'IFMSA Rabat · Exchanges' }, { id: '120363049876543210@g.us', name: 'Promo 5A · Officiel' }, { id: '212612345678@c.us', name: 'Comité local Rabat' }] },
-      selectedChatIds: ['120363041234567890@g.us'],
-      monitoring: wa,
       browser: { mode: 'dedicated', status: 'ready' },
       queue: [], parked: [], cancelled: [],
       schedule: null, activeJob: null, questions: [], notice: ''
@@ -62,8 +58,7 @@
   }
 
   let scene = 'idle'
-  let wa = false
-  try { const saved = JSON.parse(localStorage.getItem('fm-maquette-5') || '{}'); if (saved.scene in scenes) scene = saved.scene; wa = Boolean(saved.wa) } catch {}
+  try { const saved = JSON.parse(localStorage.getItem('fm-maquette-5') || '{}'); if (saved.scene in scenes) scene = saved.scene } catch {}
   let state = scenes[scene]()
   let listener = () => {}
   let ticker
@@ -79,7 +74,7 @@
     tick()
     markBar()
   }
-  function save () { try { localStorage.setItem('fm-maquette-5', JSON.stringify({ scene, wa })) } catch {} }
+  function save () { try { localStorage.setItem('fm-maquette-5', JSON.stringify({ scene })) } catch {} }
   function tick () {
     clearInterval(ticker)
     if (!['waiting', 'reloading'].includes(state.schedule?.status)) return

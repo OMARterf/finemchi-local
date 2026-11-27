@@ -2,7 +2,7 @@
 
 État au 27 novembre 2026.
 
-Finemchi Local est une application de bureau Windows (Electron). On lui donne le lien d'un Google Form et son heure d'ouverture. Elle recharge le lien jusqu'à ce que le formulaire s'ouvre, puis le remplit depuis la fiche de l'utilisateur. Elle s'arrête toujours avant « Envoyer », que l'utilisateur clique lui-même dans Chrome. La surveillance d'un groupe WhatsApp reste disponible en option, mais elle est désactivée par défaut.
+Finemchi Local est une application de bureau Windows (Electron). On lui donne le lien d'un Google Form et son heure d'ouverture. Elle recharge le lien jusqu'à ce que le formulaire s'ouvre, puis le remplit depuis la fiche de l'utilisateur. Elle s'arrête toujours avant « Envoyer », que l'utilisateur clique lui-même dans Chrome.
 
 Ce document décrit chaque écran du dossier `local/` : son rôle, son contenu, ses actions et ses messages. Chaque point est marqué **Existant** (déjà dans le code) ou **Besoin** (attendu mais absent ou incomplet). Depuis le 27 novembre 2026, `renderer/` est l’interface pixel V2 (l’ancienne V1 reste au tag git `ui-v1`). Son design est fixé dans `maquette-v2/DIRECTION.md`.
 
@@ -17,22 +17,21 @@ La fenêtre mesure 1080 × 760 (minimum 840 × 600). Une seule instance tourne �
 - Le choix du thème : **Sombre** (par défaut), **Gris** ou **Clair**, mémorisé sur le PC.
 - Le bouton **Journal**, qui ouvre un panneau latéral. Ce panneau affiche le dernier message du moteur et le statut du dernier appel IA. Sans message : « Aucun événement à afficher. ». **Fermer** ou la touche Échap le referment.
 
-**Bandeau de notification (Existant)** : sous la barre du haut, un bandeau affiche le résultat d'une action (« Fiche enregistrée. ») ou son erreur, en rouge. Il affiche aussi chaque nouveau message du moteur (déconnexion WhatsApp, formulaire déjà envoyé…). Il disparaît après 6,5 secondes.
+**Bandeau de notification (Existant)** : sous la barre du haut, un bandeau affiche le résultat d'une action (« Fiche enregistrée. ») ou son erreur, en rouge. Il affiche aussi chaque nouveau message du moteur (formulaire déjà envoyé, Chrome fermé…). Il disparaît après 6,5 secondes.
 
 **Premier lancement (Existant)** : si la fiche est vide et qu'aucun formulaire n'est en cours ni programmé, l'application s'ouvre sur Réglages.
 
 **Libellés de statut (Existant)** : l'interface affiche des libellés en français.
 
-| Code WhatsApp | Libellé | Code formulaire | Libellé |
-| --- | --- | --- | --- |
-| idle | Non connecté | queued | En attente |
-| connecting | Connexion en cours | preparing | En préparation |
-| pairing | Code prêt, à saisir dans WhatsApp | question | Réponse nécessaire |
-| needsPhone | Liaison à refaire | ready | Prêt à envoyer dans Chrome |
-| syncing | Synchronisation des discussions | paused | En pause |
-| ready | Connecté | uncertain | Envoi à vérifier |
-| disconnected | Déconnecté | cancelled | Annulé |
-| error | Erreur de connexion | | |
+| Code formulaire | Libellé |
+| --- | --- |
+| queued | En attente |
+| preparing | En préparation |
+| question | Réponse nécessaire |
+| ready | Prêt à envoyer dans Chrome |
+| paused | En pause |
+| uncertain | Envoi à vérifier |
+| cancelled | Annulé |
 
 Pour le Chrome des formulaires : « Chrome dédié » ou « Chrome existant », avec « Non ouvert », « Ouvert » ou « Fermé ».
 
@@ -98,7 +97,7 @@ Pendant et après le remplissage, la carte affiche :
 
 - un titre selon l'état : « N questions à répondre », « Remplissage en cours » (avec une barre de progression), « Application des réponses », « Formulaire en pause », « Envoi à vérifier », « Tout est rempli » ou « Prêt dans Chrome » ;
 - le titre du formulaire ;
-- les quatre étapes, soit celles de la programmation, soit pour un lien reçu par WhatsApp : **Lien reçu**, **Remplissage**, **Questions**, **Envoi dans Chrome** ;
+- les quatre étapes de la programmation, ou pour un formulaire relancé : **Lien reçu**, **Remplissage**, **Questions**, **Envoi dans Chrome** ;
 - en rouge, l'erreur qui a mis le formulaire en pause ;
 - un avis du formulaire, par exemple « Question obligatoire sans réponse : complète-la dans Chrome, puis continue le formulaire. » ou « Bouton non reconnu : continue le formulaire dans Chrome. » ;
 - en mode IA, « Réponses proposées par l'IA (à vérifier) · … » et « Questions laissées vides · … » ;
@@ -164,30 +163,19 @@ Elle s'ouvre quand une question de dépôt de fichier ne correspond à aucune ca
 
 Sous la carte principale, deux listes repliables n'apparaissent que si elles contiennent au moins un formulaire.
 
-- **N formulaires en attente** : les formulaires rangés pendant qu'un autre était rempli, et les liens WhatsApp pas encore ouverts. Chaque ligne affiche le titre, le statut, les avis et les listes du mode IA. Ses boutons sont **Reprendre**, **J'ai vérifié l'envoi**, **Préparer à nouveau** et **Annuler**, selon le statut.
+- **N formulaires en attente** : les formulaires rangés pendant qu'un autre était rempli, et les formulaires relancés pas encore ouverts. Chaque ligne affiche le titre, le statut, les avis et les listes du mode IA. Ses boutons sont **Reprendre**, **J'ai vérifié l'envoi**, **Préparer à nouveau** et **Annuler**, selon le statut.
 - **N formulaires annulés · Afficher** : chaque ligne porte un bouton **Relancer**, qui remet le formulaire en file d'attente.
-
-### Surveillance WhatsApp (Existant, si activée)
-
-Ce bloc n'apparaît que si WhatsApp est activé dans les Réglages.
-
-- Le nom du groupe écouté, ou « Aucun groupe sélectionné. ».
-- **Démarrer l'écoute** ou **Arrêter l'écoute**, grisé tant que WhatsApp n'est pas connecté ou qu'aucun groupe n'est choisi.
-- La pastille « En écoute » ou « À l'arrêt », et le lien **Choisir le groupe**.
-
-Les liens Google Forms reçus dans le groupe entrent dans la file d'attente. Ils ne sont ouverts qu'une fois la programmation en cours terminée.
 
 ### Colonne latérale (Existant)
 
 Quand aucun formulaire n’est en cours, le bloc **Tout est prêt ?** affiche quatre boutons carrés en haut de la colonne latérale. Ils indiquent si les champs obligatoires de la fiche sont remplis, le nombre de pays et de régions classés, le fournisseur IA et l’état de sa clé, ainsi que le nombre de PDF prêts sur cinq. Le bouton **Pays** passe au vert dès qu’un pays ou une région est classé. Chaque bouton ouvre la rubrique correspondante des réglages.
 
 - **Formulaire programmé** : le lien, avec **Ouvrir** et **Copier**, ou « Aucun formulaire programmé. ». Une fois le formulaire ouvert, Ouvrir affiche l'onglet du formulaire. La rubrique « N champs remplis depuis ta fiche » liste chaque champ et sa valeur.
-- **Lien reçu** : la même chose pour un formulaire arrivé par WhatsApp.
+- **Lien reçu** : la même chose pour un formulaire relancé.
 - **Réglages actifs** :
   - **Mode**, avec trois boutons **Manuel**, **Assisté** et **IA**, et une phrase d'aide. Le mode change aussitôt.
   - « Sans clé API, Finemchi utilise le mode Manuel. » quand le mode n'est pas Manuel et qu'aucune clé n'est enregistrée.
   - **Documents** : « N/5 PDF prêts », avec « à compléter » ou « ok ».
-  - **WhatsApp** : le statut, si WhatsApp est activé.
   - Le lien **Tous les réglages**.
 
 | Mode | Phrase d'aide |
@@ -231,9 +219,9 @@ Une erreur de remplissage met le formulaire en pause ; il se reprend avec **Repr
 
 ## Réglages
 
-**Rôle** : préparer la fiche, les destinations, les documents, l'IA et, en option, WhatsApp et Chrome.
+**Rôle** : préparer la fiche, les destinations, les documents, l'IA et Chrome.
 
-Une colonne de rubriques mène à chaque panneau. Chacune affiche un compteur : fiche « N/12 », nombre de destinations, documents « N/5 », « Clé active » ou « Sans clé », « Connecté » pour WhatsApp.
+Une colonne de rubriques mène à chaque panneau. Chacune affiche un compteur : fiche « N/12 », nombre de destinations, documents « N/5 », « Clé active » ou « Sans clé ».
 
 ### Ma fiche (Existant)
 
@@ -327,29 +315,9 @@ Après un échec, les questions restantes passent en cartes en mode Assisté. En
 
 Messages : « Paramètres IA enregistrés. », « Clé enregistrée effacée. Une variable d'environnement reste prioritaire. », « Stockage sécurisé indisponible. », « Paramètres IA invalides. ».
 
-### WhatsApp et Chrome (Existant)
+### Chrome (Existant)
 
-**Interrupteur « Surveiller un groupe WhatsApp »** : il est désactivé par défaut. Le désactiver arrête l'écoute et ferme la session WhatsApp. Une fois activé, deux blocs apparaissent.
-
-**Connecter WhatsApp**
-
-- Le statut, le champ **Numéro de téléphone**, **Obtenir un code** et **Utiliser une session existante**.
-- Le code d'association s'affiche sous la forme `ABCD-EFGH` avec **Copier** (« Code copié. »). La consigne suit : « Sur ton téléphone, ouvre WhatsApp, puis Appareils connectés → Connecter un appareil → Connecter plutôt avec un numéro de téléphone. Saisis le code et laisse la fenêtre Chrome de WhatsApp ouverte. ».
-- Parcours : numéro → « Connexion en cours » (une fenêtre Chrome WhatsApp s'ouvre) → code affiché → saisie sur le téléphone → « Synchronisation des discussions » → « Connecté ».
-
-**Groupe à écouter** : un seul groupe, choisi par un bouton radio. **Actualiser** recharge la liste. Liste vide : « Connecte WhatsApp pour afficher tes groupes. » ou « Aucun groupe trouvé. Patiente quelques instants, puis actualise. ».
-
-| Message | Quand |
-| --- | --- |
-| Saisis un numéro international avec son indicatif, par exemple +212600000000. | Numéro invalide |
-| WhatsApp est déjà connecté. | Code demandé déjà connecté |
-| Active WhatsApp dans les réglages. | Action WhatsApp avec l'interrupteur coupé |
-| Liaison WhatsApp à refaire : … | Liaison expirée ou refusée |
-| Discussion WhatsApp inconnue. | Groupe disparu de la liste |
-| Choisis au moins une discussion WhatsApp. / Connecte WhatsApp avant de démarrer la surveillance. | Écoute démarrée trop tôt |
-| Historique incomplet pour …. Vérifie les messages anciens dans WhatsApp. | Plus de 50 messages manqués |
-
-**Chrome pour les formulaires** (toujours visible) : en « Chrome dédié », Finemchi lance lui-même le Chrome installé avec son profil `dataDir\chrome` et s'y branche ; Google y accepte la connexion. Ce Chrome se ferme avec l'application : ses onglets sont d'abord fermés, puis Chrome. Chrome s'ouvre au lancement de l'application, toujours sur un seul onglet vierge, sans rouvrir les anciens onglets ni afficher « Restaurer les pages ? », même après un plantage ou un arrêt forcé. Le bloc montre l'état du Chrome utilisé, avec la phrase d'aide « Finemchi ouvre son propre Chrome. Connecte-toi une fois à Google ici. » puis **Ouvrir Google**, toujours visible en premier. Le branchement sur un autre Chrome est replié par défaut sous « Avancé : utiliser un autre Chrome » (élément `<details>`) : il contient le champ « Adresse de cette instance Chrome » (`http://127.0.0.1:9222`) avec **Utiliser ce Chrome**, et **Utiliser Chrome dédié**. Messages : « La connexion Chrome doit utiliser un port local. », « Aucun Chrome trouvé à cette adresse. Inutile en temps normal : Finemchi ouvre son propre Chrome. », « Termine le formulaire ouvert avant de changer de session Chrome. », « Reconnecte la session Chrome existante avant de reprendre. », « Chrome n'a pas pu démarrer : ferme la fenêtre Chrome de Finemchi déjà ouverte, puis réessaie. », « Google Chrome est introuvable. Installe-le puis réessaie. ».
+**Chrome pour les formulaires** : en « Chrome dédié », Finemchi lance lui-même le Chrome installé avec son profil `dataDir\chrome` et s'y branche ; Google y accepte la connexion. Ce Chrome se ferme avec l'application : ses onglets sont d'abord fermés, puis Chrome. Chrome s'ouvre au lancement de l'application, toujours sur un seul onglet vierge, sans rouvrir les anciens onglets ni afficher « Restaurer les pages ? », même après un plantage ou un arrêt forcé. Le bloc montre l'état du Chrome utilisé, avec la phrase d'aide « Finemchi ouvre son propre Chrome. Connecte-toi une fois à Google ici. » puis **Ouvrir Google**, toujours visible en premier. Le branchement sur un autre Chrome est replié par défaut sous « Avancé : utiliser un autre Chrome » (élément `<details>`) : il contient le champ « Adresse de cette instance Chrome » (`http://127.0.0.1:9222`) avec **Utiliser ce Chrome**, et **Utiliser Chrome dédié**. Messages : « La connexion Chrome doit utiliser un port local. », « Aucun Chrome trouvé à cette adresse. Inutile en temps normal : Finemchi ouvre son propre Chrome. », « Termine le formulaire ouvert avant de changer de session Chrome. », « Reconnecte la session Chrome existante avant de reprendre. », « Chrome n'a pas pu démarrer : ferme la fenêtre Chrome de Finemchi déjà ouverte, puis réessaie. », « Google Chrome est introuvable. Installe-le puis réessaie. ».
 
 ## Cycle de vie d'un formulaire
 
@@ -361,7 +329,6 @@ stateDiagram-v2
     Rechargement --> Abandonne : 1 h après l'heure
     Abandonne --> [*] : Reprogrammer
     Rechargement --> EnPreparation : formulaire ouvert
-    EnAttente --> EnPreparation : lien WhatsApp
     EnPreparation --> Questions : questions restantes
     Questions --> EnPreparation : toutes validées
     EnPreparation --> EnPause : erreur
@@ -372,11 +339,12 @@ stateDiagram-v2
     EnvoiAVerifier --> EnPreparation : Préparer à nouveau
     Questions --> Annule : Annuler
     Annule --> EnAttente : Relancer
+    EnAttente --> EnPreparation : formulaire suivant
 
     Programme : Programmé (compte à rebours)
     Rechargement : Rechargement n° N
     Abandonne : Abandonné
-    EnAttente : En attente (WhatsApp)
+    EnAttente : En attente
     EnPreparation : En préparation
     Questions : Questions à répondre
     EnPause : En pause
@@ -396,10 +364,7 @@ Annuler mène à Annulé depuis n'importe quel état avant la fin. L'envoi final
 | Boîte d'erreur « Démarrage impossible » | Toute erreur au lancement | Le message d'erreur | OK, puis fermeture |
 | Avertissement « Formulaire prêt » | Fermeture alors qu'un formulaire est prêt ou en pause | « Un formulaire préparé attend encore votre envoi. » + « Chrome restera ouvert pour que vous puissiez finir l'envoi. Au prochain démarrage, vérifiez ce formulaire dans Google Forms. » | **Quitter et laisser Chrome ouvert**, **Rester dans l'application** (par défaut) |
 | Notification « Finemchi : formulaire abandonné » | Formulaire programmé pas ouvert 1 h après l'heure | « Le formulaire ne s'est pas ouvert dans l'heure. » | Aucun |
-| Notification « Finemchi : surveillance interrompue » | Perte de WhatsApp pendant l'écoute | « Le navigateur WhatsApp a été fermé. Reconnexion en cours. » ou « WhatsApp déconnecté : … » | Aucun |
 | Boîte Windows « Choisir un PDF » | Clic sur une case de Documents | — | Ouvrir, Annuler |
-
-**Reconnexion WhatsApp (Existant)** : pendant l'écoute, Finemchi retente au bout de 5 s, 15 s, 1 min, puis toutes les 3 min. Il ne retente pas si le compte a été délié depuis le téléphone.
 
 ## Écarts et points à trancher
 
@@ -417,5 +382,3 @@ Les écarts relevés le 25 novembre sur l'ancienne interface sont presque tous r
 | 8 | Retenir cette réponse | Réponse visible dans la fiche | La réponse est enregistrée mais n'apparaît pas dans Ma fiche, limitée à 15 champs | `renderer/app.js` |
 | 9 | Journal | Historique des événements | Ne montre que le dernier message du moteur et le dernier statut IA | `renderer/app.js` |
 | 10 | Relancer | Message si déjà envoyé | Un formulaire déjà envoyé disparaît sans message | `runtime.js` |
-| 11 | Groupe WhatsApp | Seulement des groupes | La liste peut aussi montrer des contacts ; le filtre sur les groupes ne s'applique qu'au redémarrage | `runtime.js` |
-| 12 | Alerte WhatsApp | Prévenir quand le navigateur WhatsApp se ferme | Seulement pendant l'écoute | `runtime.js` |

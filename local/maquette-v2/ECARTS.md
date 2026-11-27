@@ -2,7 +2,7 @@
 
 L'ancienne maquette (`index.html` d'un seul fichier, voir `git show 4f46214:local/maquette/index.html`) n'était plus fidèle à `renderer/`.
 Elle est remplacée par une copie exacte de `renderer/` (`index.html`, `styles.css`, `app.js`) pilotée par `mock-bridge.js`.
-Pour comparer plus tard : `git diff --no-index renderer/styles.css maquette/styles.css` (idem pour `app.js`).
+Pour comparer plus tard : `git diff --no-index renderer/styles.css maquette-v2/styles.css` (idem pour `app.js`).
 
 ## Bug réel de l'app
 
@@ -24,14 +24,12 @@ Pour comparer plus tard : `git diff --no-index renderer/styles.css maquette/styl
 | Question PDF | — | carte avec « Choisir un PDF » en plus de la fenêtre |
 | Sous les questions | — | boutons « Afficher dans Chrome » et « Annuler » |
 | Prêt | lien « Ouvrir le formulaire » | « Afficher dans Chrome » + « Annuler », « Prêt dans Chrome » si l'IA a inventé ou laissé vide |
-| Colonne droite | textes de mode différents, nom du groupe, « Messages du groupe » | textes de mode différents, statut de connexion WhatsApp, pas de messages |
-| WhatsApp à gauche | — | bloc « Surveillance WhatsApp » (Démarrer/Arrêter l'écoute) et listes de formulaires en attente/annulés |
+| Colonne droite | textes de mode différents, nom du groupe, « Messages du groupe » | textes de mode différents, pas de messages |
 | Journal | 5 lignes horodatées | seulement l'avis du moteur et le statut IA, sans heure |
 | Fenêtre PDF | 2 boutons, ombre | 3 boutons (Fermer, Laisser vide, OK), pas d'ombre |
-| Réglages, compteurs | 10/10, 2/3, « clé ok », « activé » | N/12, nombre seul, « Clé active »/« Sans clé », « Connecté » ou rien |
+| Réglages, compteurs | 10/10, 2/3, « clé ok », « activé » | N/12, nombre seul, « Clé active »/« Sans clé » |
 | Ma fiche | 10 champs, listes simplifiées | 12 champs, années « 1re année… 7e année et plus », suggestions et confirmation de la faculté, « Enregistrer ma fiche » |
 | Destinations | « Enregistrer » | « Enregistrer le classement », message d'erreur plus court |
 | Documents | icône flèche, cases pointillées | icône fichier, limite de 20 Mo dans l'intro, survol vert |
 | Assistant IA | clé visible masquée | champ mot de passe vide, phrase sur les données envoyées, note sur les variables d'environnement |
-| WhatsApp | interrupteur encadré, liste de groupes | interrupteur simple, connexion par code, liste avec identifiants, bloc « Chrome pour les formulaires » toujours visible |
 | 1er lancement | — | sans fiche remplie, l'app ouvre directement Réglages › Ma fiche |

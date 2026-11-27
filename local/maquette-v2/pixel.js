@@ -239,7 +239,7 @@
   }
 
   // sheet(état) : toutes les images d'un état en SVG, pour les relire d'un coup (maquette seulement).
-  // refs() : dessins de référence (grilles de lettres) pour l'export PNG de maquette/reference/.
+  // refs() : dessins de référence (grilles de lettres) pour l'export PNG de maquette-v2/reference/.
   const refs = () => ({
     'debout-face': me().grid,
     ...Object.fromEntries(Object.entries(SEATED).map(([view, rows]) => [`assis-${view}`, sprite(rows).grid])),

@@ -1,6 +1,6 @@
 # Finemchi Local (Windows)
 
-Application de bureau indépendante pour préparer des Google Forms à l’heure de leur ouverture, et en option pour suivre un groupe WhatsApp. Elle n’utilise ni Telegram, ni tunnel, ni service administrateur du projet principal. Les données, les sessions et l’historique sont conservés sur ce PC.
+Application de bureau 100 % locale pour préparer des Google Forms à l’heure de leur ouverture. Les données, les sessions et l’historique sont conservés sur ce PC.
 
 ## Installer et lancer
 
@@ -18,7 +18,7 @@ Pour créer l’exécutable sans installation :
 npm.cmd run pack
 ```
 
-Le fichier `dist/Finemchi-Local-0.1.0-x64.exe` peut être copié et lancé directement. Chrome reste nécessaire pour les formulaires et WhatsApp. Le premier lancement de l’application peut se faire hors ligne ; l’ouverture des formulaires et la connexion WhatsApp nécessitent ensuite Internet.
+Le fichier `dist/Finemchi-Local-0.1.0-x64.exe` peut être copié et lancé directement. Chrome reste nécessaire pour les formulaires. Le premier lancement de l’application peut se faire hors ligne ; l’ouverture des formulaires nécessite ensuite Internet.
 
 La description détaillée de chaque écran, de ses actions et de ses messages se trouve dans [UI.md](UI.md).
 
@@ -76,13 +76,9 @@ Sur une carte, la case **Retenir cette réponse pour les prochains formulaires**
 
 Hors Manuel, Finemchi envoie au fournisseur un seul lot par page, avec les libellés, les choix et les données utiles de la fiche. Les PDF et leurs chemins restent sur le PC. Le clic final sur **Envoyer** se fait dans Chrome.
 
-### Surveiller un groupe WhatsApp (facultatif)
-
-WhatsApp est désactivé par défaut. Dans **Réglages → WhatsApp**, activez **Surveiller un groupe WhatsApp**. Saisissez ensuite votre numéro international et copiez le code d’association. Dans WhatsApp, ouvrez **Appareils connectés → Connecter un appareil → Connecter plutôt avec un numéro de téléphone**, puis saisissez le code. Choisissez le groupe à écouter, puis démarrez l’écoute depuis l’Accueil. Les liens reçus dans ce groupe sont remplis un par un, après le formulaire programmé.
-
 ### Connecter le compte Google
 
-Finemchi ouvre lui-même le **Chrome installé** (et non un Chrome d’automatisation), avec son propre profil sous `dataDir\chrome`, puis s’y branche. Google accepte donc la connexion dans cette fenêtre, et la session est gardée d’un lancement à l’autre. Pour les formulaires nécessitant un compte Google (dépôt de fichiers notamment), utilisez une fois **Ouvrir Google** dans **Réglages → WhatsApp**, bloc **Chrome pour les formulaires**, et connectez-vous. Chrome s’ouvre au lancement de l’application, et le branchement sur un autre Chrome se trouve sous « Avancé ». Ce Chrome se ferme avec l’application, après fermeture de ses onglets, et se rouvre toujours sur un seul onglet vierge, sans proposer de restaurer les pages, même après un plantage. Si Chrome refuse de démarrer, fermez la fenêtre Chrome de Finemchi restée ouverte, puis réessayez.
+Finemchi ouvre lui-même le **Chrome installé** (et non un Chrome d’automatisation), avec son propre profil sous `dataDir\chrome`, puis s’y branche. Google accepte donc la connexion dans cette fenêtre, et la session est gardée d’un lancement à l’autre. Pour les formulaires nécessitant un compte Google (dépôt de fichiers notamment), utilisez une fois **Ouvrir Google** dans **Réglages → Chrome**, et connectez-vous. Chrome s’ouvre au lancement de l’application, et le branchement sur un autre Chrome se trouve sous « Avancé ». Ce Chrome se ferme avec l’application, après fermeture de ses onglets, et se rouvre toujours sur un seul onglet vierge, sans proposer de restaurer les pages, même après un plantage. Si Chrome refuse de démarrer, fermez la fenêtre Chrome de Finemchi restée ouverte, puis réessayez.
 
 Pour utiliser un autre Chrome à la place (facultatif), lancez une **instance séparée** avec un profil de données distinct :
 
