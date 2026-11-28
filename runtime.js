@@ -13,6 +13,7 @@ const formPath = /^\/forms\/(?:u\/\d+\/)?d\/((?:e\/)?[\w-]+)\/viewform\/?$/i
 const shortPath = /^\/[\w-]+\/?$/
 const scheduleLead = 20000
 const scheduleHour = 60 * 60 * 1000
+const eventLimit = 500
 
 function formKey(raw) {
   try {
@@ -105,10 +106,31 @@ export function createLocalRuntime({
   const pages = new Map()
   const readKey = async provider => { try { return await secrets.get(provider) } catch { return '' } }
 
+  // Journal dev : gardé hors de `state` pour ne jamais finir dans state.json.
+  const events = []
+  let logQueued = false
+  function log(kind, text, key) {
+    try {
+      const last = events.at(-1)
+      const entry = { t: scheduleClock.now(), kind, text: String(text).slice(0, 400) }
+      if (key && last?.key === key) Object.assign(last, entry, { n: last.n + 1 })
+      else {
+        events.push({ ...entry, ...(key ? { key, n: 1 } : {}) })
+        if (events.length > eventLimit) events.splice(0, events.length - eventLimit)
+      }
+      // Une seule publication par rafale d'événements du même tour.
+      if (!logQueued && !closed) {
+        logQueued = true
+        queueMicrotask(() => { logQueued = false; if (!closed) publish() })
+      }
+    } catch {}
+  }
+
   function publish() { onState(getState()) }
   async function save() { if (closed) return; publish(); await store.write(state) }
   function background(work) {
     const task = Promise.resolve(work).catch(async error => {
+      log('erreur', error.message || String(error))
       state.notice = error.message || String(error)
       await save()
     }).finally(() => tasks.delete(task))
@@ -129,6 +151,7 @@ export function createLocalRuntime({
         const apiKey = await readKey(provider)
         if (signal.aborted) return
         const code = await checkAiKey({ provider, apiKey, signal }, { fetchImpl: aiFetch })
+        if (!signal.aborted) log('ia', `Vérification de la clé ${provider} : ${code}`)
         if (signal.aborted || revision !== aiStatusRevision || code === state.aiStatus) return
         state.aiStatus = code
         if (code !== 'ok') {
@@ -156,10 +179,14 @@ export function createLocalRuntime({
     if (state.browser.mode === 'existing') throw Error('Reconnecte la session Chrome existante avant de reprendre.')
     browserOpening = (async () => {
       await mkdir(join(dataDir, 'chrome'), { recursive: true })
+      const started = Date.now()
+      log('chrome', 'Ouverture de Chrome…')
       const launched = await browserDriver.launch({ channel: 'chrome', headless: false, userDataDir: join(dataDir, 'chrome'), defaultViewport: null })
+      log('chrome', `Chrome prêt en ${Date.now() - started} ms`)
       browser = launched
       launched.on('disconnected', () => {
         if (browser !== launched) return
+        log('chrome', 'Chrome déconnecté')
         browser = null
         state.browser.status = 'disconnected'
         background(save())
@@ -196,6 +223,7 @@ export function createLocalRuntime({
 
   async function abandonSchedule(schedule) {
     schedule.status = 'abandoned'
+    log('programme', `Abandon : formulaire toujours fermé une heure après l’heure prévue (${schedule.reloads} rechargement(s))`)
     const tab = takeSchedulePage()
     try { onNotify({ title: 'Finemchi : formulaire abandonné', body: 'Le formulaire ne s’est pas ouvert dans l’heure.' }) } catch {}
     await Promise.all([save(), tab?.close().catch(() => {})])
@@ -223,6 +251,8 @@ export function createLocalRuntime({
     }
     let tab = schedulePage
     let result
+    let http
+    const loadStarted = Date.now()
     try {
       if (!tab || tab.isClosed?.()) {
         const connected = await ensureBrowser()
@@ -239,7 +269,7 @@ export function createLocalRuntime({
       const response = reload && tab.url() === schedule.url ? await tab.reload(options) : await tab.goto(schedule.url, options)
       if (!schedulePending(schedule)) return
       result = await detectForm(tab)
-      const http = response?.status?.()
+      http = response?.status?.()
       if (result.status === 'unknown' && http >= 400) result.error = `Google Forms a répondu avec le code HTTP ${http}.`
     } catch (error) {
       result = { status: 'unknown', error: 'Impossible de charger le formulaire : ' + (error.message || String(error)) }
@@ -247,6 +277,14 @@ export function createLocalRuntime({
       if (scheduleRun === run) scheduleRun = null
     }
     if (!schedulePending(schedule)) return
+    // Les essais au même résultat (fermé, même erreur) se regroupent sur une seule ligne qui se met à jour.
+    const outcome = { open: 'ouvert', closed: 'fermé' }[result.status] ?? (http >= 400 ? `HTTP ${http}` : result.error ?? 'inconnu')
+    log('programme', `${reload ? `Rechargement n° ${schedule.reloads}` : 'Premier chargement'} : ${outcome} en ${Date.now() - loadStarted} ms`,
+      result.status === 'open' ? undefined : 'poll:' + outcome)
+    if (result.status === 'open') {
+      const late = Math.round((scheduleClock.now() - schedule.at) / 100) / 10
+      log('programme', `Formulaire ouvert, ${late >= 0 ? `${late} s après` : `${-late} s avant`} l’heure prévue`)
+    }
     if (scheduleClock.now() >= deadline) return abandonSchedule(schedule)
     if (result.status === 'open') {
       const key = formKey(schedule.url)
@@ -254,6 +292,7 @@ export function createLocalRuntime({
       const keys = new Set([key, canonical].filter(Boolean))
       if (state.doneKeys.some(done => keys.has(done))) {
         if (!state.doneKeys.includes(key)) state.doneKeys.push(key)
+        log('programme', 'Formulaire déjà envoyé : programme annulé (anti-doublon)')
         state.notice = 'Ce formulaire a déjà été envoyé.'
         return clearSchedule()
       }
@@ -306,6 +345,7 @@ export function createLocalRuntime({
     const withAbort = promise => Promise.race([promise, aborted])
     const tabClosed = () => rejectQuestions(Error('L’onglet du formulaire a été fermé dans Chrome.'))
     state.activeJob.status = 'preparing'
+    log('formulaire', `${resume ? 'Reprise' : 'Préparation'} : ${job.url} (mode ${state.ai.mode}, ${state.ai.provider})`)
     verifyAiKey()
     try {
       await withAbort(save())
@@ -342,8 +382,17 @@ export function createLocalRuntime({
           state.aiStatus = String(code || '')
           background(save())
         }
-        try { return await call({ ...args, provider: aiSettings.provider, apiKey: aiKey, signal: controller.signal, onStatus }) }
-        finally { run.abort.signal.removeEventListener('abort', abort); aiRequests.delete(controller) }
+        const started = Date.now()
+        const label = `${aiSettings.provider} · ${args.section} · ${args.questions?.length ?? 0} question(s)`
+        log('ia', `Appel ${label}`)
+        try {
+          const result = await call({ ...args, provider: aiSettings.provider, apiKey: aiKey, signal: controller.signal, onStatus })
+          log('ia', `Réponse ${label} : ${result instanceof Map ? result.size : 0} décision(s) en ${Date.now() - started} ms`)
+          return result
+        } catch (error) {
+          log('ia', `Échec ${label} après ${Date.now() - started} ms : ${error.message || error}`)
+          throw error
+        } finally { run.abort.signal.removeEventListener('abort', abort); aiRequests.delete(controller) }
       }
       const ai = aiKey ? { mode: aiSettings.mode, remembered, suggest: request(suggest) } : { mode: 'off', remembered }
       const result = await withAbort(prepareForm(run.page, job, profile, {
@@ -363,6 +412,7 @@ export function createLocalRuntime({
         onNextSection: () => {
           if (!run.abort.signal.aborted) { state.questions = []; publish() }
         },
+        onLog: (kind, text) => { if (!run.abort.signal.aborted) log(kind, text) },
         pdfDirectory: documentsDir,
         documents: state.documents,
         signal: run.abort.signal,
@@ -380,9 +430,11 @@ export function createLocalRuntime({
       }))
       if (run.abort.signal.aborted || state.activeJob?.id !== run.id) return
       state.activeJob = { ...state.activeJob, status: 'ready', title: result.title, answers: result.answers, invented: result.invented ?? [], empty: result.empty ?? [], notice: result.notice ?? '' }
+      log('formulaire', `Prêt à envoyer : ${result.answers.length} réponse(s)${result.notice ? ' — ' + result.notice : ''}`)
       await save()
     } catch (error) {
       if (run.abort.signal.aborted || state.activeJob?.id !== run.id) return
+      log('erreur', error instanceof DuplicateForm ? 'Formulaire déjà traité : abandonné (anti-doublon)' : 'Pause : ' + (error.message || String(error)))
       if (error instanceof DuplicateForm) {
         state.doneKeys.push(...keysFor(state.activeJob))
         if (isScheduledJob(state.activeJob)) state.schedule = null
@@ -557,6 +609,7 @@ export function createLocalRuntime({
         state.cancelled = []
         const schedule = { url, at, status: 'waiting', reloads: 0, openedAt: null, error: null }
         state.schedule = schedule
+        log('programme', `Programmé pour ${new Date(at).toLocaleString('fr-FR')} ; premier chargement ${scheduleLead / 1000} s avant`)
         await Promise.all([save(), ...tabs.map(tab => tab?.close().catch(() => {}))])
         if (schedulePending(schedule) && scheduleTimer == null && scheduleRun?.schedule !== schedule) {
           armSchedule(schedule, at - scheduleLead)
@@ -769,6 +822,7 @@ export function createLocalRuntime({
         // Comme un premier lancement : fiche, PDF, clés, historique anti-doublon et session Google du Chrome dédié.
         const tabs = [takeSchedulePage(), detachActive(), ...pages.values()]
         pages.clear()
+        events.length = 0
         await Promise.all(tabs.map(tab => tab?.close().catch(() => {})))
         for (const request of aiRequests) request.abort()
         aiCheck?.abort()
@@ -795,7 +849,7 @@ export function createLocalRuntime({
     return getState()
   }
 
-  function getState() { const result = view(state); result.ai = { ...state.ai, keyPresent: aiKeyPresent }; return result }
+  function getState() { const result = view(state); result.ai = { ...state.ai, keyPresent: aiKeyPresent }; result.events = events.map(({ key, ...event }) => event); return result }
 
   async function start() {
     stopped = false

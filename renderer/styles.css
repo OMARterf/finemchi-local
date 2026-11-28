@@ -200,6 +200,13 @@ dialog .actions{justify-content:flex-end}
 .log{flex:1;overflow:auto;padding:var(--s2) 0}
 .ll{padding:6px var(--s4);font-size:13px;line-height:1.45}
 .ll .msg{color:var(--dim)}
+.journal header button + button{margin-left:var(--s2)}
+.journal{width:min(640px,100%)}
+.ll.ev{display:grid;grid-template-columns:auto auto 1fr;gap:var(--s2);padding:3px var(--s4);font-size:12px;font-family:var(--mono)}
+.ll.ev .ts{color:var(--dim);opacity:.7}
+.ll.ev .kind{color:var(--cyan);text-transform:uppercase;font-size:11px}
+.ll.ev .msg{color:var(--text)}
+.ll.ev-erreur .msg,.ll.ev-erreur .kind{color:var(--red)}
 
 /* ---------- Réglages ---------- */
 .settings{display:grid;grid-template-columns:240px minmax(0,1fr);min-height:100%}

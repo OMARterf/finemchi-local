@@ -187,6 +187,9 @@ function setBackground(next) {
   syncSegs()
 }
 
+const eventTime = t => { const date = new Date(t); return date.toLocaleTimeString('fr-FR') + '.' + String(date.getMilliseconds()).padStart(3, '0') }
+const eventsText = () => (state?.events ?? []).map(event => `${eventTime(event.t)} [${event.kind}] ${event.text}${event.n > 1 ? ` ×${event.n}` : ''}`).join('\n')
+
 function setJournal(open) {
   journalOpen = open
   const journal = $('#journal')
@@ -930,8 +933,14 @@ function render() {
   syncSegs()
   placeMascot()
   const messages = [state.notice, aiStatusText(state.aiStatus)].filter(Boolean)
-  update('#log', messages.length ? messages.map(message => `<div class="ll"><span class="msg">${esc(message)}</span></div>`).join('')
+  const events = state.events ?? []
+  const log = $('#log')
+  const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 24
+  update('#log', messages.length || events.length
+    ? messages.map(message => `<div class="ll"><span class="msg">${esc(message)}</span></div>`).join('') +
+      events.map(event => `<div class="ll ev ev-${esc(event.kind)}"><span class="ts">${eventTime(event.t)}</span><span class="kind">${esc(event.kind)}</span><span class="msg">${esc(event.text)}${event.n > 1 ? ` <b>×${event.n}</b>` : ''}</span></div>`).join('')
     : '<div class="ll"><span class="msg">Aucun événement à afficher.</span></div>')
+  if (atBottom) log.scrollTop = log.scrollHeight
 }
 
 function receiveState(next) {
@@ -1094,6 +1103,7 @@ document.addEventListener('click', async event => {
     return
   }
   if (action === 'journal') return setJournal(!journalOpen)
+  if (action === 'journal-copy') return run(() => bridge.copyText(eventsText()), 'Journal copié.')
   if (!state) return
   if (target.dataset.view) return navigate(target.dataset.view)
   if (target.dataset.section) return navigate('settings', target.dataset.section)

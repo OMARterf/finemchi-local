@@ -103,13 +103,20 @@ test('Chrome prépare plusieurs sections avec choix et PDF sans jamais envoyer',
       </form></html>` })
   })
   const asked = []
+  const logs = []
   const result = await prepareLocalForm(page, { url }, {
     formTitle:'Stage local', fields:[{ labels:['Nom'], value:'Exemple' }, { labels:['Téléphone'], value:'0600000000' }],
     destinations:['Italie', 'France']
-  }, { pdfDirectory:folder, documents:{ charte:{ name:'Charte signée.pdf', file:pdf } },
+  }, { pdfDirectory:folder, documents:{ charte:{ name:'Charte signée.pdf', file:pdf } }, onLog:(kind, text) => logs.push(`${kind} ${text}`),
     ask:answerEach(question => { asked.push(question.label); return 'Soir' }) })
   assert.equal(result.status, 'ready')
   assert.deepEqual(asked, ['Créneau'])
+  // Journal dev : l'origine de chaque réponse est visible (fiche, pays, PDF, question posée).
+  assert.ok(logs.includes('fiche Fiche → Nom = Exemple'), logs.join('\n'))
+  assert.ok(logs.includes('fiche Fiche → Pays = Italie'), logs.join('\n'))
+  assert.ok(logs.includes('fiche PDF → Charte signée = charte.pdf'), logs.join('\n'))
+  assert.ok(logs.some(line => line.startsWith('question Posée → Créneau')), logs.join('\n'))
+  assert.ok(logs.some(line => line.startsWith('section Section 2')), logs.join('\n'))
   assert.equal(await page.$eval('[data-value="Italie"]', element => element.getAttribute('aria-checked')), 'true')
   assert.equal(await page.$eval('#two', section => section.hidden), false)
   assert.equal(await page.$eval('#two input[type=file]', input => input.files[0].name), 'charte.pdf')

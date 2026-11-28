@@ -570,7 +570,10 @@ function aiContext(profile, availableDocuments, regionIds) {
   return { fields, documents, destinations, regions:regionIds.map(id => regions.find(region => region.id === id).label) }
 }
 
-export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, documents = {}, signal, resume = false, opened = false, onOpened, onNextSection, ai } = {}) {
+export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, documents = {}, signal, resume = false, opened = false, onOpened, onNextSection, onLog, ai } = {}) {
+  const note = (kind, text) => { try { onLog?.(kind, text) } catch {} }
+  const count = (n, word) => `${n} ${word}${n > 1 ? 's' : ''}`
+  const shown = value => value == null ? '—' : [].concat(value).map(item => String(item)).join(', ').slice(0, 120)
   if (!responseUrl(job?.url)) throw new LocalFormError('Seul un lien de réponse Google Forms est accepté.')
   signal?.throwIfAborted()
   await page.bringToFront()
@@ -602,6 +605,7 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
     return state
   }
   let state = await readPage(true)
+  note('formulaire', `Ouvert : « ${state.title} »`)
   // Réponse IA en clair (valeur, option, document) pour l'audit : l'auditeur ne voit jamais d'identifiant.
   const plainAnswer = (question, decision) => {
     if (decision.action === 'field') { const field = context.fields.find(item => item.id === decision.fieldId); return field ? { answer:field.value, source:field.label } : null }
@@ -652,6 +656,7 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
           }
           return byKey
         }, () => new Map())
+      note('ia', `Appel unique lancé pour ${count(wanted.length, 'question')} du formulaire entier`)
       early = { promise, done:false }
       promise.then(() => { early.done = true })
     }
@@ -660,6 +665,7 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
     if (profile.formTitle && normalizeLabel(state.title) !== normalizeLabel(profile.formTitle)) throw new LocalFormError('Le titre du formulaire diffère de celui du profil.')
     if (!state.questions.length && !state.next && !state.submit) throw new LocalFormError('Aucune question visible dans cette section.')
     const sectionTitle = state.sectionTitle
+    note('section', `Section ${section}${sectionTitle ? ` « ${sectionTitle} »` : ''}  : ${count(state.questions.length, 'question')} visible${state.questions.length > 1 ? 's' : ''}`)
     await recordEmail(page)
     const sectionAnswers = new Map()
     const seen = new Set()
@@ -778,6 +784,7 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
           description:[question.description, 'Erreur Google : ' + error].filter(Boolean).join('\n'),
           ...(suggestion !== null ? { suggestedAnswer:suggestion } : {}), ...(sources.length ? { suggestionSources:sources } : {}) })
       }
+      note('question', `Google refuse « Suivant » : ${count(repairs.length, 'réponse')} à corriger posée${repairs.length > 1 ? 's' : ''} dans Finemchi`)
       await ask(repairs, applyAnswer, section)
       answers.splice(answersFrom, Infinity, ...sectionList())
       state = await readPage(true)
@@ -790,6 +797,7 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
       if (!fresh.length) {
         if (!pending.length) break
         if (!ask) throw new LocalFormError('Réponse requise : ' + pending[0].label)
+        note('question', `${count(pending.length, 'question')} posée${pending.length > 1 ? 's' : ''} dans Finemchi : ${pending.map(question => question.label).join(' | ').slice(0, 300)}`)
         await ask(pending, applyAnswer, section)
         pending = []
         rankedSuggestions.clear()
@@ -828,7 +836,9 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
         await answerQuestion(page, { ...current, options:current.options.length ? current.options : question.options }, answer, pdfDirectory)
         await verify(page, current, answer)
         recordAnswer(question, answer)
+        note('fiche', `${question.kind === 'file' ? 'PDF' : ranked !== undefined ? 'Pays' : 'Fiche'} → ${question.label} = ${question.kind === 'file' ? basename(answer) : shown(answer)}`)
       }
+      if (unresolved.length) note('section', `${count(unresolved.length, 'question')} sans réponse dans la fiche : ${unresolved.map(question => question.label).join(' | ').slice(0, 300)}`)
       let decisions = new Map()
       const sectionId = state.sectionTitle || section
       const memoryKey = question => `${normalizeLabel(state.title) || id}:${normalizeLabel(sectionId) || section}:${normalizeLabel(question.label)}:${question.kind}`
@@ -837,7 +847,10 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
           const key = memoryKey(question)
           const label = ai.remembered instanceof Map ? ai.remembered.get(key) : ai.remembered[key]
           const matches = context.fields.filter(field => normalizeLabel(field.label) === normalizeLabel(label))
-          if (label && matches.length === 1) decisions.set(`q${question.index}`, { action:'field', fieldId:matches[0].id, remembered:true })
+          if (label && matches.length === 1) {
+            decisions.set(`q${question.index}`, { action:'field', fieldId:matches[0].id, remembered:true })
+            note('ia', `Mémoire → ${question.label} = champ « ${label} »`)
+          }
         }
       }
       const toSuggest = unresolved.filter(question => maySuggest(question) && !decisions.has(`q${question.index}`))
@@ -872,6 +885,7 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
           // Appel unique pas encore revenu : l'appel de la page part aussi, le premier arrivé sert.
           const pageCall = early && !early.done ? askPage(toSuggest) : null
           const winner = pageCall ? await Promise.race([early.promise.then(() => 'early'), pageCall.then(() => 'page')]) : early ? 'early' : 'page'
+          note('ia', winner === 'early' ? (pageCall ? 'L’appel unique est revenu avant l’appel de la page : il sert' : 'Réponses prises dans l’appel unique, déjà revenu') : `Appel de la page pour ${count(toSuggest.length, 'question')}${pageCall ? ', arrivé avant l’appel unique' : ''}`)
           if (winner === 'page' && pageCall) fromPage(await pageCall, toSuggest)
           else {
             if (early) {
@@ -945,20 +959,23 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
             ...(typeof decision?.question === 'string' && decision.question.trim() ? { suggestedQuestion:decision.question.trim() } : {}),
             ...(sources.length ? { suggestionSources:sources } : {}) })
           recordAnswer(question, null)
+          note('question', `Posée → ${question.label}${suggestion !== null ? ` (suggestion : ${question.kind === 'file' ? basename(String(suggestion)) : shown(suggestion)})` : ''}${decision ? ` [IA : ${decision.action}${doubted ? ', audit en doute' : ''}]` : ''}`)
           continue
         }
-        if (answer === null && !auto) continue
+        if (answer === null && !auto) { note('question', `Laissée vide (facultative) → ${question.label}`); continue }
         if (answer !== null || current.selected.length) {
           await answerQuestion(page, { ...current, options:current.options.length ? current.options : question.options }, answer, pdfDirectory)
           await verify(page, current, answer)
         }
         if (answer === null) {
+          note('question', `Laissée vide → ${question.label}`)
           empty.push(question.label)
           blocked ||= question.required
           continue
         }
         if (apply && invented) inventedLabels.push(question.label)
         recordAnswer(question, answer)
+        note('ia', `IA → ${question.label} = ${question.kind === 'file' ? basename(String(answer)) : shown(answer)} [${decision?.remembered ? 'mémoire' : decision?.action ?? 'brouillon'}${invented ? ', inventée' : ''}${doubted ? ', audit en doute' : ''}]`)
       }
       state = await readPage(true)
     }
@@ -1003,6 +1020,7 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
     if (!after && await repairInvalid()) after = await advance()
     if (!after) throw new LocalFormError('La section suivante ne s’est pas ouverte. Vérifie les champs dans Chrome.')
     state = after
+    note('section', 'Section suivante ouverte')
     onNextSection?.()
   }
   throw new LocalFormError('Trop de sections dans le formulaire.')

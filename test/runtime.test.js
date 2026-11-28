@@ -192,6 +192,27 @@ test('programmation : ouvre à 20 s, recharge à 3 s puis à 1 s et garde la cau
   assert.equal(clock.pending, 1)
 })
 
+test('journal dev : regroupe les essais fermés, garde 500 événements et reste hors de state.json', async t => {
+  let probes = 0
+  const { runtime, clock, file, set } = await scheduleFixture(t, {
+    detectForm: async () => ++probes <= 5 ? { status: 'closed' } : { status: 'unknown', error: `Erreur ${probes}` }
+  })
+  const at = clock.now() + 30000
+  await set(formUrl, at)
+  await clock.advanceTo(at - 20000 + 4 * 3000)
+  const last = runtime.getState().events.at(-1)
+  assert.equal(last.n, 5)
+  assert.match(last.text, /^Rechargement n° 4 : fermé/)
+  await clock.advanceTo(at + 600000)
+  const { events } = runtime.getState()
+  assert.equal(events.length, 500)
+  assert.match(events.at(-1).text, /Erreur/)
+  await runtime.stop()
+  const saved = await readFile(file, 'utf8')
+  assert.equal('events' in JSON.parse(saved), false)
+  assert.doesNotMatch(saved, /Rechargement/)
+})
+
 test('programmation : le lien ouvert passe par la file et réutilise l’onglet', async t => {
   const url = 'https://forms.gle/programme'
   let probe = 0
