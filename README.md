@@ -102,7 +102,7 @@ L’application ne soumet pas automatiquement les formulaires. Elle garde une tr
 
 ## Vérifier le paquet
 
-Depuis le dossier `local`, `npm.cmd test` lance les tests de l’application. Les scénarios Chrome utilisent des formulaires de test pour vérifier les listes déroulantes, le classement, les sections successives et l’arrêt sur **Envoyer**.
+Depuis la racine du dépôt, `npm.cmd test` lance les tests de l’application. Les scénarios Chrome utilisent des formulaires de test pour vérifier les listes déroulantes, le classement, les sections successives et l’arrêt sur **Envoyer**.
 
 Pour essayer le moteur sur un vrai formulaire sans passer par l’application (fermez-la d’abord, elle partage le même Chrome) :
 

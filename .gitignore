@@ -9,9 +9,7 @@ data/
 migration-state.tar.gz.gpg
 # Données de l'ancien projet à distance, gardées sur le disque
 users/
-state/
 profile.json
 profile.json.*.tmp
-.dashboard-state.json*
 .sessions/
 .wwebjs_cache/
