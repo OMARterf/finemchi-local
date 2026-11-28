@@ -36,6 +36,10 @@ function validate(decisions, fields, documents, questions) {
       if (item.action === 'field' && fieldIds.has(item.fieldId)) item = { ...item, sources:[item.fieldId] }
       if (item.action === 'choice') item = { ...item, action:'propose' }
     }
+    // Sources inconnues retirées plutôt que de jeter la réponse ; un brouillon sans source devient une proposition.
+    if (q && Array.isArray(item.sources)) item = { ...item, sources:[...new Set(item.sources.filter(id => fieldIds.has(id)))] }
+    if (q && item.action === 'field' && fieldIds.has(item.fieldId) && !item.sources.includes(item.fieldId)) item = { ...item, sources:[item.fieldId, ...item.sources] }
+    if (q && item.action === 'draft' && !item.sources.length) item = { ...item, action:'propose' }
     // DeepSeek justifie parfois un PDF par un champ (« certificat d'anglais » car niveau B2) : on garde le document, sans la justification.
     if (q && item.action === 'document' && Array.isArray(item.sources)) item = { ...item, sources:[] }
     if (q && item.action === 'field' && ['date', 'time'].includes(q.kind) && fieldIds.has(item.fieldId)) {

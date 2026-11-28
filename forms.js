@@ -59,7 +59,8 @@ function inspect() {
       const option = value(element)
       return option && option !== '__other_option__' && !(list && placeholder(option))
     }
-    const options = choices.filter(validChoice).map(value)
+    // Une option écrite deux fois par l'auteur du formulaire (« Espagne, Espagne ») compte une seule fois.
+    const options = [...new Set(choices.filter(validChoice).map(value))]
     const text = item.querySelector('textarea, input:not([type]), input[type=text], input[type=email], input[type=number], input[type=tel]')
     const hour = [...item.querySelectorAll('input')].find(input => /^(hour|heure|ساعة|الساعة)$/i.test(input.getAttribute('aria-label') ?? ''))
     const minute = [...item.querySelectorAll('input')].find(input => /^(minutes?|دقيقة|الدقيقة)$/i.test(input.getAttribute('aria-label') ?? ''))
@@ -68,7 +69,7 @@ function inspect() {
     const pad = number => String(number).padStart(2, '0')
     const timeValue = item.querySelector('input[type=time]')?.value || (hour?.value && minute?.value ? pad(hour.value) + ':' + pad(minute.value) : '')
     const kind = file ? 'file' : list || options.length ? 'choice' : time ? 'time' : date ? 'date' : text ? 'text' : 'unsupported'
-    const selectedChoices = choices.filter(element => validChoice(element) && (element.getAttribute('aria-checked') === 'true' || element.getAttribute('aria-selected') === 'true')).map(value)
+    const selectedChoices = [...new Set(choices.filter(element => validChoice(element) && (element.getAttribute('aria-checked') === 'true' || element.getAttribute('aria-selected') === 'true')).map(value))]
     const displayed = list?.dataset.value ?? list?.dataset.answerValue ?? list?.getAttribute('aria-valuetext')
     const selected = kind === 'text' ? (text.value ? [text.value] : []) :
       kind === 'date' ? (date.value ? [date.value] : []) :
@@ -264,6 +265,13 @@ function matchSaved(question, profile, onAmbiguous) {
   return null
 }
 
+// Case Google « Record <adresse> as the email… » : hors des questions, mais obligatoire pour passer « Suivant ».
+async function recordEmail(page) {
+  for (const box of await page.$$('form[action*="/formResponse"] [role=checkbox][aria-checked=false]')) {
+    if (await box.evaluate(element => !element.closest('[role=listitem]') && /@/.test(element.getAttribute('aria-label') ?? '') && element.getClientRects().length > 0)) await clickElement(box)
+  }
+}
+
 async function inspectPage(page, state, resume) {
   if (state.error) return state
   for (const question of state.questions.filter(question => question.dropdown && !question.options.length && (!resume || !question.selected.length))) {
@@ -317,9 +325,6 @@ async function answerQuestion(page, question, answer, pdfDirectory) {
   } else if (question.kind === 'choice') {
     const values = answer == null ? [] : [].concat(answer)
     if (values.some(value => !question.options.includes(value))) throw new LocalFormAnswerError('Choix indisponible : ' + question.label)
-    if (values.some(value => question.options.filter(option => option === value).length !== 1)) {
-      throw new LocalFormError('Plusieurs choix identiques pour « ' + question.label + ' ». Sélectionne le bon choix directement dans Chrome, puis reprends le formulaire.')
-    }
     if (question.checkbox) {
       for (const checkbox of await item.$$('[role=checkbox]')) {
         const toggle = await checkbox.evaluate((element, values) => {
@@ -368,7 +373,8 @@ async function answerQuestion(page, question, answer, pdfDirectory) {
       })
       // Google remplace les options à l'ouverture : on attend la liste ouverte et l'option affichée ;
       // une option sans hauteur n'est retenue qu'après 600 ms (le clic de secours s'en charge).
-      return list?.getAttribute('aria-expanded') !== 'false' && matches.length === 1 && matches[0].getClientRects().length &&
+      // Options identiques : la première suffit.
+      return list?.getAttribute('aria-expanded') !== 'false' && matches.length && matches[0].getClientRects().length &&
         (matches[0].getBoundingClientRect().height > 0 || Date.now() - started > 600) && matches[0]
     }, { timeout:3000 }, item, values[0] ?? null, started).catch(async error => {
       if (error.name !== 'TimeoutError') throw error
@@ -540,7 +546,7 @@ export function formBlockQuestions(items) {
     const field = Array.isArray(item?.[4]?.[0]) ? item[4][0] : null
     if (!kind || !field || typeof item[1] !== 'string' || !item[1].trim()) return []
     // L'option « Autre » a un libellé vide : elle n'est jamais proposée à l'IA.
-    const options = (Array.isArray(field[1]) ? field[1] : []).map(option => Array.isArray(option) ? option[0] : null).filter(option => typeof option === 'string' && option.trim())
+    const options = [...new Set((Array.isArray(field[1]) ? field[1] : []).map(option => Array.isArray(option) ? option[0] : null).filter(option => typeof option === 'string' && option.trim()))]
     if (kind === 'choice' && !options.length) return []
     return [{ label:item[1].trim(), kind, options:kind === 'choice' ? options : [], required:field[2] === 1, checkbox:item[3] === 4 }]
   })
@@ -654,6 +660,7 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
     if (profile.formTitle && normalizeLabel(state.title) !== normalizeLabel(profile.formTitle)) throw new LocalFormError('Le titre du formulaire diffère de celui du profil.')
     if (!state.questions.length && !state.next && !state.submit) throw new LocalFormError('Aucune question visible dans cette section.')
     const sectionTitle = state.sectionTitle
+    await recordEmail(page)
     const sectionAnswers = new Map()
     const seen = new Set()
     const attempted = new Set()
@@ -792,7 +799,8 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
       await inspectPage(page, { ...state, questions:fresh }, resume)
       const unresolved = []
       const ambiguous = new Set()
-      const maySuggest = question => !ambiguous.has(question.token) && !rankedSuggestions.has(question.token)
+      // Mode IA : une correspondance ambiguë de la fiche part quand même chez l'IA.
+      const maySuggest = question => (ai?.mode === 'auto' || !ambiguous.has(question.token)) && !rankedSuggestions.has(question.token)
       for (const question of fresh) {
         signal?.throwIfAborted()
         seen.add(question.token)
@@ -920,12 +928,14 @@ export async function prepareLocalForm(page, job, profile, { ask, pdfDirectory, 
         const invented = proposal !== null && ['propose', 'draft', 'choice'].includes(decision?.action) && !groundedChoice
         const auto = ai?.mode === 'auto'
         // Une question à rang (« 1er choix ») reste une suggestion : l'utilisateur valide toujours le pays.
-        const apply = proposal !== null && !consent && !doubted && question.kind !== 'file' &&
-          (auto || (decision?.remembered && !(ranked && ai?.mode === 'assisted')) ||
-            (ai?.mode === 'assisted' && draft === null && !ranked && (decision?.action === 'field' || groundedChoice)))
+        // Mode IA : toute proposition est remplie (consentement et PDF compris), l'utilisateur relit dans Chrome.
+        const apply = proposal !== null && (auto || !consent && !doubted && question.kind !== 'file' &&
+          ((decision?.remembered && !(ranked && ai?.mode === 'assisted')) ||
+            (ai?.mode === 'assisted' && draft === null && !ranked && (decision?.action === 'field' || groundedChoice))))
         const answer = apply ? proposal : null
         const suggestion = proposal ?? draft
-        if (answer === null && !auto && (suggestion !== null || decision?.action === 'ask' || question.required || question.kind === 'file' || question.kind === 'choice' || ranked)) {
+        // Mode IA : seule une question obligatoire restée sans réponse est posée dans Finemchi.
+        if (answer === null && (auto ? question.required : suggestion !== null || decision?.action === 'ask' || question.required || question.kind === 'file' || question.kind === 'choice' || ranked)) {
           const options = question.kind === 'file' ? pdfCandidates(question, documents).candidates : question.options
           pending.push({ ...question, type:question.kind, options, title:state.title,
             ...(suggestion !== null ? { suggestedAnswer:suggestion } : {}),

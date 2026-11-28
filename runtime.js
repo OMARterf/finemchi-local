@@ -4,7 +4,7 @@ import { basename, join } from 'node:path'
 import chromeDriver from './chrome-launch.js'
 import { createRuntimeStore } from './runtime-store.js'
 import { formOpenState, prepareLocalForm, isFormSubmitted, LocalFormAnswerError } from './forms.js'
-import { auditFormAnswers, checkAiKey, suggestFormAnswers } from './form-ai.js'
+import { checkAiKey, suggestFormAnswers } from './form-ai.js'
 import { assertPdf, documentSlots, normalizeLabel, savePdf } from './documents.js'
 import { committees, englishLevels, faculties, programs } from './exchange-options.js'
 import { normalizeRegions, regions } from './regions.js'
@@ -81,7 +81,6 @@ export function createLocalRuntime({
   browserDriver = chromeDriver,
   secrets = { get: async provider => process.env[provider === 'deepseek' ? 'DEEPSEEK_API_KEY' : 'CEREBRAS_API_KEY'] || '', set: async () => { throw Error('Stockage sécurisé indisponible.') }, clear: async () => {} },
   suggest = suggestFormAnswers,
-  audit = auditFormAnswers,
   aiFetch,
   onNotify = () => {},
   scheduleClock = { now: Date.now, setTimeout, clearTimeout }
@@ -96,7 +95,7 @@ export function createLocalRuntime({
   let state = initial()
   let browser, browserOpening, page, currentRun, questionBatch, preparing = false, pendingResume = false, stopped = false, closed = false
   let aiKeyPresent = false
-  // Appel unique, appels par page et audits peuvent tourner ensemble : un changement de réglage les coupe tous.
+  // Appel unique et appels par page peuvent tourner ensemble : un changement de réglage les coupe tous.
   const aiRequests = new Set()
   let aiRevision = 0
   let aiCheck
@@ -346,7 +345,7 @@ export function createLocalRuntime({
         try { return await call({ ...args, provider: aiSettings.provider, apiKey: aiKey, signal: controller.signal, onStatus }) }
         finally { run.abort.signal.removeEventListener('abort', abort); aiRequests.delete(controller) }
       }
-      const ai = aiKey ? { mode: aiSettings.mode, remembered, suggest: request(suggest), audit: request(audit) } : { mode: 'off', remembered }
+      const ai = aiKey ? { mode: aiSettings.mode, remembered, suggest: request(suggest) } : { mode: 'off', remembered }
       const result = await withAbort(prepareForm(run.page, job, profile, {
         ai,
         ask: (questions, apply, section) => {

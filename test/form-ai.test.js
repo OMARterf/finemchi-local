@@ -142,6 +142,14 @@ test('garde une réponse DeepSeek sans sources : field complété, choice et dat
   assert.deepEqual([result.get('d').action, result.get('d').text], ['propose', 'Alice'])
 })
 
+test('garde une réponse DeepSeek qui cite une source inconnue : la source est retirée', async () => {
+  const questions = [{ id:'t', label:'Identifiant (CIN)', kind:'text', options:[] }, { id:'m', label:'Motivation', kind:'text', options:[] }]
+  const result = await suggestFormAnswers({ ...input, questions }, { fetchImpl:async () => reply([
+    decision({ id:'t', sources:['zz'] }), decision({ id:'m', action:'draft', fieldId:null, text:'Je souhaite partir.', sources:['zz'] })]) })
+  assert.deepEqual(result.get('t').sources, ['f'])
+  assert.deepEqual([result.get('m').action, result.get('m').text], ['propose', 'Je souhaite partir.'])
+})
+
 test('garde un PDF choisi par DeepSeek même quand il cite un champ en justification', async () => {
   const questions = [{ id:'p', label:'Attestation de niveau linguistique', kind:'file', options:[] }]
   const result = await suggestFormAnswers({ ...input, questions }, { fetchImpl:async () => reply([

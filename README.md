@@ -68,7 +68,7 @@ Le mode se choisit sur l’Accueil, dans **Réglages actifs**. Le fournisseur et
 | --- | --- |
 | **Manuel** | La fiche répond ; sinon une carte de question s’affiche. Aucun appel IA. |
 | **Assisté** | La fiche d’abord ; sinon l’IA propose une réponse pour chaque question restante (choix de pays classés et brouillons Google compris), déjà remplie sur la carte et marquée d’une étoile. Vous la validez ou la corrigez, puis **OK**. Si Google refuse une réponse (par exemple un téléphone au mauvais format), l’IA propose une valeur corrigée sur une carte, puis Finemchi réessaie la page suivante. |
-| **IA** | Tout est rempli sans rien demander ; Finemchi liste les réponses proposées par l’IA et les questions laissées vides. Vérifiez le formulaire dans Chrome, puis cliquez vous-même sur **Envoyer**. |
+| **IA** | L’IA remplit tout ce qu’elle peut ; seules les questions obligatoires sans réponse sont posées dans Finemchi. Finemchi liste les réponses proposées par l’IA et les questions facultatives laissées vides. Vérifiez le formulaire dans Chrome, puis cliquez vous-même sur **Envoyer**. |
 
 La clé est vérifiée par un appel minimal (quelques jetons) à l’enregistrement, au lancement de l’application, au début de chaque formulaire et, pour un formulaire programmé, dès que le rechargement est armé. Un échec (clé refusée, crédit épuisé, modèle refusé, fournisseur injoignable) s’affiche dans **Réglages → Assistant IA** et déclenche une notification, avant l’ouverture du formulaire.
 

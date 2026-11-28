@@ -1,13 +1,13 @@
 // Lance le vrai moteur (prepareLocalForm) sur un formulaire, avec la fiche enregistrée de l'app, sans l'app ni l'IA.
 // Les questions sans réponse reçoivent la suggestion, sinon la 1re option ou « test ». N'envoie jamais le formulaire.
 // L'app doit être fermée (même profil Chrome). Usage : node outils/moteur-labo.mjs <lien> [--tours 3]
-// --ia auto|assisted : vrai DeepSeek (appel unique, appels par page, audit chronométrés) ; lancer alors via node_modules.binelectron pour lire la clé.
+// --ia auto|assisted : vrai DeepSeek (appel unique et appels par page chronométrés) ; lancer alors via node_modules.binelectron pour lire la clé.
 import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import chrome from '../chrome-launch.js'
 import { prepareLocalForm } from '../forms.js'
-import { auditFormAnswers, suggestFormAnswers } from '../form-ai.js'
+import { suggestFormAnswers } from '../form-ai.js'
 
 const args = process.argv.slice(2)
 const url = args.find(arg => arg.startsWith('https://'))
@@ -27,17 +27,10 @@ if (args.includes('--ia')) {
   ai = { mode: args[args.indexOf('--ia') + 1], remembered: {},
     suggest: async input => {
       const started = Date.now()
-      const result = await suggestFormAnswers({ ...input, provider, apiKey })
-      console.log(`  [${at()}] IA « ${input.section} » : ${input.questions.length} questions → ${result.size} décisions en ${Date.now() - started} ms`)
+      let status
+      const result = await suggestFormAnswers({ ...input, provider, apiKey, onStatus: value => { status = value } })
+      console.log(`  [${at()}] IA « ${input.section} » : ${input.questions.length} questions → ${result.size} décisions en ${Date.now() - started} ms (${status})`)
       if (args.includes('--libelles')) console.log('      ' + input.questions.map(q => `${JSON.stringify(q.label)}:${q.kind}:${q.options?.length ?? 0}${result.has(q.id) ? '=' + result.get(q.id).action : ''}`).join(' · '))
-      return result
-    },
-    audit: async input => {
-      const started = Date.now()
-      const result = await auditFormAnswers({ ...input, provider, apiKey })
-      const doubts = input.answers.filter(answer => result.get(answer.id) !== 'correct').map(answer => `${answer.question} → ${answer.answer} (${result.get(answer.id) ?? 'sans verdict'})`)
-      console.log(`  [${at()}] audit : ${input.answers.length} réponses en ${Date.now() - started} ms`)
-      for (const doubt of doubts) console.log('      douteuse : ' + doubt)
       return result
     } }
 }
@@ -100,6 +93,7 @@ for (let round = 1; round <= rounds; round++) {
       }
     })
     console.log(`Tour ${round} : ${result.status} en ${Date.now() - started} ms${result.notice ? ' · ' + result.notice : ''}`)
+    for (const answer of result.answers) console.log(`  rempli : « ${answer.label} » = ${JSON.stringify(answer.value)}`)
     if (result.empty || result.invented) console.log(`  vides : ${(result.empty ?? []).join(' | ') || '—'}
   inventées par l'IA : ${(result.invented ?? []).join(' | ') || '—'}`)
   } catch (error) {

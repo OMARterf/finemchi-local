@@ -342,7 +342,23 @@ test('Chrome suit tous les rangs et deux sections homonymes, puis attend Envoyer
   assert.equal(posts, 0)
 })
 
-test('choix identiques : demande de sélectionner directement dans Chrome', async t => {
+test('case Google « Record … as the email » hors des questions : cochée', async t => {
+  const { page, stats } = await localPage(t, `<div><div role="checkbox" aria-checked="false" aria-label="Record test@example.com as the email to be included with my response" onclick="this.setAttribute('aria-checked', 'true')"></div></div>
+    ${item('Premier choix', radios(['Espagne', 'France']))}<button type="submit">Envoyer</button>`)
+  await prepareLocalForm(page, { url }, { destinations:['Espagne'] }, { ask:() => assert.fail('Tout est connu') })
+  assert.equal(await page.$eval('[aria-label^=Record]', box => box.getAttribute('aria-checked')), 'true')
+  assert.equal(stats.posts, 0)
+})
+
+test('pays écrit deux fois dans les options : le 1er choix est rempli sans blocage', async t => {
+  const { page, stats } = await localPage(t, `${item('1er choix', radios(['Espagne', 'Espagne', 'France', 'Japon']))}<button type="submit">Envoyer</button>`)
+  const result = await prepareLocalForm(page, { url }, { destinations:['Espagne'] }, { ask:() => assert.fail('Espagne est dans la liste') })
+  assert.deepEqual(result.answers, [{ label:'1er choix', value:'Espagne' }])
+  assert.deepEqual(await page.$$eval('[role=radio]', radios => radios.map(radio => radio.getAttribute('aria-checked'))), ['true', 'false', 'false', 'false'])
+  assert.equal(stats.posts, 0)
+})
+
+test('choix identiques : la première option est cochée', async t => {
   const browser = await puppeteer.launch({ channel:'chrome', headless:true, args:['--disable-background-networking'] })
   t.after(() => browser.close())
   const page = await browser.newPage()
@@ -350,10 +366,11 @@ test('choix identiques : demande de sélectionner directement dans Chrome', asyn
   let posts = 0
   page.on('request', request => {
     if (request.method() === 'POST') { posts++; return request.abort() }
-    if (request.url() === url) return request.respond({ contentType:'text/html; charset=utf-8', body:`<html><h1>Test</h1><form action="./formResponse">${item('Année d’études', '<div role="radio" data-value="1ère année Médecine Générale">1ère année Médecine Générale</div><div role="radio" data-value="1ère année Médecine Générale">1ère année Médecine Générale</div>')}<button type="submit">Envoyer</button></form></html>` })
+    if (request.url() === url) return request.respond({ contentType:'text/html; charset=utf-8', body:`<html><h1>Test</h1><form action="./formResponse">${item('Année d’études', radios(['1ère année Médecine Générale', '1ère année Médecine Générale']))}<button type="submit">Envoyer</button></form></html>` })
     return request.abort()
   })
-  await assert.rejects(prepareLocalForm(page, { url }, { fields:[{ labels:['Année d’études'], value:'1ère année Médecine Générale' }] }, { ask:answerEach(() => '1ère année Médecine Générale') }), /Plusieurs choix identiques.*Chrome/)
+  const result = await prepareLocalForm(page, { url }, { fields:[{ labels:['Année d’études'], value:'1ère année Médecine Générale' }] }, { ask:() => assert.fail('Les deux options sont identiques') })
+  assert.deepEqual(result.answers.map(({ value }) => value), ['1ère année Médecine Générale'])
   assert.equal(posts, 0)
 })
 
@@ -783,7 +800,7 @@ test('onglet déjà ouvert : applique la fiche et propose le brouillon Google po
   ])
 })
 
-test('brouillon sans réponse de la fiche : suggère en Manuel et Assisté, efface en IA', async t => {
+test('brouillon obligatoire sans réponse de la fiche : suggéré dans les trois modes', async t => {
   const { page, stats } = await localPage(t, `
     ${item('Commentaire', '<input required value="Ancien commentaire">')}
     ${item('Créneau', `<div role="listbox" data-value="Matin" aria-expanded="false" onclick="
@@ -804,16 +821,10 @@ test('brouillon sans réponse de la fiche : suggère en Manuel et Assisté, effa
         return question.label === 'Créneau' ? 'Soir' : 'Nouveau commentaire'
       })
     })
-    if (mode === 'auto') {
-      assert.deepEqual(asked, [])
-      assert.deepEqual(result.answers, [])
-      assert.deepEqual(result.empty, ['Commentaire', 'Créneau'])
-    } else {
-      assert.deepEqual(asked, ['Ancien commentaire', 'Matin'])
-      assert.deepEqual(result.answers.map(({ value }) => value), ['Nouveau commentaire', 'Soir'])
-    }
-    assert.equal(await page.$eval('input', input => input.value), mode === 'auto' ? '' : 'Nouveau commentaire')
-    assert.equal(await page.$eval('[role=listbox]', list => list.dataset.value), mode === 'auto' ? '' : 'Soir')
+    assert.deepEqual(asked, ['Ancien commentaire', 'Matin'])
+    assert.deepEqual(result.answers.map(({ value }) => value), ['Nouveau commentaire', 'Soir'])
+    assert.equal(await page.$eval('input', input => input.value), 'Nouveau commentaire')
+    assert.equal(await page.$eval('[role=listbox]', list => list.dataset.value), 'Soir')
   }
   assert.equal(suggestions, 2)
   assert.equal(stats.posts, 0)
@@ -849,15 +860,18 @@ test('PDF : dépose le CIN reconnu et demande les cases remplies pour les autres
   assert.equal(stats.posts, 0)
 
   let payload
+  const askedAi = []
   const result = await prepareLocalForm(page, { url }, profile, {
     pdfDirectory: folder, documents, ai: { mode: 'auto', suggest: async input => {
       payload = input
       return new Map(input.questions.map(({ id }) => [id, { action: 'document', categoryId: 'charte' }]))
-    } }, ask: () => assert.fail('Le mode IA ne pose jamais de question')
+    } }, ask: answerEach(question => { askedAi.push(question.label); return charter })
   })
   assert.deepEqual(payload.documents, [{ id: 'cin', label: 'CIN' }, { id: 'charte', label: 'Charte' }])
-  assert.deepEqual(result.empty, unresolved)
-  assert.deepEqual(await page.$$eval('input[type=file]', inputs => inputs.map(input => input.files.length)), [1, 0, 0, 0])
+  // Mode IA : le PDF choisi par l'IA est déposé sans carte.
+  assert.deepEqual(askedAi, [])
+  assert.deepEqual(result.empty, [])
+  assert.deepEqual(await page.$$eval('input[type=file]', inputs => inputs.map(input => input.files.length)), [1, 1, 1, 1])
   assert.equal(stats.posts, 0)
 })
 const toggle = (value, checked = false) => `<div role="checkbox" data-value="${value}" aria-checked="${checked}" onclick="this.setAttribute('aria-checked', this.getAttribute('aria-checked') !== 'true')">${value}</div>`
@@ -1091,16 +1105,19 @@ test('mode Assisté : applique fiche et choix fondé sans demander, demande pour
   assert.equal(stats.posts, 0)
 })
 
-test('mode IA : ne demande jamais, remplit les propositions, laisse consentements et inconnues vides', async t => {
+test('mode IA : remplit les propositions et le consentement, pose dans Finemchi l’inconnue obligatoire', async t => {
   const { page, stats } = await localPage(t, `${item('Loisir', '<input required>')}${item('أوافق على الشروط', toggle('Oui'))}${item('Autre', '<input required>')}<button type="submit">Envoyer</button>`)
+  const asked = []
   const result = await prepareLocalForm(page, { url }, { fields:[] }, { ai:{ mode:'auto', suggest:decisions(
     ['Loisir', { action:'propose', text:'Lecture' }], ['أوافق على الشروط', { action:'choice', optionIds:['o0'] }]) },
-  ask:() => assert.fail('Le mode IA ne pose jamais de question') })
+  ask:answerEach(question => { asked.push([question.label, question.suggestedAnswer]); return question.label === 'Autre' ? 'Réponse' : question.suggestedAnswer }) })
   assert.equal(result.status, 'ready')
-  assert.deepEqual(result.invented, ['Loisir'])
-  assert.deepEqual(result.empty, ['أوافق على الشروط', 'Autre'])
+  assert.deepEqual(result.invented, ['Loisir', 'أوافق على الشروط'])
+  assert.deepEqual(result.empty, [])
+  assert.deepEqual(asked, [['Autre', undefined]])
+  assert.equal(await page.$eval('[role=checkbox]', element => element.getAttribute('aria-checked')), 'true')
   assert.equal(await page.$eval('input', input => input.value), 'Lecture')
-  assert.equal(await page.$eval('[role=checkbox]', element => element.getAttribute('aria-checked')), 'false')
+  assert.equal(await page.$$eval('input', inputs => inputs[1].value), 'Réponse')
   assert.equal(stats.posts, 0)
 })
 
@@ -1138,15 +1155,18 @@ test('appel unique : toutes les pages en un appel dès l’ouverture, l’audit 
     <section id="two" hidden>${item('Sport', '<input required>')}<div role="button" jsname="M2UYVd">Envoyer</div></section>`)
   const calls = []
   const audited = []
+  const asked = []
   const result = await prepareLocalForm(page, { url }, { fields:[] }, { ai:{ mode:'auto',
     suggest:async payload => { calls.push(payload.questions.map(question => question.label)); return decisions(['Loisir', { action:'propose', text:'Lecture' }], ['Sport', { action:'propose', text:'Tennis' }])(payload) },
     audit:async payload => { audited.push(...payload.answers.map(({ question, answer }) => [question, answer])); return new Map(payload.answers.map(({ id, question }) => [id, question === 'Sport' ? 'invente' : 'correct'])) } },
-  ask:() => assert.fail('Le mode IA ne pose jamais de question') })
+  ask:answerEach(question => { asked.push([question.label, question.suggestedAnswer]); return 'Natation' }) })
   assert.deepEqual(calls, [['Loisir', 'Sport']])
   assert.deepEqual(audited, [['Loisir', 'Lecture'], ['Sport', 'Tennis']])
   assert.equal(await page.$eval('#one input', input => input.value), 'Lecture')
-  assert.equal(await page.$eval('#two input', input => input.value), '')
-  assert.deepEqual(result.empty, ['Sport'])
+  // La réponse jugée inventée n'est même pas proposée : la question est posée vide.
+  assert.deepEqual(asked, [['Sport', undefined]])
+  assert.equal(await page.$eval('#two input', input => input.value), 'Natation')
+  assert.deepEqual(result.empty, [])
   assert.equal(stats.posts, 0)
 })
 
@@ -1162,11 +1182,14 @@ test('appel unique sans réponse pour une question : l’appel de la page prend 
   assert.equal(await page.$eval('input', input => input.value), 'Lecture')
 })
 
-test('mode IA : une question obligatoire vide arrête le remplissage avant Suivant', async t => {
-  const { page } = await localPage(t, `${item('Inconnue', '<input required>')}<div role="button" jsname="OCpkoe">Suivant</div>`)
-  const result = await prepareLocalForm(page, { url }, { fields:[] }, { ai:{ mode:'auto', suggest:async () => new Map() }, ask:() => assert.fail('Le mode IA ne pose jamais de question') })
-  assert.deepEqual(result.empty, ['Inconnue'])
-  assert.equal(result.notice, 'Question obligatoire sans réponse : complète-la dans Chrome, puis continue le formulaire.')
+test('mode IA : une question obligatoire sans réponse de DeepSeek est posée dans Finemchi', async t => {
+  const { page } = await localPage(t, `${item('Inconnue', '<input required>')}<div role="button" jsname="M2UYVd">Envoyer</div>`)
+  const asked = []
+  const result = await prepareLocalForm(page, { url }, { fields:[] }, { ai:{ mode:'auto', suggest:async () => new Map() }, ask:answerEach(question => { asked.push(question.label); return 'Réponse' }) })
+  assert.deepEqual(asked, ['Inconnue'])
+  assert.deepEqual(result.empty, [])
+  assert.equal(result.notice, undefined)
+  assert.equal(await page.$eval('input', input => input.value), 'Réponse')
 })
 
 test('sélecteur Google : valide avec le bouton « Importer », pas avec l’onglet du même nom', async t => {
