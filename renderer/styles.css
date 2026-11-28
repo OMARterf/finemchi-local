@@ -201,6 +201,8 @@ dialog .actions{justify-content:flex-end}
 .ll{padding:6px var(--s4);font-size:13px;line-height:1.45}
 .ll .msg{color:var(--dim)}
 .journal header button + button{margin-left:var(--s2)}
+.run-time{color:var(--dim);font-family:var(--mono);font-size:13px}
+.run-time strong{color:var(--green)}
 .journal{width:min(640px,100%)}
 .ll.ev{display:grid;grid-template-columns:auto auto 1fr;gap:var(--s2);padding:3px var(--s4);font-size:12px;font-family:var(--mono)}
 .ll.ev .ts{color:var(--dim);opacity:.7}

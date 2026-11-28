@@ -82,8 +82,9 @@ test('accueil : programme un lien, actualise le compte à rebours et permet de r
 
   await page.evaluate(link => window.publish({
     schedule: { url: link, at: window.scheduleNow - 500, openedAt: window.scheduleNow, status: 'open', reloads: 2 },
-    activeJob: { id: 'programme', url: link, status: 'ready' }
+    activeJob: { id: 'programme', url: link, status: 'ready', timing: { total: 83400, waiting: 41000 } }
   }), url)
+  assert.equal(await page.$eval('.run-time', el => el.textContent), 'Rempli en 1 min 23 s, dont 41 s à répondre aux questions.')
   assert.equal(await page.$('.readiness'), null)
   assert.match(await page.$eval('.schedule-info', el => el.textContent), /Ouvert à\s+20:30:04/)
   assert.match(await page.$eval('.steps [aria-current=step]', el => el.textContent), /Prêt/)

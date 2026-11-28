@@ -361,6 +361,14 @@ function jobActions(job, isActive) {
   ].filter(Boolean).join('')
 }
 
+const duration = ms => {
+  const seconds = ms / 1000
+  if (seconds < 60) return seconds.toLocaleString('fr-FR', { maximumFractionDigits: 1 }) + ' s'
+  return `${Math.floor(seconds / 60)} min ${String(Math.round(seconds % 60)).padStart(2, '0')} s`
+}
+// Durée du run : temps total de préparation, et part passée à attendre les réponses aux questions.
+const runTime = timing => timing ? `<p class="run-time">Rempli en <strong>${duration(timing.total)}</strong>${timing.waiting >= 1000 ? `, dont ${duration(timing.waiting)} à répondre aux questions` : ''}.</p>` : ''
+
 function currentForm(schedule) {
   const job = active()
   if (!job) return schedule ? `<h1>Remplissage en cours</h1>${scheduleSteps(schedule, 'preparing')}<div class="progress" role="progressbar" aria-label="Remplissage en cours"><i></i><i></i><i></i><i></i></div>` : ''
@@ -379,7 +387,7 @@ function currentForm(schedule) {
     ${schedule ? scheduleSteps(schedule, job.status) : steps(job.status)}
     ${job.status === 'preparing' ? '<div class="progress" role="progressbar" aria-label="Remplissage en cours"><i></i><i></i><i></i><i></i></div>' : ''}
     ${jobNotes(job)}
-    ${job.status === 'ready' ? `<div class="all-done"><p>${job.notice || job.empty?.length ? 'Vérifie les réponses, puis continue dans Chrome.' : 'Il ne reste qu’à cliquer sur <strong>Envoyer</strong> dans Chrome.'}</p><div class="actions job-actions">${jobActions(job, true)}</div></div>` : ''}`
+    ${job.status === 'ready' ? `<div class="all-done"><p>${job.notice || job.empty?.length ? 'Vérifie les réponses, puis continue dans Chrome.' : 'Il ne reste qu’à cliquer sur <strong>Envoyer</strong> dans Chrome.'}</p>${runTime(job.timing)}<div class="actions job-actions">${jobActions(job, true)}</div></div>` : ''}`
 }
 
 function jobLists() {

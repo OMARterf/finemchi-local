@@ -719,6 +719,36 @@ test('reprend un formulaire en pause dans le même onglet', async () => {
   }
 })
 
+test('durée du run : cumule les reprises et compte à part l’attente des réponses', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'finemchi-runtime-'))
+  try {
+    const deps = mockDependencies(async (_page, _job, _profile, { resume, ask }) => {
+      await new Promise(resolve => setTimeout(resolve, 50))
+      if (!resume) throw Error('Connecte-toi dans Chrome.')
+      await ask([{ label: 'Nom', type: 'text' }], acknowledge)
+      return { title: 'Prêt', answers: [] }
+    })
+    const runtime = createLocalRuntime({ dataDir, ...deps })
+    await startWith(runtime, dataDir, [formUrl])
+    await relaunch(runtime, formUrl)
+    await waitFor(() => runtime.getState().activeJob?.status === 'paused')
+    const first = runtime.getState().activeJob.timing
+    assert.ok(first.total >= 40 && first.waiting === 0)
+    await runtime.dispatch({ type: 'form.resume' })
+    await waitFor(() => runtime.getState().activeJob?.status === 'question')
+    await new Promise(resolve => setTimeout(resolve, 200))
+    await runtime.dispatch({ type: 'question.answer', id: runtime.getState().questions[0].id, answer: 'Alice' })
+    await waitFor(() => runtime.getState().activeJob?.status === 'ready')
+    const { total, waiting } = runtime.getState().activeJob.timing
+    assert.ok(waiting >= 180, `attente ${waiting}`)
+    assert.ok(total >= first.total + waiting + 40, `total ${total}`)
+    assert.match(runtime.getState().events.at(-1).text, /^Prêt à envoyer : 0 réponse\(s\) en \d+ ms, dont \d+ ms/)
+    await runtime.stop()
+  } finally {
+    await rm(dataDir, { recursive: true, force: true })
+  }
+})
+
 test('annuler pendant le lancement de Chrome laisse avancer la file', async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'finemchi-runtime-'))
   try {

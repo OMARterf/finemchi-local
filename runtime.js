@@ -337,8 +337,13 @@ export function createLocalRuntime({
     if (preparing || !state.activeJob || stopped) return
     preparing = true
     const job = state.activeJob
-    const run = { id: job.id, abort: new AbortController() }
+    const run = { id: job.id, abort: new AbortController(), startedAt: Date.now(), waiting: 0 }
     currentRun = run
+    // Durée cumulée sur les reprises : temps passé à préparer, dont l'attente de tes réponses.
+    const addTiming = () => {
+      const timing = state.activeJob.timing ?? { total: 0, waiting: 0 }
+      state.activeJob.timing = { total: timing.total + Date.now() - run.startedAt, waiting: timing.waiting + run.waiting }
+    }
     const aborted = new Promise((_, reject) => {
       run.abort.signal.addEventListener('abort', () => reject(run.abort.signal.reason), { once: true })
     })
@@ -403,6 +408,8 @@ export function createLocalRuntime({
           run.section = section
           const batch = { apply }
           batch.promise = new Promise((resolve, reject) => Object.assign(batch, { resolve, reject }))
+          const askedAt = Date.now()
+          batch.promise.finally(() => { run.waiting += Date.now() - askedAt }).catch(() => {})
           questionBatch = batch
           state.questions.push(...questions.map(question => ({ ...question, id: randomUUID(), status: 'open', answer: null, error: '' })))
           state.activeJob.status = 'question'
@@ -429,8 +436,10 @@ export function createLocalRuntime({
         }
       }))
       if (run.abort.signal.aborted || state.activeJob?.id !== run.id) return
+      addTiming()
       state.activeJob = { ...state.activeJob, status: 'ready', title: result.title, answers: result.answers, invented: result.invented ?? [], empty: result.empty ?? [], notice: result.notice ?? '' }
-      log('formulaire', `Prêt à envoyer : ${result.answers.length} réponse(s)${result.notice ? ' — ' + result.notice : ''}`)
+      const { total, waiting } = state.activeJob.timing
+      log('formulaire', `Prêt à envoyer : ${result.answers.length} réponse(s) en ${total} ms, dont ${waiting} ms à attendre tes réponses${result.notice ? ' — ' + result.notice : ''}`)
       await save()
     } catch (error) {
       if (run.abort.signal.aborted || state.activeJob?.id !== run.id) return
@@ -445,6 +454,7 @@ export function createLocalRuntime({
         await save()
         return
       }
+      addTiming()
       state.activeJob.status = 'paused'
       state.activeJob.error = error.message || String(error)
       rejectQuestions(error)
