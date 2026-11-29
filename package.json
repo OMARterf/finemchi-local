@@ -1,6 +1,6 @@
 {
   "name": "finemchi-local",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "Application Windows locale pour préparer des Google Forms",
@@ -8,7 +8,7 @@
   "scripts": {
     "start": "electron .",
     "test": "node --test",
-    "pack": "electron-builder --win portable"
+    "pack": "electron-builder --win nsis"
   },
   "dependencies": {
     "archiver-utils": "5.0.2",
@@ -21,7 +21,7 @@
   "build": {
     "appId": "ma.finemchi.local",
     "productName": "Finemchi Local",
-    "artifactName": "Finemchi-Local-${version}-${arch}.${ext}",
+    "artifactName": "Finemchi-Local-Setup-${version}.${ext}",
     "directories": { "output": "dist" },
     "files": [
       "*.js",
@@ -34,6 +34,14 @@
       "!data/**/*"
     ],
     "asar": true,
-    "win": { "icon": "build/icon.ico", "signAndEditExecutable": true, "target": [{ "target": "portable", "arch": ["x64"] }] }
+    "win": { "icon": "build/icon.ico", "signAndEditExecutable": true, "target": [{ "target": "nsis", "arch": ["x64"] }] },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": false,
+      "deleteAppDataOnUninstall": false,
+      "createDesktopShortcut": true,
+      "include": "build/installer.nsh"
+    }
   }
 }
