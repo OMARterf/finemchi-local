@@ -12,21 +12,23 @@ npm.cmd ci
 npm.cmd start
 ```
 
-Pour créer l’exécutable sans installation :
+Pour créer l’installateur Windows :
 
 ```powershell
 npm.cmd run pack
 ```
 
-Le fichier `dist/Finemchi-Local-0.1.0-x64.exe` peut être copié et lancé directement. Chrome reste nécessaire pour les formulaires. Le premier lancement de l’application peut se faire hors ligne ; l’ouverture des formulaires nécessite ensuite Internet.
+Lancez `dist/Finemchi-Local-Setup-<version>.exe` pour installer l’application. Si une ancienne installation est détectée, l’assistant propose de la supprimer avant de continuer. La fiche, les réglages, les clés et le profil Chrome sont conservés. Une ancienne copie portable se retire manuellement.
+
+Chrome reste nécessaire pour les formulaires. Le premier lancement de l’application peut se faire hors ligne. L’ouverture des formulaires nécessite ensuite Internet.
 
 La description détaillée de chaque écran, de ses actions et de ses messages se trouve dans [UI.md](UI.md).
 
 ## Premier parcours
 
 1. Dans **Réglages → Ma fiche**, remplissez les 15 champs et cliquez sur **Enregistrer ma fiche**. Le niveau d’anglais, le numéro de CIN, la ville de résidence, la date de naissance et l’engagement sont facultatifs.
-2. Dans **Réglages → Destinations**, saisissez jusqu’à trois pays, du 1er au 3e choix, et choisissez-les dans la liste proposée. Une saisie hors liste doit être confirmée avec **Garder « … » tel quel**. Une ligne vide vaut « Aucun ».
-3. Dans **Réglages → Documents**, glissez un PDF sur chacune des cinq cases (scolarité ou carte étudiant, CIN, certificat d’anglais, engagement sur l’honneur, charte), ou cliquez sur une case pour le choisir. Chaque fichier fait au plus 20 Mo ; Finemchi en garde une copie sous son nom d’origine, et c’est ce nom que Google Forms affiche. Le dépôt se fait par glisser-déposer dans la fenêtre « Insert file » de Google.
+2. Dans **Réglages → Destinations**, saisissez jusqu’à trois pays, du 1er au 3e choix, choisissez-les dans la liste proposée et indiquez pour chacun **Bilatéral** ou **Unilatéral**. Finemchi prend une option sans type ou du type voulu, jamais l'autre type. Une saisie hors liste doit être confirmée avec **Garder « … » tel quel**. Une ligne vide vaut « Aucun ».
+3. Dans **Réglages → Documents**, glissez un PDF, une image PNG/JPG ou les deux sur chacune des six cases (scolarité ou carte étudiant, CIN, passeport, certificat d’anglais, engagement sur l’honneur, charte), ou cliquez sur une case pour le choisir. Finemchi envoie le format que la question Google accepte. Chaque fichier fait au plus 20 Mo ; Finemchi en garde une copie sous son nom d’origine, et c’est ce nom que Google Forms affiche. Le dépôt se fait par glisser-déposer dans la fenêtre « Insert file » de Google.
 4. Sur l’**Accueil**, collez le lien du formulaire et son heure d’ouverture, puis cliquez sur **Programmer**. Finemchi ouvre le lien 20 secondes avant l’heure et le recharge jusqu’à l’ouverture : toutes les 3 secondes avant l’heure, puis chaque seconde. Il abandonne si le formulaire ne s’ouvre pas dans l’heure.
 5. Dès l’ouverture, Finemchi remplit chaque page. Les questions qu’il ne sait pas remplir s’affichent ensemble sur l’Accueil ; répondez à chacune avec **OK**. Sur la dernière page, vérifiez les réponses dans Chrome, puis cliquez vous-même sur **Envoyer**.
 
@@ -112,11 +114,11 @@ node outils/moteur-labo.mjs <lien du formulaire> --vider --tours 3
 
 Il reprend votre fiche et vos documents, répond aux cartes avec la première option, et n’envoie jamais le formulaire. Options : `--vider` efface le brouillon Google avant chaque tour, `--sans-pdf` ne dépose aucun PDF, `--ville <ville>` ajoute une ville de résidence en mémoire seulement, et `--trace` enregistre une capture et l’état de la fenêtre de dépôt en cas d’erreur. `outils/listes-labo.mjs` teste seulement les listes déroulantes de la page affichée, et `outils/etat-onglet.mjs` indique si l’onglet est visible.
 
-Pour tester le premier lancement avec des données vierges :
+Après avoir exécuté l’installateur, fermez Finemchi Local. Pour tester le premier lancement avec des données vierges depuis PowerShell :
 
 ```powershell
 $env:FINEMCHI_LOCAL_DATA_DIR = Join-Path $env:TEMP 'finemchi-local-smoke'
-& '.\dist\Finemchi-Local-0.1.0-x64.exe'
+& "$env:LOCALAPPDATA\Programs\Finemchi Local\Finemchi Local.exe"
 ```
 
 L’écran des réglages doit apparaître sans compte ni connexion Internet. Fermez l’application après l’essai et supprimez le dossier temporaire si vous le souhaitez.

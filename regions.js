@@ -70,8 +70,15 @@ export const regions = regionCodes.map(([id, label, codes]) => ({
 
 export const withoutChoiceCode = value => String(value ?? '').replace(/^\s*[a-z]{2}\s*[-–—:]\s*(?=\p{L})/iu, '')
 
+// « France (bilatéral) », « France - Unilateral », « Bilat. : France » : le type d'échange n'est pas une partie du nom du pays.
+const typeTag = /[([]?\s*\b(?:bi|uni)\s*-?\s*lat[\p{L}.]*\s*[)\]]?/giu
+export const choiceType = value => ({ bi: 'bilateral', uni: 'unilateral' })[/\b(bi|uni) ?lat/.exec(normalizeLabel(value))?.[1]] ?? null
+
+export const withoutType = value => String(value ?? '').replace(typeTag, ' ').replace(/^[\s\-–—:,]+|[\s\-–—:,]+$/g, '').trim()
+
 export function countryKey(value) {
-  const name = withoutChoiceCode(value).split(':')[0].replace(/\*/g, '').replace(/\s*\(\d+\s+(?:places?|spots?)\)\s*$/i, '').trim()
+  const name = withoutChoiceCode(withoutType(value)).split(':')[0].replace(/\*/g, '')
+    .replace(/\s*\(\d+\s+(?:places?|spots?)\)\s*$/i, '').replace(/[\s\-–—:,]+$/, '').trim()
   return codeByName.get(name) ?? codeByName.get(normalizeLabel(name))
 }
 

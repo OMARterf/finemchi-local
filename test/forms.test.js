@@ -4,9 +4,9 @@ import { mkdtemp, writeFile, rm, symlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import puppeteer from 'puppeteer'
-import { assertPdf, pdfCandidates } from '../documents.js'
+import { assertDocument, pdfCandidates } from '../documents.js'
 import { formBlockQuestions, formOpenState, isFormSubmitted, LocalFormAnswerError, prepareLocalForm } from '../forms.js'
-import { matchRankedDestination, rankedDestinationIndex } from '../ranked-destinations.js'
+import { matchRankedDestination, rankedCountryIsUsed, rankedDestinationIndex, sameChoice } from '../ranked-destinations.js'
 
 const url = 'https://docs.google.com/forms/d/e/local-test/viewform'
 const item = (label, content) => `<div role="listitem"><div role="heading">${label} *</div>${content}</div>`
@@ -50,9 +50,9 @@ test('PDF : le contrôle du dossier refuse aussi un lien vers un fichier externe
   await writeFile(outside, '%PDF-1.4')
   let linked = false
   try { await symlink(outside, join(folder, 'lien.pdf')); linked = true } catch (error) { if (error.code !== 'EPERM') throw error }
-  assert.equal(await assertPdf(pdf, folder), pdf)
-  await assert.rejects(assertPdf(outside, folder), /dossier choisi/)
-  if (linked) await assert.rejects(assertPdf(join(folder, 'lien.pdf'), folder), /dossier choisi/)
+  assert.equal(await assertDocument(pdf, folder), pdf)
+  await assert.rejects(assertDocument(outside, folder), /dossier choisi/)
+  if (linked) await assert.rejects(assertDocument(join(folder, 'lien.pdf'), folder), /dossier choisi/)
 })
 
 test('PDF : les libellés normalisés reconnaissent les cinq cases sans confondre les mots', () => {
@@ -71,6 +71,24 @@ test('PDF : les libellés normalisés reconnaissent les cinq cases sans confondr
     assert.equal(pdfCandidates({ label }, documents).selected, null)
   }
   assert.equal(pdfCandidates({ label: labels.cin }, { charte: documents.charte }).selected, null)
+})
+
+test('documents : le passeport nommé l’emporte sur la pièce d’identité, le format demandé choisit la version', () => {
+  const documents = { cin:{ file:'cin.pdf' }, passeport:{ file:'passeport.pdf' } }
+  const images = { passeport:{ file:'passeport.png' } }
+  assert.equal(pdfCandidates({ label:'Pièce d’identité (passeport)' }, documents).selected, 'passeport.pdf')
+  assert.equal(pdfCandidates({ label:'Copie du passport' }, documents).selected, 'passeport.pdf')
+  assert.equal(pdfCandidates({ label:'Pièce d’identité' }, documents).selected, 'cin.pdf')
+  assert.equal(pdfCandidates({ label:'CIN ou passeport' }, documents).selected, null)
+  const passport = formats => pdfCandidates({ label:'Passeport', formats }, documents, images)
+  assert.equal(passport(null).selected, 'passeport.pdf')
+  assert.equal(passport(['pdf', 'image']).selected, 'passeport.pdf')
+  assert.equal(passport(['image']).selected, 'passeport.png')
+  assert.deepEqual(passport(['image']).candidates, [{ value:'passeport.png', label:'Passeport (image)' }])
+  assert.equal(pdfCandidates({ label:'Passeport', formats:['image'] }, documents).selected, null)
+  assert.match(pdfCandidates({ label:'Passeport', formats:['image'] }, documents).missing, /une image \(PNG ou JPG\) pour « Passeport »/)
+  // Un mauvais format n'est jamais proposé.
+  assert.deepEqual(pdfCandidates({ label:'CIN', formats:['image'] }, documents).candidates, [])
 })
 
 test('Chrome prépare plusieurs sections avec choix et PDF sans jamais envoyer', async t => {
@@ -144,6 +162,43 @@ test('classement : conserve chaque rang, exige un choix pour les contrats ambigu
   assert.equal(matchRankedDestination(question('Quel est votre pays de 2ème choix ?', ['Italy*: 1 (mars)']), destinations), null)
   assert.equal(matchRankedDestination(question('Quel est votre pays de deuxième choix ?', ['Italy*: 1 (juillet)']), destinations), 'Italy*: 1 (juillet)')
   assert.equal(matchRankedDestination(question('Quel est votre pays de 3ème choix ?', ['Egypt : 1']), ['France', '', 'Égypte']), 'Egypt : 1')
+})
+
+test('classement : respecte le type bilatéral ou unilatéral choisi pour chaque pays', () => {
+  const question = (label, options, kind = 'choice') => ({ label, kind, options })
+  const first = 'Pays 1er choix'
+  const saved = ['France (bilatéral)', 'Espagne (unilatéral)', '']
+  // Pays sans type sur le formulaire : il est pris.
+  assert.equal(matchRankedDestination(question(first, ['Italie', 'France']), saved), 'France')
+  // Seul l'autre type est proposé : jamais choisi, le pays suivant monte.
+  const skipped = []
+  assert.equal(matchRankedDestination(question(first, ['France (unilatéral)', 'Espagne - Unilateral']), saved,
+    { onSkip:option => skipped.push(option) }), 'Espagne - Unilateral')
+  assert.deepEqual(skipped, ['France (unilatéral)'])
+  assert.equal(matchRankedDestination(question(first, ['France (unilatéral)', 'Aucun']), ['France (bilatéral)']), null)
+  // Les deux types sont proposés : celui de la personne.
+  assert.equal(matchRankedDestination(question(first, ['France (unilatéral)', 'France (bilatéral)']), saved), 'France (bilatéral)')
+  assert.equal(matchRankedDestination(question(first, ['France', 'France : bilateral']), saved), 'France : bilateral')
+  assert.equal(matchRankedDestination(question('Pays 2e choix', ['Spain (bilateral)', 'Spain (unilateral)']), saved), 'Spain (unilateral)')
+  // Le même pays peut revenir avec l'autre type à un autre rang.
+  assert.equal(matchRankedDestination(question('Pays 2e choix', ['France (unilatéral)', 'France (bilatéral)']), ['France (bilatéral)', 'France (unilatéral)'],
+    { usedCountries:['France (bilatéral)'] }), 'France (unilatéral)')
+  // Par région, le type est libre mais un pays déjà classé n'est jamais repris.
+  assert.equal(matchRankedDestination(question('Pays 2e choix', ['France (unilatéral)', 'Belgique (bilatéral)']), ['France (bilatéral)'],
+    { regionIds:['europe-ouest'], usedCountries:['France (bilatéral)'] }), 'Belgique (bilatéral)')
+  // Question écrite : le pays et son type.
+  assert.equal(matchRankedDestination(question(first, [], 'text'), saved), 'France (bilatéral)')
+  // Ancien pays sans type, deux types proposés : la question est posée.
+  assert.equal(matchRankedDestination(question(first, ['France (unilatéral)', 'France (bilatéral)']), ['France']), null)
+  // Un contrat gardé tel quel puis typé garde sa période.
+  assert.equal(sameChoice('Italy*: 1 (juillet)', 'Italy*: 1 (juillet) (bilatéral)'), true)
+  assert.equal(sameChoice('Italy*: 1 (juillet) (unilatéral)', 'Italy*: 1 (juillet) (bilatéral)'), false)
+  assert.equal(sameChoice('Italy*: 1 (mars)', 'Italy*: 1 (juillet) (bilatéral)'), false)
+  // Une proposition IA du pays de ce rang avec l'autre type est refusée.
+  assert.equal(rankedCountryIsUsed('France (unilatéral)', 0, saved, []), true)
+  assert.equal(rankedCountryIsUsed('France', 0, saved, []), false)
+  // Les options typées comptent comme des pays pour reconnaître le classement.
+  assert.equal(rankedDestinationIndex('1er choix', ['France (bilatéral)', 'Italie (unilatéral)', 'Japon (bilatéral)']), 0)
 })
 
 test('classement : reconnaît les rangs sans mention de pays si la liste contient assez de pays', () => {
@@ -918,6 +973,26 @@ test('date, heure et cases à cocher multiples reprennent les valeurs du profil'
   assert.equal(stats.posts, 0)
 })
 
+for (const [description, onClick, clicks, manual, retained] of [
+  ['une case cochée avec 800 ms de retard prépare le formulaire', `setTimeout(() => this.setAttribute('aria-checked', 'true'), 800)`, 1, false, true],
+  ['un choix ignoré au premier clic est retenu au second', `if (this.dataset.clicks === '2') this.setAttribute('aria-checked', 'true')`, 2, true, true],
+  ['un choix jamais retenu échoue après une seule relance', '', 2, false, false]
+]) {
+  test(description, async t => {
+    const { page, stats } = await localPage(t, item('Préférence', `
+      <div role="checkbox" data-value="Oui" aria-checked="false" data-clicks="0"
+        onclick="this.dataset.clicks++; ${onClick}">Oui</div>`) + '<button type="submit">Envoyer</button>')
+    const profile = { fields:manual ? [] : [{ labels:['Préférence'], value:'Oui' }] }
+    const ask = manual ? answerEach(() => ['Oui']) : () => assert.fail('La réponse vient de la fiche')
+    const preparation = prepareLocalForm(page, { url }, profile, { ask })
+    if (retained) assert.equal((await preparation).status, 'ready')
+    else await assert.rejects(preparation, { message:'Google Forms n’a pas retenu la réponse : Préférence' })
+    const state = await page.$eval('[role=checkbox]', box => [box.getAttribute('aria-checked'), Number(box.dataset.clicks)])
+    assert.deepEqual(state, [String(retained), clicks])
+    assert.equal(stats.posts, 0)
+  })
+}
+
 test('date de naissance et engagement viennent de la fiche sans être redemandés', async t => {
   const { page, stats } = await localPage(t, [
     item('Date de naissance', '<input type="date">'),
@@ -1223,6 +1298,43 @@ test('sélecteur Google : valide avec le bouton « Importer », pas avec l’ong
   const result = await prepareLocalForm(page, { url }, { fields:[] }, { pdfDirectory:folder, documents:{ charte:{ name:'Charte signée.pdf', file:pdf } } })
   assert.equal(result.status, 'ready')
   assert.equal(await page.$eval('#attached', element => element.textContent), 'charte.pdf')
+})
+
+test('dépôt : une question qui n’accepte que les images reçoit l’image, jamais le PDF', async t => {
+  const folder = await mkdtemp(join(tmpdir(), 'local-image-'))
+  t.after(() => rm(folder, { recursive:true, force:true }))
+  const pdf = join(folder, 'passeport.pdf'), png = join(folder, 'passeport.png')
+  await writeFile(pdf, '%PDF-1.4')
+  await writeFile(png, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+  const browser = await puppeteer.launch({ channel:'chrome', headless:true, args:['--disable-background-networking'] })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  await page.setRequestInterception(true)
+  page.on('request', request => {
+    if (request.method() === 'POST') return request.abort()
+    if (request.url() === url) return request.respond({ contentType:'text/html; charset=utf-8', body:`
+      <html><meta charset="utf-8"><h1>Dépôt</h1><form action="./formResponse">
+      ${item('Copie du passeport', '<div>Importez 1 fichier compatible : image. Taille maximale : 10 Mo.</div><input type="file" id="photo">')}
+      ${item('Passeport en PDF', '<div>Importez 1 fichier compatible : PDF.</div><input type="file" id="scan">')}
+      <button type="submit">Envoyer</button></form></html>` })
+    return request.abort()
+  })
+  const logs = []
+  const result = await prepareLocalForm(page, { url }, { fields:[] }, { pdfDirectory:folder, onLog:(kind, text) => logs.push(text),
+    documents:{ passeport:{ name:'passeport.pdf', file:pdf } }, images:{ passeport:{ name:'passeport.png', file:png } } })
+  assert.equal(result.status, 'ready')
+  assert.equal(await page.$eval('#photo', input => input.files[0]?.name), 'passeport.png')
+  assert.equal(await page.$eval('#scan', input => input.files[0]?.name), 'passeport.pdf')
+  assert.ok(logs.includes('Formats lus pour « Copie du passeport » : image'), logs.join('\n'))
+
+  // Sans la version image, la case reste vide et l'app dit laquelle ajouter.
+  const asked = []
+  await page.goto(url)
+  await prepareLocalForm(page, { url }, { fields:[] }, { pdfDirectory:folder, onLog:(kind, text) => logs.push(text),
+    documents:{ passeport:{ name:'passeport.pdf', file:pdf } }, ask:async questions => { asked.push(...questions) } })
+  assert.equal(await page.$eval('#photo', input => input.files.length), 0)
+  assert.ok(logs.some(text => text.includes('demande une image (PNG ou JPG) pour « Passeport »')), logs.join('\n'))
+  assert.match(asked.find(question => question.label === 'Copie du passeport')?.description ?? '', /ajoute cette version/)
 })
 
 test('sélecteur Google : chaque PDF va dans le sélecteur affiché, jamais dans celui fermé d’une autre question ni dans un champ dossier', async t => {

@@ -80,9 +80,9 @@ app.whenReady().then(async () => {
   })
   ipcMain.handle('choose-pdf', async () => {
     const result = await dialog.showOpenDialog(window, {
-      title: 'Choisir un PDF',
+      title: 'Choisir un PDF ou une image',
       properties: ['openFile'],
-      filters: [{ name: 'PDF', extensions: ['pdf'] }]
+      filters: [{ name: 'PDF ou image', extensions: ['pdf', 'png', 'jpg', 'jpeg'] }]
     })
     return result.filePaths[0] ?? null
   })

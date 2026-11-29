@@ -341,17 +341,19 @@ test('programmation : stop efface le minuteur, le redémarrage reprend, une éch
   assert.equal(notifications.length, 1)
 })
 
-test('documents : valide les cases, le format, la signature et la taille avant de remplacer', async t => {
+test('documents : valide les cases, le format, la signature et la taille avant de remplacer, PDF et image à part', async t => {
   const dataDir = await mkdtemp(join(tmpdir(), 'finemchi-documents-'))
   t.after(() => rm(dataDir, { recursive: true, force: true }))
   const profile = { fields: [], pdfDirectory: 'Ancien dossier', pdfMappings: { CV: 'cv.pdf' } }
   await writeFile(join(dataDir, 'state.json'), JSON.stringify({ version: 1, profile }))
   const runtime = createLocalRuntime({ dataDir })
   await runtime.start()
-  assert.deepEqual(runtime.getState().documents, { scolarite: null, cin: null, anglais: null, honneur: null, charte: null })
-  assert.deepEqual(runtime.getState().documentSlots.map(({ id }) => id), ['scolarite', 'cin', 'anglais', 'honneur', 'charte'])
+  const empty = { scolarite: null, cin: null, passeport: null, anglais: null, honneur: null, charte: null }
+  assert.deepEqual(runtime.getState().documents, empty)
+  assert.deepEqual(runtime.getState().images, empty)
+  assert.deepEqual(runtime.getState().documentSlots.map(({ id }) => id), Object.keys(empty))
   const set = (name, slot = 'cin') => runtime.dispatch({ type: 'documents.set', slot, path: join(dataDir, name) })
-  const remove = slot => runtime.dispatch({ type: 'documents.remove', slot })
+  const remove = (slot, format) => runtime.dispatch({ type: 'documents.remove', slot, format })
   await writeFile(join(dataDir, 'Carte nationale.PDF'), '%PDF-1.4\noriginal')
   await writeFile(join(dataDir, 'texte.txt'), '%PDF-1.4')
   await writeFile(join(dataDir, 'faux.pdf'), 'Ce fichier est du texte.')
@@ -363,9 +365,17 @@ test('documents : valide les cases, le format, la signature et la taille avant d
   const file = join(dataDir, 'documents', 'cin', 'Carte nationale.PDF')
   assert.deepEqual((await set('Carte nationale.PDF')).documents.cin, { name: 'Carte nationale.PDF', file })
   for (const name of ['texte.txt', 'faux.pdf', 'absent.pdf', 'dossier.pdf']) {
-    await assert.rejects(set(name), { message: 'Choisis un fichier PDF.' })
+    await assert.rejects(set(name), { message: 'Choisis un fichier PDF, PNG ou JPG.' })
   }
-  await assert.rejects(set('grand.pdf'), { message: 'Ce PDF dépasse 20 Mo.' })
+  await assert.rejects(set('grand.pdf'), { message: 'Ce fichier dépasse 20 Mo.' })
+  // Un PDF renommé en .png est refusé : la signature doit suivre l'extension.
+  await writeFile(join(dataDir, 'renomme.png'), '%PDF-1.4')
+  await assert.rejects(set('renomme.png'), { message: 'Choisis un fichier PDF, PNG ou JPG.' })
+  await writeFile(join(dataDir, 'Carte.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1]))
+  const image = join(dataDir, 'documents', 'cin-image', 'Carte.png')
+  const both = await set('Carte.png')
+  assert.deepEqual(both.images.cin, { name: 'Carte.png', file: image })
+  assert.deepEqual(both.documents.cin, { name: 'Carte nationale.PDF', file })
   assert.equal(await readFile(file, 'utf8'), '%PDF-1.4\noriginal')
   await writeFile(join(dataDir, 'Nouvelle carte.pdf'), '%PDF-1.7\nremplacement')
   await set('Nouvelle carte.pdf')
@@ -378,6 +388,11 @@ test('documents : valide les cases, le format, la signature et la taille avant d
   await restored.start()
   assert.deepEqual(restored.getState().profile, profile)
   assert.deepEqual(restored.getState().documents.cin, { name: 'Nouvelle carte.pdf', file: replaced })
+  assert.deepEqual(restored.getState().images.cin, { name: 'Carte.png', file: image })
+  const withoutImage = await restored.dispatch({ type: 'documents.remove', slot: 'cin', format: 'image' })
+  assert.equal(withoutImage.images.cin, null)
+  assert.deepEqual(withoutImage.documents.cin, { name: 'Nouvelle carte.pdf', file: replaced })
+  await assert.rejects(readFile(image), { code: 'ENOENT' })
   assert.equal((await restored.dispatch({ type: 'documents.remove', slot: 'cin' })).documents.cin, null)
   await assert.rejects(readFile(replaced), { code: 'ENOENT' })
   await restored.stop()

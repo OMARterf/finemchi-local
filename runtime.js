@@ -5,7 +5,7 @@ import chromeDriver from './chrome-launch.js'
 import { createRuntimeStore } from './runtime-store.js'
 import { formOpenState, prepareLocalForm, isFormSubmitted, LocalFormAnswerError } from './forms.js'
 import { checkAiKey, suggestFormAnswers } from './form-ai.js'
-import { assertPdf, documentSlots, normalizeLabel, savePdf } from './documents.js'
+import { assertDocument, documentFormat, documentSlots, normalizeLabel, saveDocument } from './documents.js'
 import { committees, englishLevels, faculties, programs } from './exchange-options.js'
 import { normalizeRegions, regions } from './regions.js'
 
@@ -33,6 +33,7 @@ const initial = () => ({
   version: 1,
   profile: { fields: [] },
   documents: Object.fromEntries(documentSlots.map(({ id }) => [id, null])),
+  images: Object.fromEntries(documentSlots.map(({ id }) => [id, null])),
   destinations: [],
   regions: [],
   queue: [],
@@ -90,7 +91,9 @@ export function createLocalRuntime({
   const store = createRuntimeStore(dataDir)
   const documentsDir = join(dataDir, 'documents')
   // Chaque case garde son PDF sous le nom d'origine : c'est ce nom que Google affiche après le dépôt.
-  const documentFile = (slot, name) => join(documentsDir, slot, basename(name))
+  // L'image d'une case (PNG ou JPG) a son propre dossier : remplacer le PDF ne l'efface pas.
+  const documentFolder = (slot, format = 'pdf') => join(documentsDir, format === 'image' ? slot + '-image' : slot)
+  const documentFile = (slot, name, format) => join(documentFolder(slot, format), basename(name))
   const legacyDocument = slot => join(documentsDir, slot + '.pdf')
   let documentWrites = Promise.resolve()
   let state = initial()
@@ -422,6 +425,7 @@ export function createLocalRuntime({
         onLog: (kind, text) => { if (!run.abort.signal.aborted) log(kind, text) },
         pdfDirectory: documentsDir,
         documents: state.documents,
+        images: state.images,
         signal: run.abort.signal,
         resume,
         opened,
@@ -551,7 +555,7 @@ export function createLocalRuntime({
       throw Error('Aucune question en attente ou réponse invalide.')
     }
     if (question.type === 'file' && answer !== null && (!question.options.some(option => option.value === answer) ||
-      !documentSlots.some(({ id }) => state.documents[id]?.file === answer))) throw Error('Choisis un PDF disponible.')
+      !documentSlots.some(({ id }) => state.documents[id]?.file === answer || state.images[id]?.file === answer))) throw Error('Choisis un document disponible.')
 
     const saveAnswer = action.saveAnswer === true && typeof answer === 'string' && answer.trim() &&
       typeof question.label === 'string' && question.type !== 'file' && !question.checkbox
@@ -674,17 +678,21 @@ export function createLocalRuntime({
         const { slot, path } = action
         if (!documentSlots.some(({ id }) => id === slot)) throw Error('Case de document inconnue.')
         const write = documentWrites.then(async () => {
-          const folder = join(documentsDir, slot)
+          const format = action.type === 'documents.set' ? documentFormat(path) : action.format === 'image' ? 'image' : 'pdf'
+          if (!format) throw Error('Choisis un fichier PDF, PNG ou JPG.')
+          const folder = documentFolder(slot, format)
+          const saved = format === 'image' ? state.images : state.documents
+          const legacy = format === 'pdf' ? legacyDocument(slot) : null
           if (action.type === 'documents.set') {
-            const file = documentFile(slot, typeof path === 'string' ? path : '')
-            await savePdf(path, file)
+            const file = documentFile(slot, path, format)
+            await saveDocument(path, file)
             for (const entry of await readdir(folder)) if (join(folder, entry) !== file) await rm(join(folder, entry), { force: true }).catch(() => {})
-            await rm(legacyDocument(slot), { force: true }).catch(() => {})
-            state.documents[slot] = { name: basename(path), file }
+            if (legacy) await rm(legacy, { force: true }).catch(() => {})
+            saved[slot] = { name: basename(path), file }
           } else {
-            await Promise.all([rm(folder, { recursive: true, force: true }), rm(legacyDocument(slot), { force: true })])
-              .catch(error => { throw Error('Impossible de retirer ce PDF. Réessaie.', { cause: error }) })
-            state.documents[slot] = null
+            await Promise.all([rm(folder, { recursive: true, force: true }), legacy && rm(legacy, { force: true })])
+              .catch(error => { throw Error('Impossible de retirer ce fichier. Réessaie.', { cause: error }) })
+            saved[slot] = null
           }
           await save()
         })
@@ -877,12 +885,18 @@ export function createLocalRuntime({
       if (typeof name !== 'string' || !name) continue
       const file = documentFile(id, name)
       // Ancien rangement (documents/anglais.pdf) : la copie reprend son nom d'origine.
-      if (!await assertPdf(file, documentsDir).catch(() => null) && await assertPdf(legacyDocument(id), documentsDir).catch(() => null)) {
+      if (!await assertDocument(file, documentsDir).catch(() => null) && await assertDocument(legacyDocument(id), documentsDir).catch(() => null)) {
         await mkdir(join(documentsDir, id), { recursive: true }).then(() => rename(legacyDocument(id), file)).catch(() => {})
       }
-      if (await assertPdf(file, documentsDir).catch(() => null)) {
+      if (await assertDocument(file, documentsDir).catch(() => null)) {
         state.documents[id] = { name, file }
       }
+    }
+    state.images = initial().images
+    for (const { id } of documentSlots) {
+      const name = saved?.images?.[id]?.name
+      const file = typeof name === 'string' && name && documentFile(id, name, 'image')
+      if (file && documentFormat(file) === 'image' && await assertDocument(file, documentsDir).catch(() => null)) state.images[id] = { name, file }
     }
     state.destinations = state.destinations.slice(0, 3)
     state.regions = normalizeRegions(state.regions)

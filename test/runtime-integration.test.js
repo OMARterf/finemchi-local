@@ -83,7 +83,7 @@ test('formulaire relancé → Chrome réel → PDF et envoi manuel, avec reprise
   await runtime.dispatch({ type:'form.relaunch', id:secondUrl })
   await waitFor(() => runtime.getState().queue.length === 1)
   assert.deepEqual(attachment.options, [{ value: managed, label: 'Charte' }])
-  await assert.rejects(runtime.dispatch({ type: 'question.answer', id:attachment.id, answer: source }), { message: 'Choisis un PDF disponible.' })
+  await assert.rejects(runtime.dispatch({ type: 'question.answer', id:attachment.id, answer: source }), { message: 'Choisis un document disponible.' })
   await runtime.dispatch({ type: 'question.answer', id:attachment.id, answer: managed })
   assert.equal(runtime.getState().activeJob.status, 'question')
   assert.deepEqual(runtime.getState().questions.map(question => question.status), ['open', 'done'])

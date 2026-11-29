@@ -13,7 +13,8 @@ const fields = [
   ['Numéro de CIN', ['Numéro de CIN', 'N° CIN', 'CIN', 'Numéro de carte d’identité nationale']],
   ['Ville de résidence', ['Ville de résidence', 'Lieu de résidence', 'Ville d’habitation', 'Ville actuelle', 'City of residence']],
   ['Date de naissance', ['Date de naissance', 'Né(e) le', 'Date of birth', 'Birth date', 'DOB']],
-  ['Engagement', ['Engagement', 'Charte']]
+  ['Engagement', ['Engagement', 'Charte']],
+  ['Numéro de passeport', ['Numéro de passeport', 'N° de passeport', 'N° passeport', 'Passport number', 'Passport No']]
 ]
 const statusChoices = ['Nouveau membre', 'Ancien membre']
 const yearChoices = Array.from({ length: 7 }, (_, index) => [`${index + 1}A`, index === 6 ? '7e année et plus' : `${index + 1}${index === 0 ? 're' : 'e'} année`])
@@ -86,7 +87,7 @@ const profileFields = () => state.profile?.fields ?? []
 const savedField = (current, labels) => current.find(field => field.labels?.some(label => labels.includes(label)))
 const exchangeOptions = () => state.exchangeOptions ?? { committees: [], faculties: [], programs: [], englishLevels: [] }
 const documentSlots = () => state.documentSlots ?? []
-const readyDocuments = () => documentSlots().filter(({ id }) => state.documents?.[id]).length
+const readyDocuments = () => documentSlots().filter(({ id }) => state.documents?.[id] || state.images?.[id]).length
 const searchKey = value => value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
 const regionNames = new Intl.DisplayNames(['fr'], { type: 'region', fallback: 'none' })
 // Codes ISO réservés qui ne désignent pas un pays.
@@ -96,6 +97,16 @@ const countryNames = [...new Set(Array.from({ length: 676 }, (_, i) => String.fr
 const countryByKey = new Map(countryNames.map(name => [searchKey(name), name]))
 // Saisies hors liste confirmées par l'utilisateur (contrat libre, détails de période...).
 const keptDestinations = new Set()
+// Un pays enregistré porte son type d'échange : « France (bilatéral) ».
+const exchangeTypes = ['bilatéral', 'unilatéral']
+const splitDestination = value => {
+  const match = /\s*\((bilatéral|unilatéral)\)$/.exec(value ?? '')
+  return match ? [value.slice(0, match.index), match[1]] : [value ?? '', '']
+}
+const destinationValues = form => {
+  const types = new FormData(form).getAll('destinationType')
+  return new FormData(form).getAll('destination').map((country, index) => types[index] ? `${country} (${types[index]})` : country)
+}
 
 function update(selector, html) {
   const element = $(selector)
@@ -418,7 +429,7 @@ function readiness() {
     ['profile', 'Fiche', filled === required.length ? ['ok', 'Remplie'] : ['warn', `${filled}/${required.length} champs`]],
     ['destinations', 'Pays', [countries || regions ? 'ok' : 'warn', `${countries} pays · ${regions} région${regions > 1 ? 's' : ''}`]],
     ['ai', providers[ai().provider] ?? 'IA', aiReadiness()],
-    ['documents', 'PDF', [ready === 5 ? 'ok' : 'warn', `${ready}/5 prêts`]]
+    ['documents', 'PDF', [ready === documentSlots().length ? 'ok' : 'warn', `${ready}/${documentSlots().length} prêts`]]
   ]
   const allGood = items.every(([, , [status]]) => status === 'ok' || status === 'off')
   return `<section class="frame readiness"><h2>${icon(allGood ? 'ok' : 'gear')}${allGood ? 'Tout est prêt' : 'Tout est prêt ?'}<span class="readiness-doctor" data-state="${allGood ? 'ready' : 'incomplete'}" aria-hidden="true"></span></h2>
@@ -450,7 +461,7 @@ function homeSide() {
       </div><p class="mode-help">${mode[1]}</p>
       ${ai().mode !== 'off' && ai().keyPresent === false ? '<p class="note notice-text">Sans clé API, Finemchi utilise le mode Manuel.</p>' : ''}</div>
       <div class="docs"><div class="k">${icon('file')}Documents</div><div class="line" id="documents-status">
-        <span class="dot${ready < 5 ? ' warn' : ''}" aria-hidden="true"></span><span><span class="mono">${ready}/5</span> PDF prêts</span>
+        <span class="dot${ready < documentSlots().length ? ' warn' : ''}" aria-hidden="true"></span><span><span class="mono">${ready}/${documentSlots().length}</span> documents prêts</span>
         <span class="cells" aria-hidden="true">${Array.from({ length: 5 }, (_, index) => `<i${index < ready ? ' class="on"' : ''}></i>`).join('')}</span>
         <button class="linkish ${ready < 5 ? 'warn' : 'ok'}" data-section="documents">${ready < 5 ? 'à compléter' : 'ok'}</button>
       </div></div>
@@ -744,11 +755,12 @@ async function saveProfile() {
 function destinationsView() {
   const values = destinationsDraft ?? state.destinations ?? []
   const regionOptions = (state.regionOptions ?? []).map(({ id, label }) => [id, label])
-  for (const value of state.destinations ?? []) if (value.trim()) keptDestinations.add(searchKey(value))
-  return `<h1>Destinations</h1><p>Trois choix, du 1er au 3e. Une ligne vide = Aucun.</p>
+  for (const value of state.destinations ?? []) if (value.trim()) keptDestinations.add(searchKey(splitDestination(value)[0]))
+  return `<h1>Destinations</h1><p>Trois choix, du 1er au 3e, chacun en bilatéral ou en unilatéral. Une ligne vide = Aucun.</p>
     <form id="destinations-form">
       <div class="kv">${['1er', '2e', '3e'].map((rank, index) => `<label for="dest-${index}">${rank} choix</label>
-        <input id="dest-${index}" name="destination" value="${esc(values[index])}" placeholder="Aucun" list="country-list" autocomplete="off" aria-describedby="dest-error">`).join('')}</div>
+        <div class="dest-row"><input id="dest-${index}" name="destination" value="${esc(splitDestination(values[index])[0])}" placeholder="Aucun" list="country-list" autocomplete="off" aria-describedby="dest-error">
+        <select id="dest-type-${index}" name="destinationType" aria-label="Type d’échange du ${rank} choix" aria-describedby="dest-error">${optionsMarkup(exchangeTypes.map(type => [type, type[0].toUpperCase() + type.slice(1)]), splitDestination(values[index])[1], 'Type…')}</select></div>`).join('')}</div>
       <datalist id="country-list">${countryNames.map(name => `<option value="${esc(name)}">`).join('')}</datalist>
       <p id="dest-error" class="error-text" aria-live="polite"></p>
       <div id="dest-keep" class="faculty-suggestions"></div>
@@ -777,31 +789,36 @@ function renderRegions(form) {
 
 function validateDestinations(form) {
   const inputs = [...form.elements.namedItem('destination')]
+  const types = [...form.elements.namedItem('destinationType')].map(select => select.value)
   const keys = inputs.map(input => input.value.trim() ? searchKey(input.value) : null)
-  const duplicates = keys.filter((key, index) => key !== null && keys.indexOf(key) !== index)
+  const pairs = keys.map((key, index) => key === null ? null : key + ':' + types[index])
+  const duplicates = keys.filter((key, index) => key !== null && pairs.indexOf(pairs[index]) !== index)
+  const untyped = keys.some((key, index) => key !== null && !types[index])
   const unknown = keys.filter(key => key !== null && !countryByKey.has(key) && !keptDestinations.has(key))
   inputs.forEach((input, index) => input.setAttribute('aria-invalid', String(duplicates.includes(keys[index]) || unknown.includes(keys[index]))))
-  $('#dest-error').textContent = unknown.length ? 'Choisis un pays dans la liste ou confirme ta saisie.' : duplicates.length ? 'Un pays apparaît deux fois.' : ''
+  $('#dest-error').textContent = unknown.length ? 'Choisis un pays dans la liste ou confirme ta saisie.' : duplicates.length ? 'Un pays apparaît deux fois avec le même type.' :
+    untyped ? 'Choisis bilatéral ou unilatéral pour chaque pays.' : ''
   update('#dest-keep', inputs.map((input, index) => unknown.includes(keys[index])
     ? `<button type="button" class="btn quiet" data-dest-keep="${index}">Garder « ${esc(input.value.trim())} » tel quel</button>` : '').join(''))
-  form.querySelector('[type=submit]').disabled = Boolean(duplicates.length || unknown.length)
-  return !duplicates.length && !unknown.length
+  form.querySelector('[type=submit]').disabled = Boolean(duplicates.length || unknown.length || untyped)
+  return !duplicates.length && !unknown.length && !untyped
 }
 
 function documentsView() {
-  return `<h1>Documents</h1><p>Glisse un PDF sur sa case ou clique pour le choisir. Chaque fichier peut faire jusqu’à 20 Mo.</p>
+  return `<h1>Documents</h1><p>Glisse un PDF ou une image (PNG, JPG) sur sa case, ou clique pour le choisir. Chaque case garde un PDF et une image : Finemchi envoie le format que le formulaire demande. Chaque fichier peut faire jusqu’à 20 Mo.</p>
     <div class="documents">${documentSlots().map(({ id, label }) => {
-      const document = state.documents?.[id]
-      if (document) return `<div class="document-row">
+      // Une case garde un PDF et une image : déposer l'autre format l'ajoute, le même format remplace.
+      const versions = [['pdf', 'le PDF', state.documents?.[id]], ['image', 'l’image', state.images?.[id]]].filter(([, , file]) => file)
+      if (versions.length) return `<div class="document-row" data-document-drop="${esc(id)}">
         <span class="document-label">${esc(label)}</span>
-        <span class="document-file"><span class="ok">${icon('ok')}</span><span class="mono" title="${esc(document.name)}">${esc(document.name)}</span></span>
+        <span class="document-versions">${versions.map(([format, name, file]) => `<span class="document-file"><span class="ok">${icon('ok')}</span><span class="mono" title="${esc(file.name)}">${esc(file.name)}</span>
+          <button class="btn quiet danger" type="button" data-document-remove="${esc(id)}" data-document-format="${format}" aria-label="Retirer ${name} ${esc(label)}">Retirer</button></span>`).join('')}</span>
         <span class="document-actions">
-          <button class="btn quiet" type="button" data-document-pick="${esc(id)}" aria-label="Remplacer ${esc(label)}">Remplacer</button>
-          <button class="btn quiet danger" type="button" data-document-remove="${esc(id)}" aria-label="Retirer ${esc(label)}">Retirer</button>
+          <button class="btn quiet" type="button" data-document-pick="${esc(id)}" aria-label="Ajouter ou remplacer un fichier ${esc(label)}">${versions.length > 1 ? 'Remplacer' : versions[0][0] === 'pdf' ? 'Ajouter l’image' : 'Ajouter le PDF'}</button>
         </span>
       </div>`
       return `<button class="document-row document-empty" type="button" data-document-pick="${esc(id)}" data-document-drop="${esc(id)}" aria-label="Ajouter ${esc(label)}">
-        <span class="document-label">${esc(label)}</span><span class="document-file">${icon('file')}<span>Glisse le PDF ici ou clique</span></span>
+        <span class="document-label">${esc(label)}</span><span class="document-file">${icon('file')}<span>Glisse le PDF ou l’image ici, ou clique</span></span>
       </button>`
     }).join('')}</div>`
 }
@@ -851,7 +868,7 @@ function renderSettings() {
   const counts = {
     profile: `${fields.filter(([, labels]) => savedField(profileFields(), labels)?.value.trim()).length}/${fields.length}`,
     destinations: `${(state.destinations ?? []).filter(value => value.trim()).length}`,
-    documents: `${ready}/5`,
+    documents: `${ready}/${documentSlots().length}`,
     ai: ai().keyPresent ? 'Clé active' : 'Sans clé'
   }
   update('#sections', Object.entries(sections).map(([id, label]) => `<button class="sec" data-section="${id}"${id === section ? ' aria-current="page"' : ''}>
@@ -983,8 +1000,8 @@ document.addEventListener('input', ({ target }) => {
       renderFacultyOptions()
     }
   }
-  if (target.name === 'destination') {
-    destinationsDraft = new FormData(target.form).getAll('destination')
+  if (target.name === 'destination' || target.name === 'destinationType') {
+    destinationsDraft = destinationValues(target.form)
     validateDestinations(target.form)
   }
 })
@@ -1065,7 +1082,9 @@ document.addEventListener('submit', async event => {
       break
     case 'destinations-form': {
       if (!validateDestinations(form)) break
+      const types = new FormData(form).getAll('destinationType')
       const destinations = new FormData(form).getAll('destination').map(value => countryByKey.get(searchKey(value)) ?? value.trim())
+        .map((country, index) => country && types[index] ? `${country} (${types[index]})` : country)
       await dispatch({ type: 'destinations.save', destinations }, 'Classement enregistré.')
       break
     }
@@ -1099,7 +1118,7 @@ document.addEventListener('submit', async event => {
 document.addEventListener('click', async event => {
   const target = event.target.closest('button')
   if (!target) return
-  const { action, mode, themeSet, bgSet, jobId, facultyValue, documentPick, documentRemove } = target.dataset
+  const { action, mode, themeSet, bgSet, jobId, facultyValue, documentPick, documentRemove, documentFormat } = target.dataset
   if (themeSet) {
     switchTheme(themeSet)
     try { localStorage.setItem('theme', themeSet) } catch {}
@@ -1125,7 +1144,7 @@ document.addEventListener('click', async event => {
     const path = await bridge.choosePdf()
     if (path) await dispatch({ type: 'documents.set', slot: documentPick, path })
   })
-  if (documentRemove) return dispatch({ type: 'documents.remove', slot: documentRemove })
+  if (documentRemove) return dispatch({ type: 'documents.remove', slot: documentRemove, format: documentFormat })
   switch (action) {
     case 'faculty-change':
       facultyConfirmed = false

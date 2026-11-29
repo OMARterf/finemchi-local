@@ -139,7 +139,7 @@ test('accueil : affiche quatre boutons carrés pour vérifier les réglages avan
     ['profile', 'pill ok', 'Fiche', 'Remplie'],
     ['destinations', 'pill ok', 'Pays', '2 pays · 2 régions'],
     ['ai', 'pill bad', 'Cerebras', 'Clé API refusée'],
-    ['documents', 'pill warn', 'PDF', '1/5 prêts']
+    ['documents', 'pill warn', 'PDF', '1/6 prêts']
   ])
   assert.deepEqual(await page.$$eval('.readiness .pill, .readiness .dot', elements =>
     [...new Set(elements.map(el => getComputedStyle(el).borderRadius))]), ['0px'])
@@ -226,6 +226,46 @@ test('destinations : classe cinq régions, bloque les doublons et enregistre dan
   await page.waitForFunction(() => document.querySelector('#region-0').value === 'asie-est')
   assert.deepEqual(await page.evaluate(() => window.regionSaves), [['asie-est', 'europe-ouest']])
   assert.deepEqual(await values(), ['asie-est', 'europe-ouest', '', '', ''])
+})
+
+test('destinations : chaque pays demande bilatéral ou unilatéral et s’enregistre avec son type', async t => {
+  const browser = await puppeteer.launch({ channel: 'chrome', headless: true, args: ['--disable-background-networking'] })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  await page.evaluateOnNewDocument(options => {
+    const state = { destinations: ['France (bilatéral)', 'Italie', ''], regions: [], regionOptions: options }
+    window.actions = []
+    window.finemchi = {
+      getState: async () => structuredClone(state),
+      onState: () => {},
+      dispatch: async action => {
+        window.actions.push(action)
+        if (action.type === 'destinations.save') state.destinations = action.destinations
+        return structuredClone(state)
+      }
+    }
+  }, regionOptions)
+  await page.goto(pageUrl)
+  await page.waitForSelector('#sections [data-section=destinations]', { visible: true })
+  await page.click('#sections [data-section=destinations]')
+  await page.waitForSelector('#destinations-form', { visible: true })
+  const values = () => page.$$eval('#destinations-form input, #destinations-form select', fields => fields.map(field => field.value))
+  const error = () => page.$eval('#dest-error', element => element.textContent)
+  const blocked = () => page.$eval('#destinations-form [type=submit]', button => button.disabled)
+  assert.deepEqual(await values(), ['France', 'bilatéral', 'Italie', '', '', ''])
+  assert.equal(await error(), 'Choisis bilatéral ou unilatéral pour chaque pays.')
+  assert.equal(await blocked(), true)
+  await page.select('#dest-type-1', 'unilatéral')
+  assert.equal(await blocked(), false)
+  await page.type('#dest-2', 'France')
+  await page.select('#dest-type-2', 'bilatéral')
+  assert.equal(await error(), 'Un pays apparaît deux fois avec le même type.')
+  await page.select('#dest-type-2', 'unilatéral')
+  assert.equal(await error(), '')
+  await page.click('#destinations-form [type=submit]')
+  await page.waitForFunction(() => window.actions.length)
+  assert.deepEqual(await page.evaluate(() => window.actions[0]),
+    { type: 'destinations.save', destinations: ['France (bilatéral)', 'Italie (unilatéral)', 'France (unilatéral)'] })
 })
 
 test('accueil : affiche le lot, permet de modifier une réponse et ouvre un PDF à la fois', async t => {
@@ -361,7 +401,7 @@ test('accueil : affiche le lot, permet de modifier une réponse et ouvre un PDF 
   assert.deepEqual(errors, [])
 })
 
-test('documents : affiche les cinq cases et actualise les compteurs après ajout et retrait', async t => {
+test('documents : affiche les six cases, PDF et image à part, et actualise les compteurs après ajout et retrait', async t => {
   const browser = await puppeteer.launch({ channel: 'chrome', headless: true, args: ['--disable-background-networking'] })
   t.after(() => browser.close())
   const page = await browser.newPage()
@@ -377,10 +417,12 @@ test('documents : affiche les cinq cases et actualise les compteurs après ajout
       documents: {
         scolarite: { name: 'Attestation.pdf', file: 'documents/scolarite.pdf' },
         cin: { name: 'Identité.pdf', file: 'documents/cin.pdf' },
+        passeport: null,
         anglais: null,
         honneur: { name: '<img src=x>.pdf', file: 'documents/honneur.pdf' },
         charte: null
-      }
+      },
+      images: { passeport: { name: 'Passeport.png', file: 'documents/passeport-image/Passeport.png' } }
     }
     window.actions = []
     window.chosenPath = '/copies/Certificat IELTS.pdf'
@@ -392,7 +434,7 @@ test('documents : affiche les cinq cases et actualise les compteurs après ajout
       dispatch: async action => {
         window.actions.push(action)
         if (action.type === 'documents.set') {
-          if (!action.path.endsWith('.pdf')) throw Error('Choisis un fichier PDF.')
+          if (!action.path.endsWith('.pdf')) throw Error('Choisis un fichier PDF, PNG ou JPG.')
           state.documents[action.slot] = { name: action.path.split('/').pop(), file: 'documents/' + action.slot + '.pdf' }
         }
         if (action.type === 'documents.remove') state.documents[action.slot] = null
@@ -402,25 +444,28 @@ test('documents : affiche les cinq cases et actualise les compteurs après ajout
   }, documentSlots)
   await page.goto(pageUrl)
   await page.click('[data-view=home]')
-  assert.equal(await page.$eval('#documents-status > span:nth-child(2)', el => el.textContent), '3/5 PDF prêts')
+  assert.equal(await page.$eval('#documents-status > span:nth-child(2)', el => el.textContent), '4/6 documents prêts')
   assert.equal(await page.$eval('#documents-status small.warn, #documents-status button.warn', el => el.textContent), 'à compléter')
   await page.click('[data-view=settings].tab')
   await page.click('.sec[data-section=documents]')
   const settingsCount = () => page.$eval('[data-section=documents] small', el => el.textContent)
-  assert.equal(await settingsCount(), '3/5')
+  assert.equal(await settingsCount(), '4/6')
   assert.deepEqual(await page.$$eval('.document-label', labels => labels.map(el => el.textContent)), [
-    'Scolarité ou carte étudiant', 'CIN', 'Certificat d\'anglais', 'Engagement sur l\'honneur', 'Charte'
+    'Scolarité ou carte étudiant', 'CIN', 'Passeport', 'Certificat d\'anglais', 'Engagement sur l\'honneur', 'Charte'
   ])
+  // Une case avec seulement l'image propose d'ajouter le PDF, et chaque version se retire à part.
+  assert.equal(await page.$eval('[data-document-pick=passeport]', el => el.textContent), 'Ajouter le PDF')
+  assert.equal(await page.$eval('[data-document-remove=passeport]', el => el.dataset.documentFormat), 'image')
   assert.equal(await page.$('.document-row img'), null)
   assert.equal(await page.$eval('.document-file [title="<img src=x>.pdf"]', el => el.textContent), '<img src=x>.pdf')
-  assert.equal(await page.$eval('[data-document-drop=anglais] .document-file', el => el.textContent), 'Glisse le PDF ici ou clique')
+  assert.equal(await page.$eval('[data-document-drop=anglais] .document-file', el => el.textContent), 'Glisse le PDF ou l’image ici, ou clique')
 
   await page.focus('[data-document-pick=anglais]')
   await page.keyboard.press('Enter')
   await page.waitForSelector('[data-document-remove=anglais]')
   assert.deepEqual(await page.evaluate(() => window.actions.at(-1)),
     { type: 'documents.set', slot: 'anglais', path: '/copies/Certificat IELTS.pdf' })
-  assert.equal(await settingsCount(), '4/5')
+  assert.equal(await settingsCount(), '5/6')
 
   const drop = name => page.$eval('[data-document-drop=charte]', (target, filename) => {
     const dataTransfer = new DataTransfer()
@@ -429,23 +474,23 @@ test('documents : affiche les cinq cases et actualise les compteurs après ajout
   }, name)
   await drop('Charte.txt')
   await page.waitForSelector('#notice.error:not([hidden])')
-  assert.equal(await page.$eval('#notice', el => el.textContent), 'Choisis un fichier PDF.')
+  assert.equal(await page.$eval('#notice', el => el.textContent), 'Choisis un fichier PDF, PNG ou JPG.')
   await drop('Charte signée.pdf')
   await page.waitForSelector('[data-document-remove=charte]')
-  assert.equal(await settingsCount(), '5/5')
+  assert.equal(await settingsCount(), '6/6')
   await page.click('[data-view=home]')
-  assert.equal(await page.$eval('#documents-status > span:nth-child(2)', el => el.textContent), '5/5 PDF prêts')
+  assert.equal(await page.$eval('#documents-status > span:nth-child(2)', el => el.textContent), '6/6 documents prêts')
   assert.equal(await page.$('#documents-status .warn'), null)
 
   await page.click('[data-view=settings].tab')
   await page.evaluate(() => { window.chosenPath = '/copies/Nouvelle charte.pdf' })
   await page.click('[data-document-pick=charte]')
   await page.waitForSelector('.document-file [title="Nouvelle charte.pdf"]')
-  assert.equal(await settingsCount(), '5/5')
+  assert.equal(await settingsCount(), '6/6')
   await page.click('[data-document-remove=charte]')
-  await page.waitForSelector('[data-document-drop=charte]')
-  assert.equal(await settingsCount(), '4/5')
-  assert.deepEqual(await page.evaluate(() => window.actions.at(-1)), { type: 'documents.remove', slot: 'charte' })
+  await page.waitForSelector('button[data-document-drop=charte]')
+  assert.equal(await settingsCount(), '5/6')
+  assert.deepEqual(await page.evaluate(() => window.actions.at(-1)), { type: 'documents.remove', slot: 'charte', format: 'pdf' })
   assert.deepEqual(errors, [])
 })
 
@@ -474,8 +519,8 @@ test('accueil : bulles dorées pour les infos du compte manquantes, avant le lan
   await page.goto(pageUrl)
   await page.waitForSelector('#checkup .qcard.checkup')
   const cards = () => page.$$eval('#checkup [data-checkup]', cards => cards.map(card => card.dataset.checkup))
-  // Toute la fiche compte, champs facultatifs compris (anglais, CIN, ville, date de naissance, engagement).
-  assert.deepEqual(await cards(), ['1', '10', '11', '12', '13', '14', 'destinations', 'regions'])
+  // Toute la fiche compte, champs facultatifs compris (anglais, CIN, ville, date de naissance, engagement, passeport).
+  assert.deepEqual(await cards(), ['1', '10', '11', '12', '13', '14', '15', 'destinations', 'regions'])
   assert.equal(await page.$eval('[data-checkup="13"] input', input => input.type), 'date')
   assert.equal(await page.$eval('[data-checkup="14"] select', select => select.options.length), 2)
   assert.equal(await page.$eval('[data-checkup="destinations"] [data-section]', button => button.dataset.section), 'destinations')
