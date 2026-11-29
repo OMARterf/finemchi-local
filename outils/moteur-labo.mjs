@@ -35,6 +35,13 @@ if (args.includes('--ia')) {
     } }
 }
 // --ville X : ajoute en mémoire seulement (pas dans la fiche) une ville de résidence.
+// --passeport-test : PDF et PNG fictifs (dossier documents/passeport-test de l'app) en mémoire seulement, pas dans la fiche.
+const documents = { ...saved.documents }, images = { ...saved.images }
+if (args.includes('--passeport-test')) {
+  const folder = join(dataDir, 'documents', 'passeport-test')
+  documents.passeport = { name: 'passeport-test.pdf', file: join(folder, 'passeport-test.pdf') }
+  images.passeport = { name: 'passeport-test.png', file: join(folder, 'passeport-test.png') }
+}
 if (args.includes('--ville')) profile.fields = [...(profile.fields ?? []), { labels: ['Ville de résidence', 'Lieu de résidence'], value: args[args.indexOf('--ville') + 1] }]
 
 const browser = await chrome.launch({ userDataDir: join(dataDir, 'chrome'), defaultViewport: null })
@@ -83,7 +90,7 @@ for (let round = 1; round <= rounds; round++) {
   const started = Date.now()
   try {
     const result = await prepareLocalForm(page, { url }, profile, {
-      documents: args.includes('--sans-pdf') ? {} : saved.documents, pdfDirectory: join(dataDir, 'documents'), ai,
+      documents: args.includes('--sans-pdf') ? {} : documents, images, pdfDirectory: join(dataDir, 'documents'), ai,
       ask: async (questions, apply) => {
         for (const q of questions) {
           const answer = q.suggestedAnswer ?? (q.kind === 'choice' ? (q.checkbox ? [q.options[0]] : q.options[0]) : q.kind === 'file' ? (args.includes('--sans-pdf') ? null : q.options[0]?.value ?? null) : q.kind === 'date' ? '2000-01-01' : 'test')
