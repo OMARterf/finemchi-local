@@ -10,6 +10,11 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/OMARterf/finemchi-local/releases/latest/download/Finemchi-Local-Setup-0.2.0.exe"><b>⬇ Download for Windows (.exe, 115 MB)</b></a><br>
+  <sub>Windows 10/11 x64 · needs Google Chrome · unsigned, so SmartScreen may warn: click "More info" then "Run anyway"</sub>
+</p>
+
+<p align="center">
   <img src="docs/screenshots/questions.png" alt="Finemchi asking a question the form had and the profile could not answer" width="820">
 </p>
 
