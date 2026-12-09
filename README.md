@@ -6,7 +6,7 @@
 
 <p align="center">
   Waits for a Google Form to open, fills it in from your profile, and lets you click Submit.<br>
-  Windows · Electron · Puppeteer · <a href="README.fr.md">Version française</a>
+  Windows · Electron · Puppeteer
 </p>
 
 <p align="center">
@@ -66,8 +66,6 @@ Windows installer, written to `dist/`:
 ```powershell
 npm.cmd run pack
 ```
-
-The full setup guide and every screen are documented in French in [README.fr.md](README.fr.md) and [UI.md](UI.md).
 
 ## Please use it fairly
 

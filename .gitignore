@@ -13,3 +13,12 @@ profile.json
 profile.json.*.tmp
 .sessions/
 .wwebjs_cache/
+
+# Notes et maquette gardées en local, hors du dépôt
+maquette-v2/
+A-FAIRE.md
+AGENTS.md
+README.fr.md
+UI.md
+.claude/
+graphify-out/
