@@ -125,12 +125,12 @@
   const QUESTION = ['aaa', '..a', '.aa', '...', '.a.']
   const CROSS = ['X.X', '.X.', 'X.X']
 
-  // Images ChatGPT affichées telles quelles : bandes d'images 48×32 (sprites/*.png, faites par le script de découpe).
+  // Images affichées telles quelles : bandes d'images 48×32 (sprites/*.png, faites par le script de découpe).
   // Les convertir en grille de lettres abîmait le visage : ses pixels ne tombent sur aucune grille régulière.
   const strip = (src, n) => Array.from({ length: n }, (_, i) => ({ img: src, i, n }))
   // ?v= : à augmenter quand on refait une bande, sinon le navigateur garde l'ancienne image en cache.
   const SPIN = strip('sprites/tour-chaise.png?v=2', 16)
-  // Planche « attente » (24 PNG de ChatGPT, reference/chatgpt/attente-24) :
+  // Planche « attente » (24 images) :
   // 0 repos, 1 clin d'œil, 2-4 tire la chaise, 5-7 s'assoit, 8-10 se lève, 11 chaise partie (poussière),
   // 12-18 stéthoscope et cœur (14 petit, 15 grand, 16 petit, 17 éclat), 19-23 sourit, ferme longtemps les yeux, les rouvre.
   const A = strip('sprites/attente.png?v=2', 24)
