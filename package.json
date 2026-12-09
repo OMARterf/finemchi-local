@@ -2,6 +2,7 @@
   "name": "finemchi-local",
   "version": "0.2.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "description": "Application Windows locale pour préparer des Google Forms",
   "main": "main.js",
