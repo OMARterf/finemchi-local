@@ -1,96 +1,82 @@
-# Finemchi Local
-
-**A Windows desktop app that waits for a Google Form to open, fills it from your saved profile in seconds, and leaves the final "Submit" click to you.**
-
-Built for student exchange applications in Morocco, where forms open at a fixed time and you have to type the same fifteen fields, rank three countries and upload six documents under pressure. Finemchi does the typing; you stay in control.
-
-🇫🇷 Documentation utilisateur complète en français : [README.fr.md](README.fr.md) · Every screen and message: [UI.md](UI.md)
-
 <p align="center">
-  <img src="renderer/sprites/remplissage.png" alt="Pixel-art character filling a form" width="160">
-  <img src="renderer/sprites/questions.png" alt="Pixel-art character asking a question" width="160">
-  <img src="renderer/sprites/pret.png" alt="Pixel-art character ready to submit" width="160">
+  <img src="docs/logo.png" alt="Finemchi logo" width="96">
 </p>
 
-## What it does
+<h1 align="center">Finemchi Local</h1>
 
-1. **Schedule.** Paste a Google Forms link and its opening time. Finemchi opens it 20 s early and reloads it (every 3 s, then every second) until the form opens.
-2. **Fill.** Each page is filled from your profile: text fields, dropdowns, ranked choice grids, multi-section forms and file uploads (PDF or image, whichever the question accepts).
-3. **Ask.** Questions it cannot answer show up together in the app as cards. Answer them, optionally save the answer to your profile for next time.
-4. **Hand over.** On the last page it stops. You review the form in Chrome and click **Submit** yourself.
+<p align="center">
+  Waits for a Google Form to open, fills it in from your profile, and lets you click Submit.<br>
+  Windows · Electron · Puppeteer · <a href="README.fr.md">Version française</a>
+</p>
 
-Everything runs on your PC. No account, no server, no telemetry.
+<p align="center">
+  <img src="docs/screenshots/questions.png" alt="Finemchi asking a question the form had and the profile could not answer" width="820">
+</p>
 
-## Highlights
+## Why I built this
 
-- **Label matching without AI.** Questions are matched to profile fields after stripping accents, punctuation and phrasing ("Quel est votre…"), with a synonym table (`Mail`, `Gmail`, `Courriel` → email; `GSM`, `WhatsApp`, `Numéro (+212)` → phone). "Last name First name" style questions are composed in the order the label asks for. Ambiguous questions are deliberately asked instead of guessed.
-- **Three fill modes.** *Manual* (no AI), *Assisted* (the AI pre-fills the remaining cards, you validate) and *AI* (the AI fills what it can, only required unanswered questions are asked). Providers: DeepSeek or Cerebras. The API key is encrypted by Windows and checked with a tiny call *before* the form opens, not when it is too late.
-- **Self-repair.** If Google rejects an answer (say, a phone number in the wrong format), the AI proposes a corrected value and the page is retried.
-- **Smart destinations.** Up to three ranked countries with bilateral/unilateral type, plus preferred regions as a fallback when a country is missing from the form.
-- **Real Chrome, not a bot browser.** The app launches the installed Chrome with its own profile and connects to it through the DevTools protocol, so Google sign-in works and the session persists.
-- **Safety first.** The app never clicks Submit. It keeps a record of processed links to avoid duplicate submissions.
+Medical students in Morocco apply for summer exchanges through Google Forms that open at a set time. Places go in a few minutes, and each form asks for the same things: name, faculty, local committee, three countries in order, six PDFs. Typing all of that by hand at 14:00 with your hands shaking isn't great.
 
-## Tech stack
+So I wrote an app that does the typing. You paste the link and the opening time, it waits, reloads the page until the form opens, and fills in everything it knows. When it hits a question it can't answer, it asks you in its own window. On the last page it stops, and you check the answers in Chrome and press **Envoyer** yourself. It never submits on its own, on purpose.
 
-| Layer | Choice |
+Everything stays on your PC: no account, no server.
+
+The interface is in French, since that's who it was made for.
+
+## How it works
+
+| Waiting for the form to open | Ready for you to submit |
 | --- | --- |
-| Desktop shell | Electron 45, NSIS installer via electron-builder |
-| Browser automation | Puppeteer driving the user's installed Chrome |
-| AI | DeepSeek / Cerebras chat APIs, one batched request per page |
-| UI | Vanilla HTML/CSS/JS, hand-made pixel-art sprites |
-| Tests | `node:test` + Puppeteer against simulated Google Forms pages |
+| ![Reloading screen](docs/screenshots/reloading.png) | ![Ready screen](docs/screenshots/ready.png) |
 
-## Architecture
+- **Matching questions to the profile.** Google Forms labels are never the same twice: "Mail", "Gmail", "Courriel", "Adresse e-mail"... Labels are normalized (accents, punctuation, "Quel est votre...") and checked against a synonym table. If a label is ambiguous, like "Numéro" alone, the app asks instead of guessing.
+- **Countries and documents.** Up to three ranked destinations, with preferred regions as a fallback when a country isn't offered. Files are dropped into Google's upload dialog, as a PDF or an image depending on what the question accepts.
+- **Optional AI.** In assisted mode, DeepSeek or Cerebras suggests answers for the leftover questions and you confirm each one. If Google rejects a value (a phone number in the wrong format, say), it proposes a fix and the page is retried. The API key is tested before the form opens, so you don't find out it's expired at 14:00.
+- **Your real Chrome.** The app starts the installed Chrome with its own profile and drives it over the DevTools protocol. Google sign-in works normally, and the session survives restarts.
+
+## Code layout
 
 ```
-renderer/ (UI)  ──preload.cjs──▶  main.js (Electron main process)
-                                      │
-                                      ▼
-                                  runtime.js   schedule, reload loop, question queue, Chrome lifecycle
-                                   │      │
-                                   ▼      ▼
-                             forms.js    form-ai.js
-                   (read & fill pages)   (AI suggestions & repairs)
-                         │
-     label-match.js · exchange-fields.js · ranked-destinations.js · regions.js · documents.js
+renderer/          UI (plain HTML/CSS/JS, pixel-art sprites)
+main.js            Electron main process
+runtime.js         scheduling, reload loop, question queue, Chrome lifecycle
+forms.js           reads and fills Google Forms pages
+form-ai.js         AI suggestions and repairs
+label-match.js     label normalization and synonyms
+test/              node:test + Puppeteer against fake Google Forms pages
 ```
 
-## Getting started
+## Running it
 
-Requirements: Windows 10/11 x64, Node.js 22.12+, Google Chrome.
+You need Windows 10/11, Node.js 22.12+ and Google Chrome.
 
 ```powershell
 npm.cmd ci
 npm.cmd start
 ```
 
-Run the tests (Chrome must be installed):
+Tests (they open Chrome on simulated forms):
 
 ```powershell
 npm.cmd test
 ```
 
-Build the installer to `dist/Finemchi-Local-Setup-<version>.exe`:
+Windows installer, written to `dist/`:
 
 ```powershell
 npm.cmd run pack
 ```
 
-Try the fill engine on a real form without the app (it never submits):
+The full setup guide and every screen are documented in French in [README.fr.md](README.fr.md) and [UI.md](UI.md).
 
-```powershell
-node outils/moteur-labo.mjs <form link> --vider --tours 3
-```
+## Please use it fairly
 
-## Responsible use
+It saves you typing; it doesn't give anyone an unfair shortcut. It won't submit for you or send a form twice. Read what it filled in before you press Envoyer, and check whether the organisers allow tools like this.
 
-This tool saves you typing; it does not submit for you, and it is not meant to flood a form or bypass its rules. Always review the answers in Chrome before submitting, and check the organiser's rules about automated tools. Test with a dummy form first.
+## Limits
 
-## Known limitations
-
-- The "Other" option of a choice question is not filled; complete it in Chrome.
-- One form is tracked at a time.
-- Windows only.
+- Windows only, one form at a time.
+- The "Other" option of a choice question isn't filled; do that one in Chrome.
 
 ## License
 
